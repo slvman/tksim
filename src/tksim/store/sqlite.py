@@ -1,0 +1,255 @@
+"""Один писатель, журнал прогона. Схема фазы 0."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from tksim.world.clock import ensure_msk
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS run (
+    id TEXT PRIMARY KEY,
+    seed INTEGER NOT NULL,
+    scenario_hash TEXT NOT NULL,
+    sim_start TEXT NOT NULL,
+    accel INTEGER NOT NULL,
+    bus_mode TEXT NOT NULL,
+    state TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS event (
+    run_id TEXT NOT NULL REFERENCES run(id),
+    seq INTEGER NOT NULL,
+    sim_at TEXT NOT NULL,
+    type TEXT NOT NULL,
+    refs_json TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS truck_snapshot (
+    run_id TEXT NOT NULL REFERENCES run(id),
+    truck_id TEXT NOT NULL,
+    company_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    city_code TEXT NOT NULL,
+    city_id INTEGER NOT NULL,
+    parked INTEGER NOT NULL,
+    cargo_id TEXT,
+    hold_cargo_id TEXT,
+    PRIMARY KEY (run_id, truck_id)
+);
+
+CREATE TABLE IF NOT EXISTS binding (
+    run_id TEXT NOT NULL REFERENCES run(id),
+    truck_id TEXT NOT NULL,
+    cargo_id TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    dest TEXT NOT NULL,
+    start_at TEXT NOT NULL,
+    end_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, truck_id, cargo_id)
+);
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredEvent:
+    seq: int
+    sim_at: datetime
+    type: str
+    refs: dict
+    payload: dict
+
+
+@dataclass(frozen=True, slots=True)
+class StoredBinding:
+    truck_id: str
+    cargo_id: str
+    origin: str
+    dest: str
+    start_at: datetime
+    end_at: datetime
+
+
+class Store:
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self.conn = sqlite3.connect(self.path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.conn.commit()
+        self.conn.close()
+
+    def create_run(
+        self,
+        *,
+        run_id: str,
+        seed: int,
+        scenario_hash: str,
+        sim_start: datetime,
+        accel: int,
+        bus_mode: str,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO run (id, seed, scenario_hash, sim_start, accel, bus_mode, state)
+            VALUES (?, ?, ?, ?, ?, ?, 'running')
+            """,
+            (run_id, seed, scenario_hash, _dump(sim_start), accel, bus_mode),
+        )
+        self.conn.commit()
+
+    def update_run(self, run_id: str, *, accel: int, state: str) -> None:
+        self.conn.execute(
+            "UPDATE run SET accel = ?, state = ? WHERE id = ?",
+            (accel, state, run_id),
+        )
+        self.conn.commit()
+
+    def append_event(
+        self,
+        run_id: str,
+        seq: int,
+        sim_at: datetime,
+        event_type: str,
+        refs: dict,
+        payload: dict,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO event (run_id, seq, sim_at, type, refs_json, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                seq,
+                _dump(sim_at),
+                event_type,
+                _json(refs),
+                _json(payload),
+            ),
+        )
+        self.conn.commit()
+
+    def save_truck(
+        self,
+        run_id: str,
+        *,
+        truck_id: str,
+        company_id: str,
+        state: str,
+        city_code: str,
+        city_id: int,
+        parked: bool,
+        cargo_id: str | None,
+        hold_cargo_id: str | None,
+        bindings: list[tuple[str, str, str, datetime, datetime]],
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO truck_snapshot (
+                run_id, truck_id, company_id, state, city_code, city_id,
+                parked, cargo_id, hold_cargo_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id, truck_id) DO UPDATE SET
+                state = excluded.state,
+                city_code = excluded.city_code,
+                city_id = excluded.city_id,
+                parked = excluded.parked,
+                cargo_id = excluded.cargo_id,
+                hold_cargo_id = excluded.hold_cargo_id
+            """,
+            (
+                run_id,
+                truck_id,
+                company_id,
+                state,
+                city_code,
+                city_id,
+                1 if parked else 0,
+                cargo_id,
+                hold_cargo_id,
+            ),
+        )
+        self.conn.execute(
+            "DELETE FROM binding WHERE run_id = ? AND truck_id = ?",
+            (run_id, truck_id),
+        )
+        self.conn.executemany(
+            """
+            INSERT INTO binding (
+                run_id, truck_id, cargo_id, origin, dest, start_at, end_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (run_id, truck_id, cargo_id, origin, dest, _dump(start), _dump(end))
+                for cargo_id, origin, dest, start, end in bindings
+            ],
+        )
+        self.conn.commit()
+
+    def events(self, run_id: str) -> list[StoredEvent]:
+        rows = self.conn.execute(
+            """
+            SELECT seq, sim_at, type, refs_json, payload_json
+            FROM event WHERE run_id = ? ORDER BY seq
+            """,
+            (run_id,),
+        ).fetchall()
+        return [
+            StoredEvent(
+                seq=row["seq"],
+                sim_at=_load(row["sim_at"]),
+                type=row["type"],
+                refs=json.loads(row["refs_json"]),
+                payload=json.loads(row["payload_json"]),
+            )
+            for row in rows
+        ]
+
+    def bindings(self, run_id: str) -> list[StoredBinding]:
+        rows = self.conn.execute(
+            """
+            SELECT truck_id, cargo_id, origin, dest, start_at, end_at
+            FROM binding WHERE run_id = ? ORDER BY truck_id, start_at
+            """,
+            (run_id,),
+        ).fetchall()
+        return [
+            StoredBinding(
+                truck_id=row["truck_id"],
+                cargo_id=row["cargo_id"],
+                origin=row["origin"],
+                dest=row["dest"],
+                start_at=_load(row["start_at"]),
+                end_at=_load(row["end_at"]),
+            )
+            for row in rows
+        ]
+
+    def run(self, run_id: str) -> sqlite3.Row:
+        row = self.conn.execute("SELECT * FROM run WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        return row
+
+
+def _dump(moment: datetime) -> str:
+    return ensure_msk(moment).isoformat()
+
+
+def _load(value: str) -> datetime:
+    return ensure_msk(datetime.fromisoformat(value))
+
+
+def _json(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

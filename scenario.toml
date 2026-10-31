@@ -1,0 +1,493 @@
+# Сценарий мира tksim, фаза 0.
+# Время симуляции — МСК, смещение +03:00, включая Самару.
+# timezone городов пустой: справочник IANA не подставляется, часы от него не зависят.
+# Километры — дуга большого круга × 1,25, кроме трёх пар с ручной правкой.
+# cost_per_km здесь нет: это коэффициент поверх снимка ATI, выдуманные ₽/км не кладём.
+# Генератор грузов в фазе 0 не запускается; блок [cargo] только хранит параметры.
+
+[clock]
+start = "2026-11-02T06:00:00+03:00"
+tick_ms = 200
+
+[night]
+start = "22:00"
+end = "06:00"
+
+[speed]
+presets = [1, 60, 300, 600, 3600]
+default_local = 600
+default_panda = 300
+local_only = [3600]
+
+[movement]
+km_per_day = 600
+load_hours = 3
+unload_hours = 3
+
+[fleet]
+body_type = "tent"
+capacity_t = 20
+volume_m3 = 82
+per_carrier = 5
+
+[flags]
+subcontract = false
+reposition_empty = false
+
+[policy]
+margin_pct = 15
+margin_floor_pct = 10
+margin_lift_max_pct = 20
+fanout_local = 5
+fanout_panda = 3
+home_min_profit_pct = 10
+return_min_profit_pct = 5
+round_min_profit_pct = 10
+instant_accept_profit_pct = 15
+hold_min = 60
+forwarder_collect_min = 30
+carrier_offer_window_min = 0
+carrier_offer_window_max = 20
+open_dialogs_max = 10
+forwarder_collect_floor_real_s = 20
+hold_floor_real_s = 40
+
+[cargo]
+carrier_per_day = 1.0
+forwarder_per_day = 1.5
+weight_t_min = 5
+weight_t_max = 20
+load_window_days_min = 1
+load_window_days_max = 3
+shared_min = 2
+shared_max = 5
+expire_days = 2
+
+[[city]]
+sim_code = "msk"
+city_id = 3611
+name = "Москва"
+lat = 55.7558
+lon = 37.6176
+demand_weight = 8
+
+[[city]]
+sim_code = "spb"
+city_id = 1
+name = "Санкт-Петербург"
+lat = 59.9343
+lon = 30.3351
+demand_weight = 5
+
+[[city]]
+sim_code = "nnov"
+city_id = 135
+name = "Нижний Новгород"
+lat = 56.3269
+lon = 43.9361
+demand_weight = 3
+
+[[city]]
+sim_code = "kzn"
+city_id = 80
+name = "Казань"
+lat = 55.7963
+lon = 49.1088
+demand_weight = 3
+
+[[city]]
+sim_code = "sam"
+city_id = 220
+name = "Самара"
+lat = 53.1959
+lon = 50.1002
+demand_weight = 3
+
+[[city]]
+sim_code = "vrn"
+city_id = 40
+name = "Воронеж"
+lat = 51.6608
+lon = 39.2003
+demand_weight = 2
+
+[[city]]
+sim_code = "rnd"
+city_id = 200
+name = "Ростов-на-Дону"
+lat = 47.2357
+lon = 39.7015
+demand_weight = 3
+
+[[city]]
+sim_code = "krd"
+city_id = 120
+name = "Краснодар"
+lat = 45.0355
+lon = 38.9753
+demand_weight = 3
+
+[[city]]
+sim_code = "vlg"
+city_id = 36
+name = "Волгоград"
+lat = 48.7080
+lon = 44.5133
+demand_weight = 2
+
+[[city]]
+sim_code = "yar"
+city_id = 290
+name = "Ярославль"
+lat = 57.6261
+lon = 39.8845
+demand_weight = 2
+
+# Дома: Эксп1 и ТК1 — Москва, Эксп2 и ТК2 — Санкт-Петербург,
+# Эксп3 — Нижний Новгород, ТК3 — Казань, Эксп4 — Самара,
+# ТК4 — Воронеж, Эксп5 — Ростов-на-Дону, ТК5 — Краснодар.
+# Волгоград и Ярославль домашних фирм не имеют.
+# Машины ТК порождаются из [fleet]: по 5 тент 20 т в домашнем городе. У экспедиторов флота нет.
+
+[[company]]
+id = "Эксп1"
+kind = "forwarder"
+name = "Эксп1"
+color = "#4C78A8"
+home = "msk"
+
+[[company]]
+id = "ТК1"
+kind = "carrier"
+name = "ТК1"
+color = "#F58518"
+home = "msk"
+
+[[company]]
+id = "Эксп2"
+kind = "forwarder"
+name = "Эксп2"
+color = "#54A24B"
+home = "spb"
+
+[[company]]
+id = "ТК2"
+kind = "carrier"
+name = "ТК2"
+color = "#E45756"
+home = "spb"
+
+[[company]]
+id = "Эксп3"
+kind = "forwarder"
+name = "Эксп3"
+color = "#72B7B2"
+home = "nnov"
+
+[[company]]
+id = "ТК3"
+kind = "carrier"
+name = "ТК3"
+color = "#B279A2"
+home = "kzn"
+
+[[company]]
+id = "Эксп4"
+kind = "forwarder"
+name = "Эксп4"
+color = "#FF9DA6"
+home = "sam"
+
+[[company]]
+id = "ТК4"
+kind = "carrier"
+name = "ТК4"
+color = "#9D755D"
+home = "vrn"
+
+[[company]]
+id = "Эксп5"
+kind = "forwarder"
+name = "Эксп5"
+color = "#EECA3B"
+home = "rnd"
+
+[[company]]
+id = "ТК5"
+kind = "carrier"
+name = "ТК5"
+color = "#1F4E79"
+home = "krd"
+
+# Матрица симметричная: в файле каждое направление один раз, загрузчик зеркалит.
+# source = scenario. Три пары поправлены вручную и помечены комментарием.
+
+[[lane]]
+from = "msk"
+to = "spb"
+km = 710
+source = "scenario" # ручная правка, формула давала 791
+
+[[lane]]
+from = "msk"
+to = "nnov"
+km = 497
+source = "scenario"
+
+[[lane]]
+from = "msk"
+to = "kzn"
+km = 820
+source = "scenario" # ручная правка, формула давала 897
+
+[[lane]]
+from = "msk"
+to = "sam"
+km = 1067
+source = "scenario"
+
+[[lane]]
+from = "msk"
+to = "vrn"
+km = 584
+source = "scenario"
+
+[[lane]]
+from = "msk"
+to = "rnd"
+km = 1198
+source = "scenario"
+
+[[lane]]
+from = "msk"
+to = "krd"
+km = 1350
+source = "scenario" # ручная правка, формула давала 1495
+
+[[lane]]
+from = "msk"
+to = "vlg"
+km = 1141
+source = "scenario"
+
+[[lane]]
+from = "msk"
+to = "yar"
+km = 312
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "nnov"
+km = 1114
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "kzn"
+km = 1496
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "sam"
+km = 1770
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "vrn"
+km = 1340
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "rnd"
+km = 1922
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "krd"
+km = 2192
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "vlg"
+km = 1929
+source = "scenario"
+
+[[lane]]
+from = "spb"
+to = "yar"
+km = 758
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "kzn"
+km = 408
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "sam"
+km = 658
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "vrn"
+km = 755
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "rnd"
+km = 1314
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "krd"
+km = 1628
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "vlg"
+km = 1060
+source = "scenario"
+
+[[lane]]
+from = "nnov"
+to = "yar"
+km = 356
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "sam"
+km = 370
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "vrn"
+km = 996
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "rnd"
+km = 1439
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "krd"
+km = 1740
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "vlg"
+km = 1059
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "yar"
+km = 748
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "vrn"
+km = 947
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "rnd"
+km = 1239
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "krd"
+km = 1517
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "vlg"
+km = 792
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "yar"
+km = 1013
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "rnd"
+km = 617
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "krd"
+km = 921
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "vlg"
+km = 626
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "yar"
+km = 831
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "krd"
+km = 314
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "vlg"
+km = 492
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "yar"
+km = 1444
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "vlg"
+km = 733
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "yar"
+km = 1752
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "yar"
+km = 1297
+source = "scenario"
