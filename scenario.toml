@@ -1,9 +1,9 @@
-# Сценарий мира tksim, фаза 0.
+# Сценарий мира tksim.
 # Время симуляции — МСК, смещение +03:00, включая Самару.
 # timezone городов пустой: справочник IANA не подставляется, часы от него не зависят.
 # Километры — дуга большого круга × 1,25, кроме трёх пар с ручной правкой.
-# cost_per_km здесь нет: это коэффициент поверх снимка ATI, выдуманные ₽/км не кладём.
-# Генератор грузов в фазе 0 не запускается; блок [cargo] только хранит параметры.
+# Себестоимость — множитель к средней ставке снимка, не выдуманные рубли за километр.
+# Общий лот и доля домашних маршрутов — допущения сценария.
 
 [clock]
 start = "2026-11-02T06:00:00+03:00"
@@ -51,17 +51,24 @@ carrier_offer_window_max = 20
 open_dialogs_max = 10
 forwarder_collect_floor_real_s = 20
 hold_floor_real_s = 40
+cost_factor = 1.0
+margin_cut_after_min = 30
+margin_cut_points = 10
+next_round_hours = 2
 
 [cargo]
 carrier_per_day = 1.0
 forwarder_per_day = 1.5
-weight_t_min = 5
-weight_t_max = 20
+weight_t = 20
+volume_m3 = 82
 load_window_days_min = 1
 load_window_days_max = 3
 shared_min = 2
 shared_max = 5
 expire_days = 2
+shared_per_day = 2.0
+home_origin_bias = 3.0
+delivery_buffer_hours = 12
 
 [[city]]
 sim_code = "msk"
