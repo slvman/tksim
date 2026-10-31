@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from tksim.scenario import Scenario, load_scenario
+from tksim.world.lanes import formula_km
+
+LANE_OVERRIDES = {
+    frozenset({"msk", "spb"}): 710,
+    frozenset({"msk", "kzn"}): 820,
+    frozenset({"msk", "krd"}): 1350,
+}
+
+HOMES = (
+    ("Эксп1", "forwarder", "msk", 3611),
+    ("ТК1", "carrier", "msk", 3611),
+    ("Эксп2", "forwarder", "spb", 1),
+    ("ТК2", "carrier", "spb", 1),
+    ("Эксп3", "forwarder", "nnov", 135),
+    ("ТК3", "carrier", "kzn", 80),
+    ("Эксп4", "forwarder", "sam", 220),
+    ("ТК4", "carrier", "vrn", 40),
+    ("Эксп5", "forwarder", "rnd", 200),
+    ("ТК5", "carrier", "krd", 120),
+)
+
+CITY_IDS = {
+    "msk": 3611,
+    "spb": 1,
+    "nnov": 135,
+    "kzn": 80,
+    "sam": 220,
+    "vrn": 40,
+    "rnd": 200,
+    "krd": 120,
+    "vlg": 36,
+    "yar": 290,
+}
+
+
+def test_ten_cities_keep_ati_ids(scenario: Scenario) -> None:
+    assert {city.sim_code: city.city_id for city in scenario.cities} == CITY_IDS
+    assert all(city.timezone == "" for city in scenario.cities)
+    assert len({city.name for city in scenario.cities}) == 10
+
+
+def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
+    assert [
+        (company.company_id, company.kind, company.home_city, company.home_city_id)
+        for company in scenario.companies
+    ] == list(HOMES)
+    assert all(company.ati_id == "" for company in scenario.companies)
+    assert len({company.color for company in scenario.companies}) == 10
+    carriers = [company.company_id for company in scenario.companies if company.kind == "carrier"]
+    assert len(scenario.trucks) == 25
+    for carrier in carriers:
+        own = [truck for truck in scenario.trucks if truck.company_id == carrier]
+        assert len(own) == 5
+        assert {truck.home_city for truck in own} == {next(c.home_city for c in scenario.companies if c.company_id == carrier)}
+        assert {truck.home_city_id for truck in own} == {next(c.home_city_id for c in scenario.companies if c.company_id == carrier)}
+        assert {truck.body_type for truck in own} == {"tent"}
+        assert {truck.capacity_t for truck in own} == {20}
+        assert {truck.volume_m3 for truck in own} == {82}
+    assert [truck.truck_id for truck in scenario.trucks if truck.company_id == "ТК1"] == [
+        "ТК1-1",
+        "ТК1-2",
+        "ТК1-3",
+        "ТК1-4",
+        "ТК1-5",
+    ]
+    homes = {company.home_city for company in scenario.companies}
+    assert "vlg" not in homes
+    assert "yar" not in homes
+
+
+def test_lane_matrix_is_symmetric_and_follows_the_formula(scenario: Scenario) -> None:
+    codes = [city.sim_code for city in scenario.cities]
+    by_code = {city.sim_code: city for city in scenario.cities}
+    pairs = 0
+    for origin in codes:
+        for dest in codes:
+            if origin == dest:
+                continue
+            pairs += 1
+            forward = scenario.lane(origin, dest)
+            backward = scenario.lane(dest, origin)
+            assert forward.km == backward.km
+            assert forward.source == "scenario"
+            override = LANE_OVERRIDES.get(frozenset({origin, dest}))
+            if override is None:
+                assert forward.km == formula_km(
+                    by_code[origin].lat,
+                    by_code[origin].lon,
+                    by_code[dest].lat,
+                    by_code[dest].lon,
+                )
+            else:
+                assert forward.km == override
+                assert override != formula_km(
+                    by_code[origin].lat,
+                    by_code[origin].lon,
+                    by_code[dest].lat,
+                    by_code[dest].lon,
+                )
+    assert pairs == 90
+
+
+def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
+    assert scenario.speed.presets == {1, 60, 300, 600, 3600}
+    assert scenario.speed.default_local == 600
+    assert scenario.speed.default_panda == 300
+    assert scenario.speed.local_only == {3600}
+    assert scenario.km_per_day == 600
+    assert scenario.load_hours == 3
+    assert scenario.unload_hours == 3
+    assert scenario.flags.subcontract is False
+    assert scenario.flags.reposition_empty is False
+    policy = scenario.policy
+    assert policy.margin_pct == 15
+    assert policy.margin_floor_pct == 10
+    assert policy.margin_lift_max_pct == 20
+    assert policy.fanout_local == 5
+    assert policy.fanout_panda == 3
+    assert policy.home_min_profit_pct == 10
+    assert policy.return_min_profit_pct == 5
+    assert policy.round_min_profit_pct == 10
+    assert policy.instant_accept_profit_pct == 15
+    assert policy.carrier_offer_window_min == 0
+    assert policy.carrier_offer_window_max == 20
+    assert policy.open_dialogs_max == 10
+    assert policy.forwarder_collect_min == 30
+    assert policy.hold_min == 60
+    assert scenario.cargo.carrier_per_day == 1
+    assert scenario.cargo.forwarder_per_day == 1.5
+    assert (scenario.cargo.weight_t_min, scenario.cargo.weight_t_max) == (5, 20)
+    assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (1, 3)
+    assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 5)
+    assert scenario.cargo.expire_days == 2
+
+
+def test_scenario_file_has_no_secrets_and_hash_is_stable() -> None:
+    text = load_scenario().path.read_text(encoding="utf-8").lower()
+    for banned in ("token", "secret", "bearer", "password"):
+        assert banned not in text
+    assert load_scenario().scenario_hash == load_scenario().scenario_hash

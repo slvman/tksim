@@ -1,0 +1,420 @@
+"""Загрузка ``scenario.toml``. Файл — источник мира фазы 0."""
+
+from __future__ import annotations
+
+import hashlib
+import tomllib
+from dataclasses import dataclass
+from datetime import datetime, time
+from pathlib import Path
+
+from tksim.world.clock import SPEED_PRESETS, ensure_msk
+from tksim.world.movement import day_length_seconds
+
+
+class ScenarioError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class City:
+    sim_code: str
+    city_id: int
+    name: str
+    lat: float
+    lon: float
+    demand_weight: float
+    timezone: str
+
+
+@dataclass(frozen=True, slots=True)
+class Lane:
+    origin: str
+    dest: str
+    km: int
+    source: str
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    margin_pct: float
+    margin_floor_pct: float
+    margin_lift_max_pct: float
+    fanout_local: int
+    fanout_panda: int
+    home_min_profit_pct: float
+    return_min_profit_pct: float
+    round_min_profit_pct: float
+    instant_accept_profit_pct: float
+    hold_min: int
+    forwarder_collect_min: int
+    carrier_offer_window_min: int
+    carrier_offer_window_max: int
+    open_dialogs_max: int
+    forwarder_collect_floor_real_s: int
+    hold_floor_real_s: int
+
+
+@dataclass(frozen=True, slots=True)
+class Company:
+    company_id: str
+    kind: str
+    name: str
+    color: str
+    home_city: str
+    home_city_id: int
+    ati_id: str
+    policy: Policy
+
+
+@dataclass(frozen=True, slots=True)
+class TruckSpec:
+    truck_id: str
+    company_id: str
+    label: str
+    capacity_t: int
+    volume_m3: int
+    body_type: str
+    home_city: str
+    home_city_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class CargoParams:
+    carrier_per_day: float
+    forwarder_per_day: float
+    weight_t_min: float
+    weight_t_max: float
+    load_window_days_min: int
+    load_window_days_max: int
+    shared_min: int
+    shared_max: int
+    expire_days: int
+
+
+@dataclass(frozen=True, slots=True)
+class SpeedConfig:
+    presets: frozenset[int]
+    default_local: int
+    default_panda: int
+    local_only: frozenset[int]
+
+
+@dataclass(frozen=True, slots=True)
+class Flags:
+    subcontract: bool
+    reposition_empty: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    path: Path
+    scenario_hash: str
+    cities: tuple[City, ...]
+    lanes: tuple[Lane, ...]
+    companies: tuple[Company, ...]
+    trucks: tuple[TruckSpec, ...]
+    policy: Policy
+    cargo: CargoParams
+    speed: SpeedConfig
+    flags: Flags
+    clock_start: datetime
+    tick_seconds: float
+    night_start: time
+    night_end: time
+    km_per_day: int
+    load_hours: int
+    unload_hours: int
+
+    def city(self, sim_code: str) -> City:
+        for city in self.cities:
+            if city.sim_code == sim_code:
+                return city
+        raise KeyError(sim_code)
+
+    def lane(self, origin: str, dest: str) -> Lane:
+        for lane in self.lanes:
+            if lane.origin == origin and lane.dest == dest:
+                return lane
+        raise KeyError((origin, dest))
+
+    @property
+    def day_seconds(self) -> int:
+        return day_length_seconds(self.night_start, self.night_end)
+
+
+def scenario_path() -> Path:
+    return Path(__file__).resolve().parents[2] / "scenario.toml"
+
+
+def load_scenario(path: Path | None = None) -> Scenario:
+    source = path or scenario_path()
+    raw_bytes = source.read_bytes()
+    raw = tomllib.loads(raw_bytes.decode("utf-8"))
+    cities = _cities(raw)
+    by_code = {city.sim_code: city for city in cities}
+    policy = _policy(raw)
+    companies = _companies(raw, by_code, policy)
+    fleet = _fleet(raw)
+    trucks = _trucks(companies, fleet)
+    return Scenario(
+        path=source,
+        scenario_hash=hashlib.sha256(raw_bytes).hexdigest(),
+        cities=cities,
+        lanes=_lanes(raw, by_code),
+        companies=companies,
+        trucks=trucks,
+        policy=policy,
+        cargo=_cargo(raw),
+        speed=_speed(raw),
+        flags=_flags(raw),
+        clock_start=_clock_start(raw),
+        tick_seconds=_tick_seconds(raw),
+        night_start=_hhmm(raw["night"]["start"], "night.start"),
+        night_end=_hhmm(raw["night"]["end"], "night.end"),
+        km_per_day=_positive_int(raw["movement"]["km_per_day"], "movement.km_per_day"),
+        load_hours=_positive_int(raw["movement"]["load_hours"], "movement.load_hours"),
+        unload_hours=_positive_int(raw["movement"]["unload_hours"], "movement.unload_hours"),
+    )
+
+
+def _cities(raw: dict) -> tuple[City, ...]:
+    rows = raw.get("city")
+    if not isinstance(rows, list) or len(rows) != 10:
+        raise ScenarioError("scenario needs exactly 10 cities")
+    cities: list[City] = []
+    seen_codes: set[str] = set()
+    seen_ids: set[int] = set()
+    for row in rows:
+        code = _text(row, "sim_code")
+        city_id = _positive_int(row["city_id"], f"{code}.city_id")
+        if code in seen_codes or city_id in seen_ids:
+            raise ScenarioError(f"duplicate city {code}")
+        seen_codes.add(code)
+        seen_ids.add(city_id)
+        lat = float(row["lat"])
+        lon = float(row["lon"])
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ScenarioError(f"coordinates out of range for {code}")
+        weight = float(row["demand_weight"])
+        if weight <= 0:
+            raise ScenarioError(f"demand_weight must be positive for {code}")
+        timezone = str(row.get("timezone") or "")
+        cities.append(
+            City(
+                sim_code=code,
+                city_id=city_id,
+                name=_text(row, "name"),
+                lat=lat,
+                lon=lon,
+                demand_weight=weight,
+                timezone=timezone,
+            )
+        )
+    return tuple(cities)
+
+
+def _lanes(raw: dict, cities: dict[str, City]) -> tuple[Lane, ...]:
+    rows = raw.get("lane")
+    if not isinstance(rows, list):
+        raise ScenarioError("lanes are missing")
+    directed: dict[tuple[str, str], Lane] = {}
+    for row in rows:
+        origin = _text(row, "from")
+        dest = _text(row, "to")
+        if origin == dest or origin not in cities or dest not in cities:
+            raise ScenarioError(f"bad lane {origin}->{dest}")
+        km = _positive_int(row["km"], f"lane {origin}->{dest}")
+        source = _text(row, "source")
+        if source not in {"scenario", "gis-rm"}:
+            raise ScenarioError(f"unknown lane source {source}")
+        for pair in ((origin, dest), (dest, origin)):
+            lane = Lane(origin=pair[0], dest=pair[1], km=km, source=source)
+            previous = directed.get(pair)
+            if previous is not None and (previous.km != km or previous.source != source):
+                raise ScenarioError(f"asymmetric lane {origin}->{dest}")
+            directed[pair] = lane
+    for origin in cities:
+        for dest in cities:
+            if origin != dest and (origin, dest) not in directed:
+                raise ScenarioError(f"missing lane {origin}->{dest}")
+    return tuple(directed.values())
+
+
+def _policy(raw: dict) -> Policy:
+    row = raw["policy"]
+    window_min = int(row["carrier_offer_window_min"])
+    window_max = int(row["carrier_offer_window_max"])
+    if window_min < 0 or window_max < window_min:
+        raise ScenarioError("carrier offer window is invalid")
+    return Policy(
+        margin_pct=float(row["margin_pct"]),
+        margin_floor_pct=float(row["margin_floor_pct"]),
+        margin_lift_max_pct=float(row["margin_lift_max_pct"]),
+        fanout_local=int(row["fanout_local"]),
+        fanout_panda=int(row["fanout_panda"]),
+        home_min_profit_pct=float(row["home_min_profit_pct"]),
+        return_min_profit_pct=float(row["return_min_profit_pct"]),
+        round_min_profit_pct=float(row["round_min_profit_pct"]),
+        instant_accept_profit_pct=float(row["instant_accept_profit_pct"]),
+        hold_min=int(row["hold_min"]),
+        forwarder_collect_min=int(row["forwarder_collect_min"]),
+        carrier_offer_window_min=window_min,
+        carrier_offer_window_max=window_max,
+        open_dialogs_max=int(row["open_dialogs_max"]),
+        forwarder_collect_floor_real_s=int(row["forwarder_collect_floor_real_s"]),
+        hold_floor_real_s=int(row["hold_floor_real_s"]),
+    )
+
+
+def _companies(raw: dict, cities: dict[str, City], policy: Policy) -> tuple[Company, ...]:
+    rows = raw.get("company")
+    if not isinstance(rows, list) or len(rows) != 10:
+        raise ScenarioError("scenario needs exactly 10 companies")
+    companies: list[Company] = []
+    seen: set[str] = set()
+    for row in rows:
+        company_id = _text(row, "id")
+        if company_id in seen:
+            raise ScenarioError(f"duplicate company {company_id}")
+        seen.add(company_id)
+        kind = _text(row, "kind")
+        if kind not in {"forwarder", "carrier"}:
+            raise ScenarioError(f"unknown kind for {company_id}")
+        home = _text(row, "home")
+        if home not in cities:
+            raise ScenarioError(f"unknown home city for {company_id}")
+        companies.append(
+            Company(
+                company_id=company_id,
+                kind=kind,
+                name=_text(row, "name"),
+                color=_text(row, "color"),
+                home_city=home,
+                home_city_id=cities[home].city_id,
+                ati_id=str(row.get("ati_id") or ""),
+                policy=policy,
+            )
+        )
+    return tuple(companies)
+
+
+def _fleet(raw: dict) -> dict:
+    fleet = raw["fleet"]
+    body = _text(fleet, "body_type")
+    if body != "tent":
+        raise ScenarioError("fleet body_type must be tent")
+    capacity = int(fleet["capacity_t"])
+    volume = int(fleet["volume_m3"])
+    per_carrier = int(fleet["per_carrier"])
+    if capacity != 20 or volume != 82 or per_carrier != 5:
+        raise ScenarioError("fleet must be 5 tent trucks of 20 t / 82 m3 per carrier")
+    return fleet
+
+
+def _trucks(companies: tuple[Company, ...], fleet: dict) -> tuple[TruckSpec, ...]:
+    trucks: list[TruckSpec] = []
+    per_carrier = int(fleet["per_carrier"])
+    for company in companies:
+        if company.kind != "carrier":
+            continue
+        for index in range(1, per_carrier + 1):
+            truck_id = f"{company.company_id}-{index}"
+            trucks.append(
+                TruckSpec(
+                    truck_id=truck_id,
+                    company_id=company.company_id,
+                    label=truck_id,
+                    capacity_t=int(fleet["capacity_t"]),
+                    volume_m3=int(fleet["volume_m3"]),
+                    body_type=str(fleet["body_type"]),
+                    home_city=company.home_city,
+                    home_city_id=company.home_city_id,
+                )
+            )
+    return tuple(trucks)
+
+
+def _cargo(raw: dict) -> CargoParams:
+    row = raw["cargo"]
+    return CargoParams(
+        carrier_per_day=float(row["carrier_per_day"]),
+        forwarder_per_day=float(row["forwarder_per_day"]),
+        weight_t_min=float(row["weight_t_min"]),
+        weight_t_max=float(row["weight_t_max"]),
+        load_window_days_min=int(row["load_window_days_min"]),
+        load_window_days_max=int(row["load_window_days_max"]),
+        shared_min=int(row["shared_min"]),
+        shared_max=int(row["shared_max"]),
+        expire_days=int(row["expire_days"]),
+    )
+
+
+def _speed(raw: dict) -> SpeedConfig:
+    row = raw["speed"]
+    presets = frozenset(int(item) for item in row["presets"])
+    local_only = frozenset(int(item) for item in row["local_only"])
+    if presets != SPEED_PRESETS:
+        raise ScenarioError("speed presets must be 1, 60, 300, 600, 3600")
+    if not local_only <= presets:
+        raise ScenarioError("local_only speed is outside presets")
+    default_local = int(row["default_local"])
+    default_panda = int(row["default_panda"])
+    if default_local not in presets or default_panda not in presets:
+        raise ScenarioError("default speed is outside presets")
+    if default_panda in local_only:
+        raise ScenarioError("panda default speed is local-only")
+    return SpeedConfig(
+        presets=presets,
+        default_local=default_local,
+        default_panda=default_panda,
+        local_only=local_only,
+    )
+
+
+def _flags(raw: dict) -> Flags:
+    row = raw["flags"]
+    return Flags(
+        subcontract=bool(row["subcontract"]),
+        reposition_empty=bool(row["reposition_empty"]),
+    )
+
+
+def _clock_start(raw: dict) -> datetime:
+    value = raw["clock"]["start"]
+    try:
+        parsed = datetime.fromisoformat(value)
+        return ensure_msk(parsed)
+    except (TypeError, ValueError) as exc:
+        raise ScenarioError("clock.start must be MSK, +03:00") from exc
+
+
+def _tick_seconds(raw: dict) -> float:
+    tick_ms = int(raw["clock"]["tick_ms"])
+    if tick_ms != 200:
+        raise ScenarioError("clock tick must be 200 ms")
+    return tick_ms / 1000
+
+
+def _hhmm(value: str, label: str) -> time:
+    try:
+        hour, minute = value.split(":")
+        parsed = time(int(hour), int(minute))
+    except (AttributeError, ValueError) as exc:
+        raise ScenarioError(f"{label} must be HH:MM") from exc
+    if parsed.isoformat(timespec="minutes") != value:
+        raise ScenarioError(f"{label} must be HH:MM")
+    return parsed
+
+
+def _text(row: dict, key: str) -> str:
+    value = row[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ScenarioError(f"empty {key}")
+    return value
+
+
+def _positive_int(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ScenarioError(f"{label} must be a positive integer")
+    return value

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+dist/
+.ruff_cache/
+
+# локальные базы прогонов и токены ATI — не в git
+*.sqlite
+*.sqlite3
+*.db
+secrets.toml
