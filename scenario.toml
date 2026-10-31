@@ -59,8 +59,8 @@ next_round_hours = 2
 [cargo]
 carrier_per_day = 1.0
 forwarder_per_day = 1.5
-weight_t_min = 5
-weight_t_max = 20
+weight_t = 20
+volume_m3 = 82
 load_window_days_min = 1
 load_window_days_max = 3
 shared_min = 2

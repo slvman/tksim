@@ -219,14 +219,13 @@ def test_generator_windows_visibility_and_seed(scenario: Scenario) -> None:
             assert set(cargo.visibility) <= companies
         else:
             assert cargo.visibility == (cargo.owner_company_id,)
-        if cargo.weight_t != 20:
-            assert cargo.ladder is None
-            assert cargo.price_rub is None
-            assert cargo.source == "gap"
-        elif cargo.ladder is not None:
-            assert cargo.demo is True
-            assert cargo.source == "average_prices"
-            assert cargo.price_rub == cargo.ladder.start_rub
+        assert cargo.weight_t == 20
+        assert cargo.volume_m3 == 82
+        assert cargo.body_type == "tent"
+        assert cargo.ladder is not None
+        assert cargo.price_rub == cargo.ladder.start_rub
+        assert cargo.source == "average_prices"
+        assert cargo.demo is True
     assert shared > 0
 
 

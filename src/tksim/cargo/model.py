@@ -30,6 +30,7 @@ class Cargo:
     vat_basis: str
     demo: bool
     ladder: Ladder | None
+    volume_m3: int = 82
     state: str = "new"
     close_reason: str | None = None
     claims: list[Claim] = field(default_factory=list)

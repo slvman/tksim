@@ -1,7 +1,7 @@
 """Потоки входящих грузов. Свой поток компании и общий лот — разные случаи.
 
 Общий лот виден 2–5 компаниям и не является биржей. Окно погрузки длится
-от 1 до 3 суток, границы включены.
+от 1 до 3 суток, границы включены. Каждый груз — полная машина: 20 т, 82 м³, тент.
 """
 
 from __future__ import annotations
@@ -94,9 +94,8 @@ class CargoGenerator:
             home = owner_company
         origin = _pick_city(self.scenario, rng, home=home, exclude=None)
         dest = _pick_city(self.scenario, rng, home=None, exclude=origin)
-        weight = self.scenario.cargo.weight_t_min + rng.random() * (
-            self.scenario.cargo.weight_t_max - self.scenario.cargo.weight_t_min
-        )
+        weight = self.scenario.cargo.weight_t
+        volume = self.scenario.cargo.volume_m3
         length = timedelta(days=window_days(rng.random()))
         load_from = created
         load_to = created + length
@@ -133,6 +132,7 @@ class CargoGenerator:
             dest_city_id=dest_city.city_id,
             weight_t=weight,
             body_type="tent",
+            volume_m3=volume,
             load_from=load_from,
             load_to=load_to,
             deliver_by=deliver_by,

@@ -309,7 +309,10 @@ def test_week_keeps_invariants(scenario: Scenario, tmp_path) -> None:
             continue
         age = horizon - cargo.created_at
         assert age < limit or cargo.state in {"assigned", "loading", "in_transit"}
+    assert all(cargo.weight_t == 20 and cargo.volume_m3 == 82 and cargo.body_type == "tent" for cargo in sim.cargos.values())
+    assert all(cargo.price_rub is not None and cargo.ladder is not None for cargo in sim.cargos.values())
     assert all(deal.kind in {"own_fleet", "carriage"} for deal in sim.deals.values())
+    assert any(deal.kind == "carriage" for deal in sim.deals.values())
     assert engine.scenario.flags.subcontract is False
     for company in scenario.companies:
         assert sim.bus.open_count(company.company_id) <= scenario.policy.open_dialogs_max

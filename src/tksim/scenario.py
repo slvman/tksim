@@ -87,8 +87,8 @@ class TruckSpec:
 class CargoParams:
     carrier_per_day: float
     forwarder_per_day: float
-    weight_t_min: float
-    weight_t_max: float
+    weight_t: float
+    volume_m3: int
     load_window_days_min: int
     load_window_days_max: int
     shared_min: int
@@ -351,8 +351,8 @@ def _cargo(raw: dict) -> CargoParams:
     return CargoParams(
         carrier_per_day=float(row["carrier_per_day"]),
         forwarder_per_day=float(row["forwarder_per_day"]),
-        weight_t_min=float(row["weight_t_min"]),
-        weight_t_max=float(row["weight_t_max"]),
+        weight_t=_full_truck_weight(row["weight_t"]),
+        volume_m3=_full_truck_volume(row["volume_m3"]),
         load_window_days_min=int(row["load_window_days_min"]),
         load_window_days_max=int(row["load_window_days_max"]),
         shared_min=int(row["shared_min"]),
@@ -426,6 +426,18 @@ def _text(row: dict, key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ScenarioError(f"empty {key}")
     return value
+
+
+def _full_truck_weight(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) != 20:
+        raise ScenarioError("cargo.weight_t must be 20")
+    return 20.0
+
+
+def _full_truck_volume(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value != 82:
+        raise ScenarioError("cargo.volume_m3 must be 82")
+    return 82
 
 
 def _positive_int(value: object, label: str) -> int:
