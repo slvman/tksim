@@ -1,0 +1,135 @@
+"""Снимок ставки. Лестница груза читает только average_prices без НДС.
+
+Цену 20 т на другой вес пропорционально не пересчитываем: нет совместимого
+источника — явный gap. price_prediction и общий индекс среднюю не подменяют.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+TONNAGE_ENUM = (1.5, 3.0, 5.0, 10.0, 20.0)
+LADDER_TONNAGE_T = 20.0
+
+
+@dataclass(frozen=True, slots=True)
+class RateQuote:
+    from_city_id: int
+    to_city_id: int
+    body_type: str
+    tonnage_t: float
+    weight_t: float
+    vat_basis: str
+    source: str
+    average_rub: float | None
+    average_rub_per_km: float | None
+    upper_rub_per_km: float | None
+    bottom_rub_per_km: float | None
+    distance_km: float | None
+    demo: bool
+
+    @property
+    def spread_rub_per_km(self) -> float | None:
+        if self.upper_rub_per_km is None or self.bottom_rub_per_km is None:
+            return None
+        return self.upper_rub_per_km - self.bottom_rub_per_km
+
+    def usable_average(self) -> float | None:
+        if self.source != "average_prices" or self.vat_basis != "without_vat":
+            return None
+        if self.tonnage_t != LADDER_TONNAGE_T or self.weight_t != LADDER_TONNAGE_T:
+            return None
+        return self.average_rub
+
+
+def gap_quote(
+    *,
+    from_city_id: int,
+    to_city_id: int,
+    body_type: str,
+    weight_t: float,
+    tonnage_t: float | None = None,
+) -> RateQuote:
+    return RateQuote(
+        from_city_id=from_city_id,
+        to_city_id=to_city_id,
+        body_type=body_type,
+        tonnage_t=LADDER_TONNAGE_T if tonnage_t is None else tonnage_t,
+        weight_t=weight_t,
+        vat_basis="without_vat",
+        source="gap",
+        average_rub=None,
+        average_rub_per_km=None,
+        upper_rub_per_km=None,
+        bottom_rub_per_km=None,
+        distance_km=None,
+        demo=False,
+    )
+
+
+def parse_average_prices(
+    raw: dict,
+    *,
+    from_city_id: int,
+    to_city_id: int,
+    body_type: str,
+    weight_t: float,
+    demo: bool,
+) -> RateQuote:
+    """Берёт только явно присутствующие поля ответа средних ставок."""
+    if weight_t != LADDER_TONNAGE_T:
+        return gap_quote(
+            from_city_id=from_city_id,
+            to_city_id=to_city_id,
+            body_type=body_type,
+            weight_t=weight_t,
+        )
+    if raw.get("WithNDS") is True:
+        return gap_quote(
+            from_city_id=from_city_id,
+            to_city_id=to_city_id,
+            body_type=body_type,
+            weight_t=weight_t,
+        )
+    prices = raw.get("Prices") if isinstance(raw.get("Prices"), dict) else {}
+    in_rub = raw.get("PricesInRub") if isinstance(raw.get("PricesInRub"), dict) else {}
+    average_per_km = _number(prices.get("AveragePrice"))
+    upper = _number(prices.get("UpperPrice"))
+    bottom = _number(prices.get("BottomPrice"))
+    average_rub = _number(in_rub.get("AveragePrice"))
+    distance = _number(raw.get("Distance"))
+    if average_rub is None:
+        return gap_quote(
+            from_city_id=from_city_id,
+            to_city_id=to_city_id,
+            body_type=body_type,
+            weight_t=weight_t,
+        )
+    return RateQuote(
+        from_city_id=from_city_id,
+        to_city_id=to_city_id,
+        body_type=body_type,
+        tonnage_t=LADDER_TONNAGE_T,
+        weight_t=weight_t,
+        vat_basis="without_vat",
+        source="average_prices",
+        average_rub=average_rub,
+        average_rub_per_km=average_per_km,
+        upper_rub_per_km=upper,
+        bottom_rub_per_km=bottom,
+        distance_km=distance,
+        demo=demo,
+    )
+
+
+def mean_spread(quotes: list[RateQuote]) -> float | None:
+    spreads = [quote.spread_rub_per_km for quote in quotes if quote.spread_rub_per_km is not None]
+    if not spreads:
+        return None
+    return sum(spreads) / len(spreads)
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)

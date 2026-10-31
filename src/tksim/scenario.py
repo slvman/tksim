@@ -53,6 +53,10 @@ class Policy:
     open_dialogs_max: int
     forwarder_collect_floor_real_s: int
     hold_floor_real_s: int
+    cost_factor: float
+    margin_cut_after_min: int
+    margin_cut_points: float
+    next_round_hours: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +94,9 @@ class CargoParams:
     shared_min: int
     shared_max: int
     expire_days: int
+    shared_per_day: float
+    home_origin_bias: float
+    delivery_buffer_hours: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +271,10 @@ def _policy(raw: dict) -> Policy:
         open_dialogs_max=int(row["open_dialogs_max"]),
         forwarder_collect_floor_real_s=int(row["forwarder_collect_floor_real_s"]),
         hold_floor_real_s=int(row["hold_floor_real_s"]),
+        cost_factor=_positive_float(row["cost_factor"], "policy.cost_factor"),
+        margin_cut_after_min=int(row["margin_cut_after_min"]),
+        margin_cut_points=float(row["margin_cut_points"]),
+        next_round_hours=int(row["next_round_hours"]),
     )
 
 
@@ -347,6 +358,9 @@ def _cargo(raw: dict) -> CargoParams:
         shared_min=int(row["shared_min"]),
         shared_max=int(row["shared_max"]),
         expire_days=int(row["expire_days"]),
+        shared_per_day=_positive_float(row["shared_per_day"], "cargo.shared_per_day"),
+        home_origin_bias=_positive_float(row["home_origin_bias"], "cargo.home_origin_bias"),
+        delivery_buffer_hours=_positive_int(row["delivery_buffer_hours"], "cargo.delivery_buffer_hours"),
     )
 
 
@@ -418,3 +432,9 @@ def _positive_int(value: object, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ScenarioError(f"{label} must be a positive integer")
     return value
+
+
+def _positive_float(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
+        raise ScenarioError(f"{label} must be positive")
+    return float(value)

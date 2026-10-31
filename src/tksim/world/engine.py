@@ -153,6 +153,34 @@ class WorldEngine:
         self._drain()
         return True
 
+    def next_event_at(self) -> datetime | None:
+        if not self._heap:
+            return None
+        return self._heap[0][0]
+
+    def advance_to(self, moment: datetime) -> None:
+        ensure_msk(moment)
+        if moment < self.clock.now:
+            raise ValueError("cannot move the simulation clock backwards")
+        self.clock.jump_to(moment)
+        self._drain()
+
+    def release(self, truck_id: str, cargo_id: str) -> CommandResult:
+        truck = self.trucks.get(truck_id)
+        if truck is None:
+            return CommandResult(False, "unknown_truck")
+        binding = next((item for item in truck.bindings if item.cargo_id == cargo_id), None)
+        if binding is None or binding.end <= self.clock.now:
+            return CommandResult(True, None)
+        if binding.start <= self.clock.now:
+            return CommandResult(False, "in_progress")
+        truck.bindings = [item for item in truck.bindings if item.cargo_id != cargo_id]
+        self._sync(truck)
+        self._log("released", {"truck_id": truck_id, "cargo_id": cargo_id}, {})
+        self._persist(truck)
+        self.audit()
+        return CommandResult(True, None)
+
     def assign(
         self,
         truck_id: str,
@@ -339,6 +367,10 @@ class WorldEngine:
             # Время уже наступило для всех машин, не только для этого события.
             self._sync_all()
             truck = self.trucks[truck_id]
+            if kind in {"binding_started", "binding_ended"} and not any(
+                item.cargo_id == cargo_id for item in truck.bindings
+            ):
+                continue
             self._log(kind, {"truck_id": truck_id, "cargo_id": cargo_id}, {"state": truck.state})
             self._persist_all()
             self.audit()

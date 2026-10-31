@@ -1,0 +1,244 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from tksim.agents.rules import (
+    collection_minutes,
+    cost_rub,
+    deadline_seconds,
+    instant_take,
+    offer_rate,
+    passes_one_way,
+    passes_round,
+    reduce_margin,
+    starting_margin_pct,
+)
+from tksim.bus.envelope import parse, render
+from tksim.bus.local import LocalBus
+from tksim.cargo.generator import CargoGenerator, visibility_count, window_days
+from tksim.cargo.ladder import make_ladder, step_pct
+from tksim.cargo.model import Claim, claim_winner
+from tksim.rates.provider import (
+    FixtureRateProvider,
+    GapRateProvider,
+    average_prices_payload,
+)
+from tksim.rates.quote import mean_spread, parse_average_prices
+from tksim.scenario import Scenario
+
+FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
+
+
+def test_ladder_step_picks_one_outcome_then_the_band() -> None:
+    assert step_pct(0.0, 2) == 0
+    assert step_pct(0.099, 5) == 0
+    assert step_pct(0.10, 2) == 2
+    assert step_pct(0.10, 5) == 5
+    assert step_pct(0.699, 3.5) == 3.5
+    assert step_pct(0.70, 3) == 5
+    assert step_pct(1, 2) == 5
+    with pytest.raises(ValueError):
+        step_pct(1.01, 3)
+    with pytest.raises(ValueError):
+        step_pct(0.2, 1.9)
+
+
+def test_ladder_starts_below_average_and_stops_at_the_ceiling() -> None:
+    ladder = make_ladder(10_000, 5)
+    assert ladder.start_rub == 9_500
+    assert ladder.ceiling_rub == 14_000
+    assert ladder.price_after(0) == 9_500
+    flat = make_ladder(10_000, 0)
+    assert flat.price_after(48) == 9_500
+    assert ladder.price_after(9) == 14_000
+    assert ladder.price_after(40) == 14_000
+
+
+def test_margin_rules_use_percentage_points_and_keep_the_floor() -> None:
+    assert offer_rate(10_000, 15) == 8_500
+    assert starting_margin_pct(desired=15, lift_max=20, spread=8, mean_spread=8.5, roll=1) == 15
+    assert starting_margin_pct(desired=15, lift_max=20, spread=None, mean_spread=8, roll=1) == 15
+    assert starting_margin_pct(desired=15, lift_max=20, spread=30, mean_spread=8.5, roll=0) == 15
+    assert starting_margin_pct(desired=15, lift_max=20, spread=30, mean_spread=8.5, roll=1) == 35
+    assert reduce_margin(35, 10, 10) == 25
+    assert reduce_margin(15, 10, 10) == 10
+    assert reduce_margin(10, 10, 10) == 10
+    assert collection_minutes(0, 0, 20) == 0
+    assert collection_minutes(1, 0, 20) == 20
+    assert deadline_seconds(1, 30, 20) == 30 * 60
+    assert deadline_seconds(600, 60, 40) == 40 * 600
+    assert cost_rub(8_200, 1) == 8_200
+
+
+def test_carrier_thresholds_allow_a_negative_leg_inside_a_profitable_round() -> None:
+    assert passes_one_way(110, 100, origin_is_home=True, dest_is_home=False, home_ratio=10, return_ratio=5)
+    assert not passes_one_way(109, 100, origin_is_home=True, dest_is_home=False, home_ratio=10, return_ratio=5)
+    assert passes_one_way(105, 100, origin_is_home=False, dest_is_home=True, home_ratio=10, return_ratio=5)
+    assert not passes_one_way(104, 100, origin_is_home=False, dest_is_home=True, home_ratio=10, return_ratio=5)
+    assert passes_round([50, 200], [100, 100], 10)
+    assert not passes_round([50, 160], [100, 100], 10)
+    assert instant_take(115, 100, 15)
+    assert not instant_take(114.9, 100, 15)
+
+
+def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
+    provider = FixtureRateProvider.from_path(FIXTURE)
+    quote = provider.quote(from_city_id=3611, to_city_id=1, body_type="tent", weight_t=20)
+    per_km = 40 + (3611 + 1) % 15
+    assert quote.demo is True
+    assert quote.source == "average_prices"
+    assert quote.vat_basis == "without_vat"
+    assert quote.average_rub_per_km == per_km
+    assert quote.usable_average() == per_km * quote.distance_km
+    lighter = provider.quote(from_city_id=3611, to_city_id=1, body_type="tent", weight_t=12)
+    assert lighter.source == "gap"
+    assert lighter.usable_average() is None
+    gap = GapRateProvider().quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
+    assert gap.source == "gap"
+    assert gap.usable_average() is None
+    with_vat = parse_average_prices(
+        {"PricesInRub": {"AveragePrice": 1000}, "WithNDS": True},
+        from_city_id=3611,
+        to_city_id=1,
+        body_type="tent",
+        weight_t=20,
+        demo=True,
+    )
+    assert with_vat.source == "gap"
+    spreads = provider.lane_quotes()
+    assert mean_spread(spreads) is not None
+    wide = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
+    assert wide.spread_rub_per_km == 30
+    assert wide.spread_rub_per_km > mean_spread(spreads)
+    payload = average_prices_payload(from_city_id=3611, to_city_id=80, body_type="tent")
+    assert payload["Tonnage"] == 20
+    assert payload["WithNds"] is False
+    assert payload["CarType"] == "tent"
+
+
+def test_fixture_must_be_marked_demo() -> None:
+    with pytest.raises(ValueError):
+        FixtureRateProvider({"source": "average_prices", "vat_basis": "without_vat", "lanes": []})
+
+
+def test_local_bus_stops_at_ten_dialogs_and_redelivers_one_message() -> None:
+    bus = LocalBus(dialog_limit=10)
+    for index in range(10):
+        opened = bus.start(forwarder_id="Эксп1", carrier_id=f"ТК{index}", cargo_id=f"C{index}", title="ETK")
+        assert opened is not None
+    assert bus.start(forwarder_id="Эксп1", carrier_id="ТК-ещё", cargo_id="C-ещё", title="ETK") is None
+    bus.close("local-1")
+    reopened = bus.start(forwarder_id="Эксп1", carrier_id="ТК0", cargo_id="C0", title="ETK")
+    assert reopened is not None and reopened.open
+    side = LocalBus(dialog_limit=10)
+    for index in range(10):
+        assert side.start(forwarder_id=f"Эксп{index}", carrier_id="ТК1", cargo_id=f"C{index}", title="ETK")
+    assert side.start(forwarder_id="Эксп-ещё", carrier_id="ТК1", cargo_id="C-ещё", title="ETK") is None
+    conversation = side.find("Эксп0", "ТК1", "C0")
+    assert conversation is not None
+    first = side.send(
+        conversation_id=conversation.conversation_id,
+        sender="Эксп0",
+        recipient="ТК1",
+        text="раз",
+        envelope={"type": "offer", "run": "r"},
+        message_id="m-1",
+    )
+    again = side.send(
+        conversation_id=conversation.conversation_id,
+        sender="Эксп0",
+        recipient="ТК1",
+        text="раз",
+        envelope={"type": "offer", "run": "r"},
+        message_id="m-1",
+    )
+    assert again.redelivered is True
+    assert again.message_id == first.message_id
+    assert len(side.pending("ТК1")) == 1
+    side.ack("m-1")
+    assert side.pending("ТК1") == []
+    assert side.check_agents(["ТК1"]) == {"ТК1": "online"}
+
+
+def test_bad_envelope_is_ignored() -> None:
+    assert parse("просто текст") is None
+    assert parse("ETK/1 не json") is None
+    assert parse("ETK/1 {\"type\": \"offer\"}") is None
+    text = render("Груз", {"run": "r", "type": "offer"})
+    assert parse(text) == {"run": "r", "type": "offer"}
+    assert text.splitlines()[-1].startswith("ETK/1 ")
+
+
+def test_generator_windows_visibility_and_seed(scenario: Scenario) -> None:
+    assert window_days(0) == 1
+    assert window_days(1) == 3
+    assert visibility_count(0, 2, 5) == 2
+    assert visibility_count(1, 2, 5) == 5
+    for roll in (0, 0.2, 0.5, 0.9, 1):
+        assert 2 <= visibility_count(roll, 2, 5) <= 5
+    provider = FixtureRateProvider.from_path(FIXTURE)
+    horizon = scenario.clock_start + timedelta(days=20)
+
+    def born(seed: int):
+        generator = CargoGenerator(scenario, seed, provider, scenario.clock_start)
+        return generator.pop_due(horizon)
+
+    first = born(11)
+    second = born(11)
+    assert first
+    assert [
+        (cargo.cargo_id, cargo.origin, cargo.dest, cargo.load_from, cargo.load_to, cargo.visibility, cargo.weight_t)
+        for cargo in first
+    ] == [
+        (cargo.cargo_id, cargo.origin, cargo.dest, cargo.load_from, cargo.load_to, cargo.visibility, cargo.weight_t)
+        for cargo in second
+    ]
+    other = born(12)
+    assert [
+        (cargo.origin, cargo.dest, cargo.load_from, cargo.visibility)
+        for cargo in other
+    ] != [
+        (cargo.origin, cargo.dest, cargo.load_from, cargo.visibility)
+        for cargo in first
+    ]
+    shared = 0
+    companies = {company.company_id for company in scenario.companies}
+    for cargo in first:
+        assert cargo.channel == "private"
+        length_days = (cargo.load_to - cargo.load_from).total_seconds() / 86_400
+        assert 1 <= length_days <= 3
+        assert cargo.deliver_by > cargo.load_to
+        if cargo.shared:
+            shared += 1
+            assert cargo.owner_company_id is None
+            assert 2 <= len(cargo.visibility) <= 5
+            assert len(set(cargo.visibility)) == len(cargo.visibility)
+            assert set(cargo.visibility) <= companies
+        else:
+            assert cargo.visibility == (cargo.owner_company_id,)
+        if cargo.weight_t != 20:
+            assert cargo.ladder is None
+            assert cargo.price_rub is None
+            assert cargo.source == "gap"
+        elif cargo.ladder is not None:
+            assert cargo.demo is True
+            assert cargo.source == "average_prices"
+            assert cargo.price_rub == cargo.ladder.start_rub
+    assert shared > 0
+
+
+def test_shared_claim_keeps_the_earliest_load_then_the_first_response() -> None:
+    msk = timezone(timedelta(hours=3))
+    later = datetime(2026, 11, 4, 6, tzinfo=msk)
+    sooner = datetime(2026, 11, 3, 6, tzinfo=msk)
+    asked = datetime(2026, 11, 2, 6, tzinfo=msk)
+    same_time = [
+        Claim("ТК5", later, asked),
+        Claim("ТК1", later, asked),
+    ]
+    assert claim_winner(same_time).company_id == "ТК5"
+    assert claim_winner([Claim("ТК5", later, asked), Claim("ТК1", sooner, asked + timedelta(hours=1))]).company_id == "ТК1"
+    assert claim_winner([]) is None
