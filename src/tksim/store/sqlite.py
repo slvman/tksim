@@ -80,7 +80,8 @@ class StoredBinding:
 class Store:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
-        self.conn = sqlite3.connect(self.path)
+        # Дашборд пишет из цикла и из обработчиков запроса. Сериализация — на вызывающем.
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
