@@ -369,3 +369,20 @@ def test_forwarder_replies_are_acked_after_the_world_processed_them(scenario: Sc
         assert not [message for message in sim.bus.messages.values() if not message.acked]
     finally:
         engine.close()
+
+
+def test_shared_lot_goes_to_a_current_claimant_when_the_earlier_one_lost_its_truck(engine: WorldEngine) -> None:
+    from tksim.cargo.model import Claim
+
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    cargo = _cargo(now, cargo_id="C-LOT", owner_company_id=None, visibility=("ТК1", "ТК3"), shared=True)
+    cargo.claims.append(Claim("ТК1", now - timedelta(days=1), now - timedelta(hours=1)))
+    sim.add_cargo(cargo)
+    best_plan = sim._best_plan
+    sim._best_plan = lambda carrier_id, item, *, external: (
+        None if carrier_id == "ТК1" else best_plan(carrier_id, item, external=external)
+    )
+    assert sim._own_and_shared()
+    deal = sim.deals["C-LOT"]
+    assert (deal.kind, deal.carrier_id, deal.customer_id) == ("own_fleet", "ТК3", "ТК3")

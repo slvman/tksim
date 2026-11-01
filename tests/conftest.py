@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -8,9 +9,14 @@ from tksim.scenario import Scenario, load_scenario
 from tksim.world.engine import WorldEngine
 
 
+def home_start(scenario: Scenario) -> Scenario:
+    """Сценарий, где машины стартуют в доме своей ТК: тестам логики нужна известная расстановка."""
+    return replace(scenario, policy=replace(scenario.policy, start_trucks="home"))
+
+
 @pytest.fixture(scope="session")
 def scenario() -> Scenario:
-    return load_scenario()
+    return home_start(load_scenario())
 
 
 @pytest.fixture

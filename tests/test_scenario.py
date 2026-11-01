@@ -186,3 +186,17 @@ def test_booking_timeouts_are_validated(tmp_path) -> None:
             load_scenario(_policy_variant(tmp_path, old, new))
     path = _policy_variant(tmp_path, "carrier_stall_max_min = 40", "carrier_stall_max_min = 90")
     assert load_scenario(path).policy.carrier_stall_max_min == 90
+
+
+def test_start_trucks_is_random_by_default_and_validated(tmp_path) -> None:
+    import pytest
+
+    from tksim.scenario import ScenarioError
+
+    assert load_scenario().policy.start_trucks == "random"
+    line = 'start_trucks = "random"'
+    assert load_scenario(_policy_variant(tmp_path, line, 'start_trucks = "home"')).policy.start_trucks == "home"
+    assert load_scenario(_policy_variant(tmp_path, line, "")).policy.start_trucks == "random"
+    for bad in ('start_trucks = "everywhere"', "start_trucks = 1", 'start_trucks = "Home"'):
+        with pytest.raises(ScenarioError):
+            load_scenario(_policy_variant(tmp_path, line, bad))

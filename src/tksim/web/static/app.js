@@ -49,6 +49,8 @@ const DETAIL_RU = {
   owner: "владелец",
   offer_id: "предложение",
   reason: "причина",
+  round: "раунд",
+  first_sent_at: "первая рассылка",
   rate_rub: "ставка ТК, ₽",
   truck_id: "машина",
   forwarder_id: "экспедитор",
@@ -57,6 +59,9 @@ const DETAIL_RU = {
   kind: "вид",
   customer_id: "заказчик",
   customer_price_rub: "цена заказчика, ₽",
+  carrier_rate_rub: "ставка перевозчику, ₽",
+  margin_rub: "маржа экспедитора, ₽",
+  margin_pct: "маржа экспедитора, %",
   city: "город",
   empty_from: "откуда порожний",
   hold_cargo_id: "бронь на груз",
@@ -66,12 +71,7 @@ const DETAIL_RU = {
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
-  role: "роль",
-  revenue_rub: "выручка, ₽",
-  cost_rub: "себестоимость / ставка ТК, ₽",
-  profit_rub: "прибыль, ₽",
-  cost_kind: "вид затрат",
-  cost_label: "затраты",
+  profit: "прибыль",
 };
 
 const clockEl = document.querySelector("#clock");
@@ -213,14 +213,6 @@ function positionOf(truck, nowMs) {
   return cityOf(last.dest) || parked;
 }
 
-function parkJitter(id) {
-  let hash = 0;
-  for (const ch of id) hash = (hash * 33 + ch.charCodeAt(0)) % 997;
-  const angle = (hash % 12) * (Math.PI / 6);
-  const ring = 0.035 + (hash % 3) * 0.012;
-  return { dlat: Math.sin(angle) * ring, dlon: Math.cos(angle) * ring };
-}
-
 function label(value) {
   if (value == null || value === "") return "—";
   if (typeof value === "boolean") return value ? "да" : "нет";
@@ -252,7 +244,46 @@ function when(value) {
   return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
 }
 
-function applySnapshot(next) {
+function throttle(fn, ms = 1000) {
+  let last = -Infinity;
+  let timer = null;
+  let running = false;
+  let again = false;
+  async function fire() {
+    timer = null;
+    running = true;
+    last = performance.now();
+    try {
+      await fn();
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        run();
+      }
+    }
+  }
+  function run(now = false) {
+    if (now) {
+      last = -Infinity;
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (running) {
+      again = true;
+      return;
+    }
+    if (timer === null) timer = setTimeout(fire, Math.max(0, last + ms - performance.now()));
+  }
+  return run;
+}
+
+const eventsSoon = throttle(loadEvents);
+const dialogsSoon = throttle(loadDialogs);
+const threadSoon = throttle(() => openThreadId && threadDialog.open && loadThread(openThreadId));
+const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
+
+function applySnapshot(next, live = false) {
   const previousNow = state ? state.clock.sim_now : null;
   state = next;
   if (previousNow !== next.clock.sim_now) anchorPerf = performance.now();
@@ -267,20 +298,20 @@ function applySnapshot(next) {
   renderTrips();
   renderCargos();
   fillCompanyFilter();
-  if (next.journal_seq !== journalSeq) {
+  if (next.journal_seq !== journalSeq || !live) {
     journalSeq = next.journal_seq;
-    loadEvents();
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+    eventsSoon(!live);
+    if (openCargoId && cargoDialog.open) cargoSoon(!live);
   } else if (journalRows.length === 0 && next.journal_seq > 0) {
-    loadEvents();
+    eventsSoon(!live);
   }
-  if (next.dialogs_seq !== dialogsSeq) {
+  if (next.dialogs_seq !== dialogsSeq || !live) {
     dialogsSeq = next.dialogs_seq;
-    loadDialogs();
-    if (openThreadId && threadDialog.open) loadThread(openThreadId);
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+    dialogsSoon(!live);
+    if (openThreadId && threadDialog.open) threadSoon(!live);
+    if (openCargoId && cargoDialog.open) cargoSoon(!live);
   } else if (dialogRows.length === 0 && next.dialogs_seq > 0) {
-    loadDialogs();
+    dialogsSoon(!live);
   }
 }
 
@@ -384,6 +415,35 @@ function clockTime(value) {
 function freeCount(code) {
   const row = state.free_by_city[code] || {};
   return Object.values(row).reduce((sum, value) => sum + value, 0);
+}
+
+function openCargoCount(code) {
+  const row = state.open_cargos_by_city[code] || {};
+  return Object.values(row).reduce((sum, value) => sum + value, 0);
+}
+
+function cityTip(city) {
+  const box = document.createElement("div");
+  const section = (title, row) => {
+    const head = document.createElement("b");
+    head.textContent = title;
+    box.append(head);
+    const rows = Object.entries(row).sort(([a], [b]) => a.localeCompare(b));
+    if (!rows.length) {
+      const line = document.createElement("div");
+      line.className = "is-zero";
+      line.textContent = "нет";
+      box.append(line);
+    }
+    for (const [id, count] of rows) {
+      const line = document.createElement("div");
+      line.textContent = `${id === "shared" ? DETAIL_RU.shared : companyById.get(id)?.name || id}: ${count}`;
+      box.append(line);
+    }
+  };
+  section(`Грузы: ${openCargoCount(city.code)}`, state.open_cargos_by_city[city.code] || {});
+  section(`Свободные машины: ${freeCount(city.code)}`, state.free_by_city[city.code] || {});
+  return box;
 }
 
 function cityBoundsOf(cities) {
@@ -514,27 +574,42 @@ function fitCities(cities) {
 }
 
 function pinIcon(city) {
+  const part = (value) => `<b${value ? "" : ' class="is-zero"'}>${value}</b>`;
+  const count = `${part(openCargoCount(city.code))}<i>/</i>${part(freeCount(city.code))}`;
   return L.divIcon({
-    className: "",
-    html: `<div class="city-pin"><span class="city-count">${freeCount(city.code)}</span><span class="city-name">${city.name}</span></div>`,
+    className: "city-marker",
+    html: `<div class="city-pin"><span class="city-count">${count}</span><span class="city-name">${city.name}</span></div>`,
     iconSize: [80, 36],
     iconAnchor: [40, 12],
   });
 }
 
 function renderMapStructure() {
-  const nextCitySig = state.cities.map((city) => `${city.code}:${freeCount(city.code)}`).join("|");
+  const nextCitySig = state.cities
+    .map(
+      (city) =>
+        `${city.code}:${JSON.stringify(state.open_cargos_by_city[city.code] || {})}:${JSON.stringify(state.free_by_city[city.code] || {})}`,
+    )
+    .join("|");
   if (nextCitySig !== citySig) {
     citySig = nextCitySig;
     for (const city of state.cities) {
       const icon = pinIcon(city);
       let marker = cityMarkers.get(city.code);
       if (!marker) {
-        marker = L.marker([city.lat, city.lon], { icon, interactive: false });
+        // Интерактивен только ради подсказки; попапа и обработчиков клика нет.
+        marker = L.marker([city.lat, city.lon], {
+          icon,
+          keyboard: false,
+          bubblingMouseEvents: true,
+          zIndexOffset: 1000,
+        });
+        marker.bindTooltip(cityTip(city), { direction: "auto", offset: [22, 0], className: "city-tip" });
         cityMarkers.set(city.code, marker);
         cityLayer.addLayer(marker);
       } else {
         marker.setIcon(icon);
+        marker.setTooltipContent(cityTip(city));
       }
     }
   }
@@ -589,7 +664,6 @@ function renderMapStructure() {
     });
     const marker = L.marker([0, 0], { icon, title: truck.id, zIndexOffset: 400 });
     truckMarkers.set(truck.id, marker);
-    truckLayer.addLayer(marker);
   }
   for (const [id, marker] of truckMarkers) {
     if (!seen.has(id)) {
@@ -666,22 +740,29 @@ function renderClock() {
   clockEl.dateTime = state.clock.sim_now;
 }
 
+function isMoving(truck, nowMs) {
+  return (truck.segments || []).some((segment) => {
+    if (segment.kind !== "move") return false;
+    const start = Date.parse(segment.start);
+    const end = Date.parse(segment.end);
+    return nowMs >= start && nowMs < end;
+  });
+}
+
+/** Точка только у машины на перегоне; стоящие в городе закрыли бы числа в кружке. */
 function placeTrucks() {
   if (!state) return;
   const now = simNowMs();
   for (const truck of state.trucks) {
     const marker = truckMarkers.get(truck.id);
     if (!marker) continue;
-    const spot = positionOf(truck, now);
-    if (!spot) continue;
-    const moving = (truck.segments || []).some((segment) => {
-      if (segment.kind !== "move") return false;
-      const start = Date.parse(segment.start);
-      const end = Date.parse(segment.end);
-      return now >= start && now < end;
-    });
-    const jitter = moving ? { dlat: 0, dlon: 0 } : parkJitter(truck.id);
-    marker.setLatLng([spot.lat + jitter.dlat, spot.lon + jitter.dlon]);
+    const spot = isMoving(truck, now) ? positionOf(truck, now) : null;
+    if (!spot) {
+      if (truckLayer.hasLayer(marker)) truckLayer.removeLayer(marker);
+      continue;
+    }
+    marker.setLatLng([spot.lat, spot.lon]);
+    if (!truckLayer.hasLayer(marker)) truckLayer.addLayer(marker);
   }
 }
 
@@ -723,6 +804,10 @@ function openEvent(row) {
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
     if (key === "conversation_id") continue;
+    if (key === "profit" && Array.isArray(value)) {
+      eventDetail.append(...value.map(profitRow));
+      continue;
+    }
     const wrap = document.createElement("div");
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
@@ -741,6 +826,16 @@ function openEvent(row) {
   threadButton.hidden = !conversationId;
   threadButton.onclick = () => openThread(conversationId);
   if (!dialog.open) dialog.showModal();
+}
+
+function profitRow(part) {
+  const wrap = document.createElement("div");
+  const term = document.createElement("dt");
+  term.textContent = `${DETAIL_RU.profit} ${part.company_id}`;
+  const desc = document.createElement("dd");
+  desc.textContent = `${part.role_label}: выручка ${money(part.revenue_rub)} ₽, ${part.cost_label} ${money(part.cost_rub)} ₽, прибыль ${money(part.profit_rub)} ₽`;
+  wrap.append(term, desc);
+  return wrap;
 }
 
 function cargoLink(cargoId) {
@@ -989,9 +1084,9 @@ if (typeof ResizeObserver !== "undefined") {
   }
 }
 
-filterCompany.addEventListener("change", loadEvents);
-filterType.addEventListener("change", loadEvents);
-dialogCompany.addEventListener("change", loadDialogs);
+filterCompany.addEventListener("change", () => eventsSoon(true));
+filterType.addEventListener("change", () => eventsSoon(true));
+dialogCompany.addEventListener("change", () => dialogsSoon(true));
 document.querySelector("#event-close").addEventListener("click", () => dialog.close());
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => {
@@ -1011,5 +1106,5 @@ fetch("/api/state")
   .then((payload) => {
     applySnapshot(payload);
     const source = new EventSource("/api/stream");
-    source.onmessage = (event) => applySnapshot(JSON.parse(event.data));
+    source.onmessage = (event) => applySnapshot(JSON.parse(event.data), true);
   });

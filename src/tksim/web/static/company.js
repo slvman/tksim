@@ -43,6 +43,8 @@ const DETAIL_RU = {
   owner: "владелец",
   offer_id: "предложение",
   reason: "причина",
+  round: "раунд",
+  first_sent_at: "первая рассылка",
   rate_rub: "ставка ТК, ₽",
   truck_id: "машина",
   forwarder_id: "экспедитор",
@@ -50,18 +52,17 @@ const DETAIL_RU = {
   deal_id: "сделка",
   kind: "вид",
   customer_id: "заказчик",
+  customer_price_rub: "цена заказчика, ₽",
+  carrier_rate_rub: "ставка перевозчику, ₽",
+  margin_rub: "маржа экспедитора, ₽",
+  margin_pct: "маржа экспедитора, %",
   city: "город",
   empty_from: "откуда порожний",
   hold_cargo_id: "бронь на груз",
   pickup_at: "подача",
   company_id: "компания",
   conversation_id: "диалог",
-  role: "роль",
-  revenue_rub: "выручка, ₽",
-  cost_rub: "себестоимость / ставка ТК, ₽",
-  profit_rub: "прибыль, ₽",
-  cost_kind: "вид затрат",
-  cost_label: "затраты",
+  profit: "прибыль",
 };
 
 const companyId = decodeURIComponent(location.pathname.replace(/^\/company\//, "").replace(/\/$/, ""));
@@ -137,6 +138,40 @@ function clockTime(value) {
 
 function isStamp(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
+}
+
+function throttle(fn, ms = 1000) {
+  let last = -Infinity;
+  let timer = null;
+  let running = false;
+  let again = false;
+  async function fire() {
+    timer = null;
+    running = true;
+    last = performance.now();
+    try {
+      await fn();
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        run();
+      }
+    }
+  }
+  function run(now = false) {
+    if (now) {
+      last = -Infinity;
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (running) {
+      again = true;
+      return;
+    }
+    if (timer === null) timer = setTimeout(fire, Math.max(0, last + ms - performance.now()));
+  }
+  return run;
 }
 
 async function refresh() {
@@ -345,6 +380,10 @@ function openEvent(row) {
   detail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
     if (key === "conversation_id") continue;
+    if (key === "profit" && Array.isArray(value)) {
+      detail.append(...value.map(profitRow));
+      continue;
+    }
     const wrap = document.createElement("div");
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;
@@ -364,6 +403,16 @@ function openEvent(row) {
   threadBtn.hidden = !conversationId;
   threadBtn.onclick = () => conversationId && openThread(conversationId);
   if (!dialog.open) dialog.showModal();
+}
+
+function profitRow(part) {
+  const wrap = document.createElement("div");
+  const dt = document.createElement("dt");
+  dt.textContent = `${DETAIL_RU.profit} ${part.company_id}`;
+  const dd = document.createElement("dd");
+  dd.textContent = `${part.role_label}: выручка ${money(part.revenue_rub)} ₽, ${part.cost_label} ${money(part.cost_rub)} ₽, прибыль ${money(part.profit_rub)} ₽`;
+  wrap.append(dt, dd);
+  return wrap;
 }
 
 function cargoLink(cargoId) {
@@ -501,12 +550,15 @@ document.querySelector("#cargo-close").addEventListener("click", () => {
   cargoDialog.close();
 });
 
+const refreshSoon = throttle(refresh);
+const threadSoon = throttle(() => openThreadId && threadDialog.open && openThread(openThreadId));
+const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
+
 const stream = new EventSource("/api/stream");
 stream.onmessage = () => {
-  refresh().then(() => {
-    if (openThreadId && threadDialog.open) openThread(openThreadId);
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
-  });
+  refreshSoon();
+  if (openThreadId && threadDialog.open) threadSoon();
+  if (openCargoId && cargoDialog.open) cargoSoon();
 };
 
-refresh();
+refreshSoon();
