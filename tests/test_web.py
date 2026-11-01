@@ -1,5 +1,6 @@
 """API дашборда и дневное окно движения для интерполяции на карте."""
 
+import re
 import tempfile
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -71,7 +72,7 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert state["rates_captured_on"] is None
         assert 'id="bus-label"' in page.text
         assert "rates_label" in client.get("/static/app.js").text
-        assert state["clock"]["accel"] == 600
+        assert state["clock"]["accel"] == 60
         assert len(state["cities"]) == 9
         assert {city["code"] for city in state["cities"]} == {
             "msk",
@@ -279,6 +280,32 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
 
 
+def test_event_window_opens_cargo_card(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        events = client.get("/api/events", params={"limit": 500}).json()
+        mentioned = [row for row in events if re.search(r"\bC-\d+", row["title"])]
+        assert {row["type"] for row in mentioned} >= {"cargo", "offer"}
+        for row in mentioned:
+            assert row["detail"]["cargo_id"] == re.search(r"\bC-\d+", row["title"]).group()
+        for row in events:
+            cargo_id = row["detail"].get("cargo_id")
+            if not cargo_id:
+                continue
+            response = client.get(f"/api/cargos/{cargo_id}")
+            assert response.status_code == 200
+            card = response.json()
+            assert card["id"] == cargo_id
+            assert row["id"] in {event["id"] for event in card["events"]}
+        for script in ("app.js", "company.js"):
+            js = client.get(f"/static/{script}").text
+            assert 'key === "cargo_id" && value' in js
+            assert "replaceChildren(cargoLink(value))" in js
+            assert 'addEventListener("click", () => openCargo(cargoId))' in js
+
+
 def test_company_page_and_api(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
@@ -401,7 +428,7 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         reset = client.post("/api/sim/reset").json()
         assert reset["clock"]["sim_now"] == START
         assert reset["clock"]["paused"] is False
-        assert reset["clock"]["accel"] == 600
+        assert reset["clock"]["accel"] == 60
         assert reset["cargos"] == []
         assert reset["journal_seq"] >= 1
         assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in reset["companies"])
@@ -409,28 +436,32 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert any(row["title"] == "Сброс прогона" for row in events)
 
 
-def test_status_events_appear_in_journal_not_in_dialogs(tmp_path):
+def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
+        carriage = set()
         for _ in range(40):
             session.tick(120)
-            rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
-            if any(row["detail"].get("status") == "delivered" for row in rows):
+            carriage = {
+                deal.cargo_id
+                for deal in session.sim.deals.values()
+                if deal.kind == "carriage" and session.sim.cargos[deal.cargo_id].state == "delivered"
+            }
+            if carriage:
                 break
-        rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
-        assert rows
-        assert all(row["type"] == "status" for row in rows)
-        phases = {row["detail"].get("status") for row in rows}
-        assert {"picked_up", "delivered"} <= phases
-        for row in rows:
-            assert row["detail"]["deal_id"] and row["detail"]["cargo_id"] and row["detail"]["conversation_id"]
-        assert not any(
-            message.envelope and message.envelope.get("type") == "status"
-            for message in session.sim.bus.messages.values()
-        )
+        assert carriage
+        rows = client.get("/api/events", params={"limit": 2000}).json()
+        assert not any(row["type"] == "status" for row in rows)
+        assert not any(row["title"].startswith("A2A") for row in rows)
+        cargo_id = next(iter(carriage))
+        states = {row["detail"].get("state") for row in rows if row["type"] == "cargo" and row["detail"].get("cargo_id") == cargo_id}
+        assert "delivered" in states
+        assert any(row["type"] == "profit" and row["detail"]["cargo_id"] == cargo_id for row in rows)
         assert all(dialog["last_type"] != "status" for dialog in client.get("/api/dialogs").json())
+        html = client.get("/").text + client.get(f"/company/{session.sim.deals[cargo_id].carrier_id}").text
+        assert 'value="status"' not in html
 
 
 def test_journal_keeps_one_offer_row_per_dialog(tmp_path):

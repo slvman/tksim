@@ -287,23 +287,6 @@ class LiveSession:
                 },
             )
             self._truck_state[truck.truck_id] = truck.state
-        for event in self.sim.status_events:
-            self._append(
-                "status",
-                [event.carrier_id, event.forwarder_id],
-                f"A2A {label(event.status)} · {event.deal_id}",
-                {
-                    "cargo_id": event.cargo_id,
-                    "deal_id": event.deal_id,
-                    "status": event.status,
-                    "offer_id": event.offer_id,
-                    "conversation_id": event.conversation_id,
-                    "sender": event.carrier_id,
-                    "recipient": event.forwarder_id,
-                },
-                sim_at=event.sim_at,
-            )
-        self.sim.status_events.clear()
 
     def _deal_entry(self, deal: Deal) -> tuple[str, dict]:
         """Перевозка: экспедитор → ТК и ставка ТК; свой парк: ТК и цена заказчика."""

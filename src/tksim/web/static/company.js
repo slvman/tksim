@@ -17,8 +17,6 @@ const STATE_RU = {
   released: "снято",
   own_fleet: "свой парк",
   carriage: "перевозка",
-  picked_up: "погрузка",
-  status: "статус",
   no_truck: "нет машины",
   late: "не успеть к погрузке",
   low_rate: "низкая ставка",
@@ -59,9 +57,6 @@ const DETAIL_RU = {
   city: "город",
   company_id: "компания",
   conversation_id: "диалог",
-  sender: "от кого",
-  recipient: "кому",
-  status: "статус",
   role: "роль",
   revenue_rub: "выручка, ₽",
   cost_rub: "себестоимость / ставка ТК, ₽",
@@ -356,6 +351,7 @@ function openEvent(row) {
     const dd = document.createElement("dd");
     dd.textContent = isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value));
     if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
+    if (key === "cargo_id" && value) dd.replaceChildren(cargoLink(value));
     wrap.append(dt, dd);
     detail.append(wrap);
   }
@@ -364,6 +360,15 @@ function openEvent(row) {
   cargoBtn.hidden = !cargoId;
   cargoBtn.onclick = () => cargoId && openCargo(cargoId);
   if (!dialog.open) dialog.showModal();
+}
+
+function cargoLink(cargoId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish";
+  button.textContent = cargoId;
+  button.addEventListener("click", () => openCargo(cargoId));
+  return button;
 }
 
 function chatText(text) {

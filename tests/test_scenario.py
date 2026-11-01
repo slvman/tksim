@@ -102,7 +102,7 @@ def test_lane_matrix_is_symmetric_and_follows_the_formula(scenario: Scenario) ->
 
 def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.speed.presets == {1, 60, 300, 600, 3600}
-    assert scenario.speed.default_local == 600
+    assert scenario.speed.default_local == 60
     assert scenario.speed.default_panda == 300
     assert scenario.speed.local_only == {3600}
     assert scenario.km_per_day == 600
