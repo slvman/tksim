@@ -96,6 +96,7 @@ const eventTime = document.querySelector("#event-time");
 const eventDetail = document.querySelector("#event-detail");
 const threadDialog = document.querySelector("#thread-dialog");
 const cargoDialog = document.querySelector("#cargo-dialog");
+const resetDialog = document.querySelector("#reset-dialog");
 
 let state = null;
 let anchorPerf = performance.now();
@@ -900,8 +901,13 @@ stepBtn.addEventListener("click", async () => {
   applySnapshot(snap);
 });
 
-resetBtn.addEventListener("click", async () => {
-  if (!window.confirm("Сбросить прогон? Часы, грузы и журнал начнут с нуля.")) return;
+// window.confirm молча возвращает false во встроенном браузере редактора (iframe без allow-modals).
+resetBtn.addEventListener("click", () => {
+  if (!resetDialog.open) resetDialog.showModal();
+});
+document.querySelector("#reset-cancel").addEventListener("click", () => resetDialog.close());
+document.querySelector("#reset-confirm").addEventListener("click", async () => {
+  resetDialog.close();
   journalSeq = -1;
   dialogsSeq = -1;
   journalRows = [];
