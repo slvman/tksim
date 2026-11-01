@@ -62,8 +62,8 @@ button.is-on, button.pause.is-paused {
 
 .board {
   display: grid;
-  /* Слева: компактная карта (все 9 городов) + компании; справа — 4 панели. */
-  grid-template-columns: minmax(320px, 0.95fr) minmax(520px, 1.25fr);
+  /* Левее колонка уже — ширина правым 4 панелям; aspect карты ~0.62 (9 городов). */
+  grid-template-columns: minmax(260px, 0.58fr) minmax(560px, 1.55fr);
   gap: 10px;
   height: calc(100vh - 52px);
   padding: 10px;
@@ -78,7 +78,7 @@ button.is-on, button.pause.is-paused {
 .map-column {
   display: grid;
   grid-template-rows: auto auto auto minmax(0, 1fr);
-  gap: 8px;
+  gap: 6px;
   align-content: start;
   overflow: hidden;
 }
@@ -107,18 +107,22 @@ button.is-on, button.pause.is-paused {
 }
 
 #map {
-  background: var(--map);
+  /* Без «рамки»: тот же фон, что дашборд; ни border/padding/radius/shadow. */
+  background: var(--ink);
   border: 0 !important;
   border-radius: 0 !important;
   outline: none !important;
   box-shadow: none !important;
-  min-height: 200px;
+  padding: 0 !important;
+  margin: 0;
+  min-height: 240px;
   width: 100%;
-  /* Пропорция ЕЧР (Ярославль–Краснодар × Москва–Самара), уточняет JS. */
-  aspect-ratio: 0.72;
-  max-height: 56vh;
+  /* Регион 9 городов вытянут по широте→высоте: geoAspect ≈ 0.62 (Ярославль–Краснодар). */
+  aspect-ratio: 0.62;
+  max-height: 68vh;
   overflow: hidden;
-  justify-self: stretch;
+  /* При сужении ширины (нехватка высоты) — по центру; фон колонки = ink, без светлой плашки. */
+  justify-self: center;
 }
 
 .side-grid .panel {
@@ -152,6 +156,25 @@ button.is-on, button.pause.is-paused {
   padding: 4px 2px;
   border-top: 1px solid var(--line);
 }
+
+/* Рейсы / грузы: одна строка, статусы цветом (без «в рейсе» / «поиск» / дат). */
+#trip-list .linkish,
+#cargo-list .linkish {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.trip-to_pickup, .trip-loading, .trip-ex { color: var(--amber); }
+.trip-unloading { color: #9ec5e8; }
+.trip-delivered { color: var(--muted); }
+.cargo-searching, .cargo-new { color: var(--text); }
+.cargo-assigned, .cargo-loading { color: var(--amber); }
+.cargo-in_transit { color: #9ec5e8; }
+.cargo-delivered { color: var(--muted); }
+.cargo-expired { color: var(--danger); }
 
 #companies {
   display: grid;
@@ -306,10 +329,29 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
 #event-detail dt { color: var(--muted); }
 
 .leaflet-container {
-  background: var(--map);
+  background: var(--ink) !important;
   font: inherit;
   border: 0 !important;
   border-radius: 0 !important;
   outline: none !important;
   box-shadow: none !important;
+  padding: 0 !important;
+}
+
+/* OSM требует attribution; без белой плашки/рамки. Zoom-кнопки отключены в JS. */
+.leaflet-control-attribution {
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 0 4px 2px 0 !important;
+  margin: 0 !important;
+  opacity: 0.75;
+}
+.leaflet-control-attribution a {
+  color: var(--muted);
 }

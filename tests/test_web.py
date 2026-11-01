@@ -252,14 +252,20 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert 'id="step"' in page.text
         assert 'id="reset"' in page.text
         js = client.get("/static/app.js").text
-        assert "MAP_BOUNDS" in js
-        assert "maxBounds" in js
+        assert "citiesFrame" in js
+        assert "applyMapLimits" in js
+        assert "setMaxBounds" in js
         assert "sizeMapForCities" in js
         assert "fitCities" in js
         assert "geoAspect" in js
         assert "ResizeObserver" in js
         assert "invalidateSize" in js
         assert "minZoom: 4" in js
+        assert "zoomSnap: 0" in js
+        assert "zoomDelta: 0.25" in js
+        assert "zoomControl: false" in js
+        assert "paddingTopLeft" in js
+        assert "paddingBottomRight" in js
         assert "/api/sim/step" in js
         assert "/api/sim/reset" in js
         assert "with_deal" in js
@@ -271,11 +277,29 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert ".side-grid" in css
         assert ".dialog-pulse" in css
         assert "aspect-ratio" in css
+        assert "0.58fr" in css
+        assert "leaflet-control-attribution" in css
+        assert "background: var(--ink)" in css
         js = client.get("/static/app.js").text
         assert "card-earned" in js
         assert "is-neg" in js
         assert "заработано ${money" not in js
         assert "заработано ${" not in js
+        assert "tripExceptionNote" in js
+        assert "cargo-row" in js
+        assert "cargo-${stateKey}" in js or "cargo-" in js
+        # Панели рейсов/грузов: без «в рейсе»/«поиск»/дат в строке списка.
+        assert "label(trip.status)" not in js
+        assert "when(trip.arrive_at)" not in js
+        assert "when(trip.unload_end)" not in js
+        assert "погрузка ${windowText}" not in js
+        assert "label(cargo.state)" not in js
+        company_js = client.get("/static/company.js").text
+        assert "label(trip.status)" not in company_js
+        assert "when(trip.arrive_at)" not in company_js
+        assert "label(cargo.state)" not in company_js
+        assert "cargo-row" in company_js
+        assert "trip-to_pickup" in css or "trip-delivered" in css
         reset = client.post("/api/sim/reset").json()
         assert reset["clock"]["sim_now"] == START
         assert reset["clock"]["paused"] is False

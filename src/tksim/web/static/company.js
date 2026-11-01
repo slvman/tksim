@@ -186,9 +186,16 @@ function renderAll() {
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "linkish";
-      const arrive = trip.status === "delivered" ? when(trip.unload_end) : when(trip.arrive_at);
-      button.textContent = `${trip.truck_id} ${cityName(trip.origin)}→${cityName(trip.dest)} · ${trip.cargo_id} · ${label(trip.status)} · ${arrive}`;
+      let note = "";
+      if (trip.empty || trip.status === "to_pickup") note = "порожний";
+      else if (trip.status === "loading") note = "ожидание";
+      else if (trip.status === "unloading") note = "выгрузка";
+      else if (trip.status === "delivered") note = "доставлен";
+      button.className = `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`;
+      const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
+      button.textContent = note
+        ? `${trip.truck_id} ${route} · ${trip.cargo_id} · ${note}`
+        : `${trip.truck_id} ${route} · ${trip.cargo_id}`;
       button.addEventListener("click", () => openCargo(trip.cargo_id));
       item.append(button);
       return item;
@@ -205,8 +212,9 @@ function renderAll() {
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "linkish";
-      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${label(cargo.state)} · ${money(cargo.price_rub)} ₽`;
+      const stateKey = cargo.state || "new";
+      button.className = `linkish cargo-row cargo-${stateKey}`;
+      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`;
       button.addEventListener("click", () => openCargo(cargo.id));
       item.append(button);
       return item;

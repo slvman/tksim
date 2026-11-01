@@ -81,8 +81,6 @@ const stepBtn = document.querySelector("#step");
 const resetBtn = document.querySelector("#reset");
 const companiesEl = document.querySelector("#companies");
 
-/** Geo-рамка 9 городов: север по Ярославлю, юг чуть ниже Краснодара, запад у Москвы, восток за Самарой. */
-const MAP_BOUNDS = L.latLngBounds([44.0, 36.5], [58.4, 51.5]);
 const journalEl = document.querySelector("#journal");
 const filterCompany = document.querySelector("#filter-company");
 const filterType = document.querySelector("#filter-type");
@@ -109,20 +107,20 @@ const cityByCode = new Map();
 const companyById = new Map();
 
 const map = L.map("map", {
-  zoomControl: true,
+  // Zoom ± не обязателен лицензией OSM — attribution оставляем (требования тайлов).
+  zoomControl: false,
   attributionControl: true,
-  maxBounds: MAP_BOUNDS,
   maxBoundsViscosity: 1.0,
-  // На компактной карте нужен zoom-out ниже 5, иначе 9 городов не влезают.
+  // Дробный zoom — тесный fitBounds без запаса под Балтику/Чёрное море.
+  zoomSnap: 0,
+  zoomDelta: 0.25,
   minZoom: 4,
   maxZoom: 12,
 });
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 12,
-  bounds: MAP_BOUNDS,
   attribution: "&copy; OpenStreetMap",
 }).addTo(map);
-map.setMaxBounds(MAP_BOUNDS);
 const cityLayer = L.layerGroup().addTo(map);
 const lineLayer = L.layerGroup().addTo(map);
 const truckLayer = L.layerGroup().addTo(map);
@@ -360,6 +358,11 @@ function cityBoundsOf(cities) {
   return L.latLngBounds(cities.map((city) => [city.lat, city.lon]));
 }
 
+/** Кадр только по 9 городам; soft — небольшой запас в долях стороны для maxBounds. */
+function citiesFrame(cities, soft = 0.03) {
+  return cityBoundsOf(cities).pad(soft);
+}
+
 /** Ширина/высота географического кадра с учётом сжатия долготы. */
 function geoAspect(bounds) {
   const sw = bounds.getSouthWest();
@@ -370,22 +373,46 @@ function geoAspect(bounds) {
   return width / height;
 }
 
-/** Компактная карта на всю ширину колонки, aspect под кадр 9 городов. */
+function applyMapLimits(cities) {
+  // maxBounds чуть шире fit-кадра — нельзя уехать к Балтике/Чёрному морю.
+  const limit = citiesFrame(cities, 0.05);
+  map.setMaxBounds(limit);
+  if (tiles.setBounds) tiles.setBounds(limit);
+  // Fit строго по маркерам; место под подписи даёт pixel-padding в fitBounds.
+  return cityBoundsOf(cities);
+}
+
+/**
+ * Блок #map всегда с geo-aspect региона (~0.62). Крупнейший прямоугольник
+ * в колонке: сначала ширина колонки, при нехватке высоты — сужаем ширину
+ * (фон колонки = ink, без светлой «рамки»), иначе fitBounds покажет Балтику.
+ */
 function sizeMapForCities(cities) {
   const column = document.querySelector(".map-column");
   const mapEl = document.querySelector("#map");
+  const companies = document.querySelector("#companies");
   if (!column || !mapEl || !cities.length) return null;
-  const rect = column.getBoundingClientRect();
-  const frame = cityBoundsOf(cities).pad(0.2);
-  const aspect = geoAspect(frame);
-  const width = Math.max(280, rect.width);
+  const frame = applyMapLimits(cities);
+  const aspect = geoAspect(cityBoundsOf(cities));
+  const col = column.getBoundingClientRect();
+  const companiesH = companies ? companies.getBoundingClientRect().height : 0;
+  // Два toolbar + gap'ы колонки — остаток высоте карты.
+  const chromeH = 52;
+  const maxH = Math.max(
+    220,
+    Math.min(col.height - companiesH - chromeH, window.innerHeight * 0.72),
+  );
+  const maxW = Math.max(240, col.width);
+  let width = maxW;
   let height = width / aspect;
-  // Компактные карточки компаний ниже — карте отдаём больше высоты при той же ширине.
-  const maxH = Math.max(220, Math.min(rect.height * 0.62, window.innerHeight * 0.56));
-  if (height > maxH) height = maxH;
-  mapEl.style.width = "100%";
-  mapEl.style.aspectRatio = String(aspect);
+  if (height > maxH) {
+    height = maxH;
+    width = height * aspect;
+  }
+  mapEl.style.width = `${Math.round(width)}px`;
   mapEl.style.height = `${Math.round(height)}px`;
+  mapEl.style.aspectRatio = String(aspect);
+  mapEl.style.maxWidth = "100%";
   mapEl.style.maxHeight = `${Math.round(maxH)}px`;
   return frame;
 }
@@ -393,13 +420,19 @@ function sizeMapForCities(cities) {
 function fitCities(cities) {
   const frame = sizeMapForCities(cities);
   if (!frame) return;
-  // Сначала layout, потом invalidateSize — иначе fitBounds по нулевому контейнеру.
+  // Минимальный padding в px — подписи у Краснодара/Самары/Ярославля не режутся.
+  const pad = {
+    paddingTopLeft: [22, 24],
+    paddingBottomRight: [22, 32],
+    maxZoom: 9,
+    animate: false,
+  };
   requestAnimationFrame(() => {
     map.invalidateSize({ pan: false });
-    map.fitBounds(frame, { padding: [28, 28], maxZoom: 7, animate: false });
+    map.fitBounds(frame, pad);
     requestAnimationFrame(() => {
       map.invalidateSize({ pan: false });
-      map.fitBounds(frame, { padding: [28, 28], maxZoom: 7, animate: false });
+      map.fitBounds(frame, pad);
     });
   });
 }
@@ -490,6 +523,15 @@ function renderMapStructure() {
   }
 }
 
+/** Исключения из обычного хода рейса — короткая пометка; «в рейсе» не пишем. */
+function tripExceptionNote(trip) {
+  if (trip.empty || trip.status === "to_pickup") return "порожний";
+  if (trip.status === "loading") return "ожидание";
+  if (trip.status === "unloading") return "выгрузка";
+  if (trip.status === "delivered") return "доставлен";
+  return "";
+}
+
 function renderTrips() {
   if (!tripList || !state) return;
   const rows = state.trips || [];
@@ -498,9 +540,12 @@ function renderTrips() {
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "linkish";
-      const arrive = trip.status === "delivered" ? when(trip.unload_end) : when(trip.arrive_at);
-      button.textContent = `${trip.truck_id} ${cityName(trip.origin)}→${cityName(trip.dest)} · ${trip.cargo_id} · ${label(trip.status)}${trip.empty ? " · порожний" : ""} · ${arrive}`;
+      const note = tripExceptionNote(trip);
+      button.className = `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`;
+      const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
+      button.textContent = note
+        ? `${trip.truck_id} ${route} · ${trip.cargo_id} · ${note}`
+        : `${trip.truck_id} ${route} · ${trip.cargo_id}`;
       button.addEventListener("click", () => openCargo(trip.cargo_id));
       item.append(button);
       return item;
@@ -515,6 +560,7 @@ function renderTrips() {
 
 function renderCargos() {
   if (!cargoList || !state) return;
+  // поиск/новый без слова; остальные — цветом класса, без дат и «погрузка».
   const order = { searching: 0, new: 1, assigned: 2, loading: 3, in_transit: 4, delivered: 5, expired: 6 };
   const rows = [...state.cargos].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
   cargoList.replaceChildren(
@@ -522,9 +568,9 @@ function renderCargos() {
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "linkish";
-      const windowText = cargo.load_from ? `${when(cargo.load_from)}–${when(cargo.load_to)}` : "—";
-      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${label(cargo.state)} · ${money(cargo.price_rub)} ₽ · погрузка ${windowText}`;
+      const stateKey = cargo.state || "new";
+      button.className = `linkish cargo-row cargo-${stateKey}`;
+      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`;
       button.addEventListener("click", () => openCargo(cargo.id));
       item.append(button);
       return item;
