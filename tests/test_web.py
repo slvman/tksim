@@ -1,0 +1,88 @@
+"""API дашборда и дневное окно движения для интерполяции на карте."""
+
+from datetime import datetime, time, timedelta, timezone
+
+from fastapi.testclient import TestClient
+
+from tksim.web.app import create_app
+from tksim.world.movement import movement_elapsed_seconds
+
+MSK = timezone(timedelta(hours=3))
+NIGHT_START = time(22, 0)
+NIGHT_END = time(6, 0)
+
+
+def _elapsed(start: datetime, end: datetime) -> float:
+    return movement_elapsed_seconds(start, end, night_start=NIGHT_START, night_end=NIGHT_END)
+
+
+def test_daytime_window_skips_night():
+    day_start = datetime(2026, 11, 2, 6, 0, tzinfo=MSK)
+    day_end = datetime(2026, 11, 2, 22, 0, tzinfo=MSK)
+    assert _elapsed(day_start, day_end) == 16 * 3600
+    assert _elapsed(day_end, datetime(2026, 11, 3, 6, 0, tzinfo=MSK)) == 0
+    assert _elapsed(datetime(2026, 11, 2, 21, 0, tzinfo=MSK), datetime(2026, 11, 3, 8, 0, tzinfo=MSK)) == 3 * 3600
+
+
+def test_state_lists_world(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"ok": True}
+        page = client.get("/")
+        assert page.status_code == 200
+        assert 'id="map"' in page.text
+        state = client.get("/api/state").json()
+        assert state["bus_mode"] == "local"
+        assert state["rates"] == "demo"
+        assert state["clock"]["accel"] == 600
+        assert len(state["cities"]) == 10
+        assert len(state["companies"]) == 10
+        assert len(state["trucks"]) == 25
+        assert sum(company["counts"]["trucks"] for company in state["companies"]) == 25
+        for truck in state["trucks"]:
+            assert "lat" not in truck
+            for segment in truck["segments"]:
+                assert "lat" not in segment
+
+
+def test_speed_presets_and_pause_freeze_clock(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        ok = client.post("/api/sim/speed", json={"accel": 3600})
+        assert ok.status_code == 200
+        assert ok.json()["accel"] == 3600
+        rejected = client.post("/api/sim/speed", json={"accel": 999})
+        assert rejected.status_code == 422
+        before = client.get("/api/state").json()["clock"]["sim_now"]
+        assert client.post("/api/sim/pause").json()["paused"] is True
+        client.app.state.session.tick(30)
+        assert client.get("/api/state").json()["clock"]["sim_now"] == before
+        assert client.post("/api/sim/resume").json()["paused"] is False
+        client.app.state.session.tick(1)
+        assert client.get("/api/state").json()["clock"]["sim_now"] != before
+        clock_rows = client.get("/api/events", params={"type": "clock", "company": "ТК1"}).json()
+        assert any(row["title"] == "Пауза" for row in clock_rows)
+
+
+def test_fast_tick_fills_journal_and_sse_opens(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        events = client.get("/api/events", params={"type": "cargo", "limit": 50}).json()
+        assert events
+        assert events[0]["type"] == "cargo"
+        state = client.get("/api/state").json()
+        assert state["cargos"]
+        with client.stream("GET", "/api/stream") as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/event-stream")
+            chunk = ""
+            for piece in response.iter_text():
+                chunk += piece
+                if "\n\n" in chunk:
+                    break
+        assert "sim_now" in chunk
+        assert chunk.startswith("data: ")

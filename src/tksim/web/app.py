@@ -1,0 +1,120 @@
+"""Локальный дашборд: снимок мира, SSE и пресеты скорости."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import tempfile
+import traceback
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from tksim.web.session import LiveSession
+
+STATIC = Path(__file__).resolve().parent / "static"
+
+
+class SpeedIn(BaseModel):
+    accel: int
+
+
+def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = True) -> FastAPI:
+    path = db_path or Path(tempfile.gettempdir()) / "tksim-live.sqlite"
+    session = LiveSession(path, seed=seed)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(_loop(session)) if autostart else None
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            session.close()
+
+    app = FastAPI(lifespan=lifespan)
+    app.state.session = session
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True}
+
+    @app.get("/api/state")
+    def state() -> dict:
+        return session.snapshot()
+
+    @app.get("/api/events")
+    def events(company: str | None = None, type: str | None = None, limit: int = 100) -> list[dict]:
+        return session.events(company=company or None, kind=type or None, limit=max(1, min(limit, 500)))
+
+    @app.get("/api/stream")
+    async def stream(request: Request) -> StreamingResponse:
+        queue = session.subscribe()
+
+        async def frames() -> AsyncIterator[str]:
+            try:
+                yield _frame(session.snapshot())
+                while not await request.is_disconnected():
+                    try:
+                        payload = await asyncio.wait_for(queue.get(), timeout=15)
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    yield _frame(payload)
+            finally:
+                session.unsubscribe(queue)
+
+        return StreamingResponse(
+            frames(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/sim/speed")
+    def speed(body: SpeedIn) -> dict:
+        try:
+            session.set_speed(body.accel)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return session.snapshot()["clock"]
+
+    @app.post("/api/sim/pause")
+    def pause() -> dict:
+        session.pause()
+        return session.snapshot()["clock"]
+
+    @app.post("/api/sim/resume")
+    def resume() -> dict:
+        session.resume()
+        return session.snapshot()["clock"]
+
+    return app
+
+
+async def _loop(session: LiveSession) -> None:
+    tick = session.tick_seconds
+    while True:
+        await asyncio.sleep(tick)
+        try:
+            session.tick(tick)
+            session.publish(session.snapshot())
+        except Exception:
+            traceback.print_exc()
+
+
+def _frame(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"

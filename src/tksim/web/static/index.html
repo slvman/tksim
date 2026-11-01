@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tksim</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body data-map="compact" data-companies="compact">
+  <header class="top">
+    <div class="brand">tksim</div>
+    <time id="clock">—</time>
+    <div id="speeds" class="speeds"></div>
+    <button type="button" id="pause" class="pause">Пауза</button>
+    <div class="bus">LocalBus · демо-ставки</div>
+  </header>
+  <main class="board">
+    <section class="map-column">
+      <div class="toolbar">
+        <span>Карта</span>
+        <button type="button" data-map-mode="compact" class="is-on">Компактно</button>
+        <button type="button" data-map-mode="expanded">Подробно</button>
+      </div>
+      <div id="map"></div>
+      <section id="map-details">
+        <div>
+          <h2>Свободные по городам</h2>
+          <div id="free-matrix"></div>
+        </div>
+        <div>
+          <h2>Грузы</h2>
+          <ul id="cargo-list"></ul>
+        </div>
+        <div>
+          <h2>Рейсы</h2>
+          <ul id="trip-list"></ul>
+        </div>
+      </section>
+    </section>
+    <section class="side">
+      <div class="toolbar">
+        <span>Компании</span>
+        <button type="button" data-company-mode="compact" class="is-on">Компактно</button>
+        <button type="button" data-company-mode="expanded">Подробно</button>
+      </div>
+      <div id="companies"></div>
+      <section class="journal-wrap">
+        <div class="toolbar">
+          <span>Журнал</span>
+          <select id="filter-company" aria-label="Компания"></select>
+          <select id="filter-type" aria-label="Тип события">
+            <option value="">Все типы</option>
+            <option value="cargo">Грузы</option>
+            <option value="deal">Сделки</option>
+            <option value="offer">Предложения</option>
+            <option value="truck">Машины</option>
+            <option value="clock">Часы</option>
+          </select>
+        </div>
+        <ul id="journal"></ul>
+      </section>
+    </section>
+  </main>
+  <dialog id="event-dialog">
+    <h2 id="event-title"></h2>
+    <p id="event-time"></p>
+    <dl id="event-detail"></dl>
+    <button type="button" id="event-close">Закрыть</button>
+  </dialog>
+  <script src="/static/vendor/leaflet.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

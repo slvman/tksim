@@ -153,6 +153,15 @@ class WorldSim:
         self.engine.audit()
         return self.summary()
 
+    def tick(self, real_seconds: float) -> None:
+        """Продвинуть мир на реальные секунды с текущим множителем. Пауза время не копит."""
+        if real_seconds < 0:
+            raise ValueError("real seconds must be >= 0")
+        self.engine.advance_real(real_seconds)
+        self._refresh()
+        self._fire_agenda()
+        self._settle()
+
     def summary(self) -> Summary:
         created = len(self.cargos)
         delivered = sum(1 for cargo in self.cargos.values() if cargo.state == "delivered")
