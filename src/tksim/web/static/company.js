@@ -523,7 +523,7 @@ async function loadCargo(cargoId) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}`;
+      button.textContent = `${row.card_time} ${cityText(row.card_title || row.title)}`;
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;

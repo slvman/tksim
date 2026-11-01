@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from tksim.bus.envelope import PREFIX
 from tksim.labels import label
 from tksim.sim.runner import LIVE_STATES, WorldSim, _money, _when
+from tksim.world.clock import MSK
 
 
 def dialogs_seq(sim: WorldSim) -> int:
@@ -177,7 +178,17 @@ def _card_events(sim: WorldSim, cargo, plan, events: list[dict]) -> list[dict]:
         for row in events
         if row["type"] != "offer"
     ]
-    return sorted(rows + messages, key=lambda row: (datetime.fromisoformat(row["sim_at"]), _card_rank(row)))
+    rows = sorted(rows + messages, key=lambda row: (datetime.fromisoformat(row["sim_at"]), _card_rank(row)))
+    today = sim.engine.clock.now.astimezone(MSK).date()
+    for row in rows:
+        row["card_time"] = _card_time(row["sim_at"], today)
+    return rows
+
+
+def _card_time(sim_at: str, today: date) -> str:
+    """Как when/clockTime дашборда (МСК): другой день симуляции — «dd/mm hh:mm», текущий — «hh:mm»."""
+    moment = datetime.fromisoformat(sim_at).astimezone(MSK)
+    return f"{moment:%H:%M}" if moment.date() == today else f"{moment:%d/%m %H:%M}"
 
 
 def _card_rank(row: dict) -> int:
