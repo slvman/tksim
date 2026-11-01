@@ -238,6 +238,29 @@ dialog {
   min-width: min(440px, 92vw);
   padding: 16px;
 }
+
+dialog.sheet {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  overflow: auto;
+}
+
+#dialogs { list-style: none; margin: 8px 0 0; padding: 0; overflow: auto; min-height: 0; }
+#dialogs li, #cargo-dialogs li, #cargo-events li, #thread-messages li { padding: 6px 2px; border-top: 1px solid var(--line); }
+#dialogs li { cursor: pointer; }
+#dialogs li:hover, #cargo-events li:hover { background: var(--panel-2); }
+.msg-text { margin: 4px 0; }
+details { color: var(--muted); }
+.linkish, #cargo-list button, #cargo-dialogs button, #cargo-events button {
+  background: transparent;
+  border: 0;
+  color: var(--amber);
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+#cargo-life { margin: 0 0 12px; padding-left: 18px; }
+#cargo-life li { margin: 4px 0; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 dialog h2 { margin: 0 0 4px; font-size: 16px; }
 #event-time { color: var(--muted); margin: 0 0 10px; }

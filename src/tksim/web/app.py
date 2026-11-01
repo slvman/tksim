@@ -61,6 +61,24 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
     def events(company: str | None = None, type: str | None = None, limit: int = 100) -> list[dict]:
         return session.events(company=company or None, kind=type or None, limit=max(1, min(limit, 500)))
 
+    @app.get("/api/dialogs")
+    def dialogs(company: str | None = None, cargo: str | None = None) -> list[dict]:
+        return session.dialogs(company=company or None, cargo=cargo or None)
+
+    @app.get("/api/dialogs/{conversation_id}")
+    def dialog(conversation_id: str) -> dict:
+        payload = session.dialog(conversation_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="dialog not found")
+        return payload
+
+    @app.get("/api/cargos/{cargo_id}")
+    def cargo(cargo_id: str) -> dict:
+        payload = session.cargo(cargo_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="cargo not found")
+        return payload
+
     @app.get("/api/stream")
     async def stream(request: Request) -> StreamingResponse:
         queue = session.subscribe()
