@@ -103,3 +103,38 @@ def test_fast_tick_fills_journal_and_sse_opens(tmp_path):
                     break
         assert "sim_now" in chunk
         assert chunk.startswith("data: ")
+
+
+def test_dialogs_and_cargo_card(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        assert client.get("/api/dialogs/missing").status_code == 404
+        assert client.get("/api/cargos/missing").status_code == 404
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        state = client.get("/api/state").json()
+        assert isinstance(state["dialogs_seq"], int)
+        assert state["dialogs_seq"] > 0
+        dialogs = client.get("/api/dialogs").json()
+        assert dialogs
+        head = dialogs[0]
+        assert head["forwarder_id"] and head["carrier_id"] and head["cargo_id"]
+        assert head["status"] in {"открыт", "закрыт"}
+        assert head["bus"] == "local"
+        assert head["sim_at"]
+        own = client.get("/api/dialogs", params={"company": head["carrier_id"]}).json()
+        assert own and all(head["carrier_id"] in {row["forwarder_id"], row["carrier_id"]} for row in own)
+        same_cargo = client.get("/api/dialogs", params={"cargo": head["cargo_id"]}).json()
+        assert same_cargo and all(row["cargo_id"] == head["cargo_id"] for row in same_cargo)
+        detail = client.get(f"/api/dialogs/{head['id']}").json()
+        assert detail["messages"]
+        message = detail["messages"][0]
+        assert "ETK/1" not in message["text"]
+        assert message["text"]
+        assert message["envelope"]["type"]
+        card = client.get(f"/api/cargos/{head['cargo_id']}").json()
+        assert card["visibility"]
+        assert card["ladder"]["start_rub"] > 0
+        assert card["ladder"]["steps"]
+        assert any(row["id"] == head["id"] for row in card["dialogs"])
+        assert card["events"]

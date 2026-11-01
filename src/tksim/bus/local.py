@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 
 @dataclass
@@ -25,6 +26,7 @@ class BusMessage:
     envelope: dict | None
     redelivered: bool = False
     acked: bool = False
+    sim_at: datetime | None = None
 
 
 @dataclass
@@ -101,6 +103,7 @@ class LocalBus:
                 envelope=previous.envelope,
                 redelivered=True,
                 acked=previous.acked,
+                sim_at=previous.sim_at,
             )
         message = BusMessage(
             message_id=message_id,

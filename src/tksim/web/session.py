@@ -9,6 +9,7 @@ from pathlib import Path
 from tksim.rates.provider import FixtureRateProvider
 from tksim.scenario import load_scenario
 from tksim.sim.runner import WorldSim
+from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import WorldEngine
 
@@ -45,7 +46,21 @@ class LiveSession:
         with self._lock:
             payload = build_snapshot(self.sim)
             payload["journal_seq"] = self._seq
+            payload["dialogs_seq"] = dialogs_seq(self.sim)
             return payload
+
+    def dialogs(self, *, company: str | None, cargo: str | None) -> list[dict]:
+        with self._lock:
+            return list_dialogs(self.sim, company=company, cargo=cargo)
+
+    def dialog(self, conversation_id: str) -> dict | None:
+        with self._lock:
+            return dialog_detail(self.sim, conversation_id)
+
+    def cargo(self, cargo_id: str) -> dict | None:
+        with self._lock:
+            events = [item for item in self.journal if item["detail"].get("cargo_id") == cargo_id]
+            return cargo_card(self.sim, cargo_id, events)
 
     def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict]:
         with self._lock:

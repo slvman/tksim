@@ -30,6 +30,16 @@ from tksim.sim.planner import TripPlan, idle_since, plan_trip
 from tksim.world.engine import WorldEngine
 
 
+def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
+    if kind == "accept":
+        return f"Беру {offer.offer_id}, машина {fields.get('truck_id')}."
+    if kind == "decline":
+        return f"Отказ по {offer.offer_id}: {fields.get('reason')}."
+    if kind == "scheduled":
+        return f"Рейс назначен, сделка {fields.get('deal_id')}."
+    return kind
+
+
 @dataclass
 class Offer:
     offer_id: str
@@ -661,7 +671,7 @@ class WorldSim:
             f"Груз {cargo.cargo_id} {cargo.origin} → {cargo.dest}, ставка {round(rate)} ₽.",
             envelope,
         )
-        self.bus.send(
+        self._post_message(
             conversation_id=conversation.conversation_id,
             sender=forwarder_id,
             recipient=carrier_id,
@@ -674,7 +684,7 @@ class WorldSim:
         if not self._conversation_open(offer.conversation_id):
             return
         envelope = {"run": self.engine.run_id, "type": "confirm", "offer_id": offer.offer_id}
-        self.bus.send(
+        self._post_message(
             conversation_id=offer.conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
@@ -686,7 +696,7 @@ class WorldSim:
         if not self._conversation_open(offer.conversation_id):
             return
         envelope = {"run": self.engine.run_id, "type": "release", "offer_id": offer.offer_id}
-        self.bus.send(
+        self._post_message(
             conversation_id=offer.conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
@@ -698,13 +708,19 @@ class WorldSim:
         if not self._conversation_open(offer.conversation_id):
             return
         envelope = {"run": self.engine.run_id, "type": kind, "offer_id": offer.offer_id, **fields}
-        self.bus.send(
+        self._post_message(
             conversation_id=offer.conversation_id,
             sender=offer.carrier_id,
             recipient=offer.forwarder_id,
-            text=render(kind, envelope),
+            text=render(_reply_text(offer, kind, fields), envelope),
             envelope=envelope,
         )
+
+    def _post_message(self, **kwargs):
+        message = self.bus.send(**kwargs)
+        if message.sim_at is None:
+            message.sim_at = self.engine.clock.now
+        return message
 
     def _conversation_open(self, conversation_id: str | None) -> bool:
         if conversation_id is None:
