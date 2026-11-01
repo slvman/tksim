@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from tksim.rates.capture import AuthError, capture, urllib_transport, write_snapshot
@@ -33,8 +34,19 @@ def run(argv: list[str] | None = None) -> int:
         return 1
     directory = args.dir or data_dir(root)
     scenario = load_scenario()
+
+    def progress(done: int, total: int, ok: int, skipped: int) -> None:
+        if done == total or done % 10 == 0:
+            print(f"… {done}/{total}, ок {ok}, пропуск {skipped}", flush=True)
+
     try:
-        document, report = capture(scenario, transport=urllib_transport(token), secret=token)
+        document, report = capture(
+            scenario,
+            transport=urllib_transport(token),
+            secret=token,
+            sleep=time.sleep,
+            progress=progress,
+        )
     except AuthError as exc:
         print(redact(str(exc), token), file=sys.stderr)
         return 1
