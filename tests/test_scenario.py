@@ -15,10 +15,6 @@ HOMES = (
     ("ТК2", "carrier", "vlg", 36),
     ("Эксп3", "forwarder", "nnov", 135),
     ("ТК3", "carrier", "kzn", 80),
-    ("Эксп4", "forwarder", "sam", 220),
-    ("ТК4", "carrier", "vrn", 40),
-    ("Эксп5", "forwarder", "rnd", 200),
-    ("ТК5", "carrier", "krd", 120),
 )
 
 CITY_IDS = {
@@ -48,9 +44,9 @@ def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
         for company in scenario.companies
     ] == list(HOMES)
     assert all(company.ati_id == "" for company in scenario.companies)
-    assert len({company.color for company in scenario.companies}) == 10
+    assert len({company.color for company in scenario.companies}) == 6
     carriers = [company.company_id for company in scenario.companies if company.kind == "carrier"]
-    assert len(scenario.trucks) == 25
+    assert len(scenario.trucks) == 15
     for carrier in carriers:
         own = [truck for truck in scenario.trucks if truck.company_id == carrier]
         assert len(own) == 5
@@ -67,7 +63,7 @@ def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
         "ТК1-5",
     ]
     homes = {company.home_city for company in scenario.companies}
-    assert homes == {"msk", "yar", "vlg", "nnov", "kzn", "sam", "vrn", "rnd", "krd"}
+    assert homes == {"msk", "yar", "vlg", "nnov", "kzn"}
     assert next(c.home_city for c in scenario.companies if c.company_id == "Эксп2") == "yar"
     assert next(c.home_city for c in scenario.companies if c.company_id == "ТК2") == "vlg"
 
@@ -134,7 +130,7 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.cargo.weight_t == 20
     assert scenario.cargo.volume_m3 == 82
     assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (1, 3)
-    assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 5)
+    assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 4)
     assert scenario.cargo.expire_days == 2
 
 

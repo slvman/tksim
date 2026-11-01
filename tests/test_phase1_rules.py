@@ -230,11 +230,10 @@ def test_generator_windows_visibility_and_seed(scenario: Scenario) -> None:
         assert cargo.channel == "private"
         length_days = (cargo.load_to - cargo.load_from).total_seconds() / 86_400
         assert 1 <= length_days <= 3
-        assert cargo.deliver_by > cargo.load_to
         if cargo.shared:
             shared += 1
             assert cargo.owner_company_id is None
-            assert 2 <= len(cargo.visibility) <= 5
+            assert 2 <= len(cargo.visibility) <= 4
             assert len(set(cargo.visibility)) == len(cargo.visibility)
             assert set(cargo.visibility) <= companies
         else:
@@ -255,9 +254,9 @@ def test_shared_claim_keeps_the_earliest_load_then_the_first_response() -> None:
     sooner = datetime(2026, 11, 3, 6, tzinfo=msk)
     asked = datetime(2026, 11, 2, 6, tzinfo=msk)
     same_time = [
-        Claim("ТК5", later, asked),
+        Claim("ТК3", later, asked),
         Claim("ТК1", later, asked),
     ]
-    assert claim_winner(same_time).company_id == "ТК5"
-    assert claim_winner([Claim("ТК5", later, asked), Claim("ТК1", sooner, asked + timedelta(hours=1))]).company_id == "ТК1"
+    assert claim_winner(same_time).company_id == "ТК3"
+    assert claim_winner([Claim("ТК3", later, asked), Claim("ТК1", sooner, asked + timedelta(hours=1))]).company_id == "ТК1"
     assert claim_winner([]) is None

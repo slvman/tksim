@@ -108,7 +108,6 @@ class Rating:
     requests: int = 0
     accepted: int = 0
     deliveries: int = 0
-    on_time: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,7 +538,7 @@ class WorldSim:
         for plan in plans:
             if not self._blocks_own(carrier_id, plan):
                 return (None, plan)
-        return ("reserved_own", None)
+        return ("no_truck", None)
 
     def _rate_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
         company = self._company(carrier_id)
@@ -855,7 +854,6 @@ class WorldSim:
             "weight_t": cargo.weight_t,
             "load_from": cargo.load_from.isoformat(),
             "load_to": cargo.load_to.isoformat(),
-            "deliver_by": cargo.deliver_by.isoformat(),
             "rate_rub": int(rate),
             "round": negotiation.round,
         }
@@ -889,7 +887,7 @@ class WorldSim:
         rate = _money(envelope["rate_rub"])
         previous = self._previous_offer(conversation_id)
         if previous is not None:
-            static = ("from", "to", "weight_t", "load_from", "load_to", "deliver_by")
+            static = ("from", "to", "weight_t", "load_from", "load_to")
             if all(previous.get(key) == envelope.get(key) for key in static):
                 if previous.get("rate_rub") == envelope["rate_rub"]:
                     return f"Ставка прежняя: {rate} ₽."
@@ -1156,8 +1154,6 @@ class WorldSim:
         carrier_id = self.engine.trucks[plan.truck_id].company_id
         if carrier_id in self.ratings:
             self.ratings[carrier_id].deliveries += 1
-            if plan.unload_end <= cargo.deliver_by:
-                self.ratings[carrier_id].on_time += 1
         self._recognize_profit(cargo)
 
     def _recognize_profit(self, cargo: Cargo) -> None:
@@ -1292,12 +1288,13 @@ class WorldSim:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]
 
     def _score(self, carrier_id: str) -> float:
+        """Доля принятых запросов плюс 1, если ТК уже довозила груз."""
         rating = self.ratings[carrier_id]
         if rating.requests == 0 and rating.deliveries == 0:
             return 0.0
         accepted = rating.accepted / rating.requests if rating.requests else 0.0
-        on_time = rating.on_time / rating.deliveries if rating.deliveries else 0.0
-        return accepted + on_time
+        delivered = 1.0 if rating.deliveries else 0.0
+        return accepted + delivered
 
     def _utilization(self) -> float:
         start = self.engine.clock.start

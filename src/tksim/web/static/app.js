@@ -22,9 +22,8 @@ const STATE_RU = {
   paused: "пауза",
   running: "идёт",
   no_truck: "нет машины",
-  late: "не успеть",
+  late: "не успеть к погрузке",
   low_rate: "низкая ставка",
-  reserved_own: "оставлена под свой груз",
   hold_expired: "истекла бронь",
   offer: "предложение",
   accept: "принятие",
@@ -413,7 +412,7 @@ function applyMapLimits(cities) {
   return cityBoundsOf(cities);
 }
 
-/** Высота блока 10 компаний (5 рядов × 2) по натуральному scrollHeight. */
+/** Высота блока всех компаний (по 2 в ряд) по натуральному scrollHeight. */
 function companiesBlockHeight(companiesEl) {
   if (!companiesEl) return 220;
   const prevH = companiesEl.style.height;
@@ -426,11 +425,11 @@ function companiesBlockHeight(companiesEl) {
   const need = Math.ceil(companiesEl.scrollHeight) + 6;
   companiesEl.style.height = prevH;
   companiesEl.style.minHeight = prevMin;
-  return Math.max(need, 160);
+  return Math.max(need, 40);
 }
 
 /**
- * Блок #map с geo-aspect (~0.62). Сначала резерв под все 10 компаний без скролла,
+ * Блок #map с geo-aspect (~0.62). Сначала резерв под все компании без скролла,
  * карте — оставшаяся высота (можно чуть меньше); при нехватке сужаем ширину.
  */
 function sizeMapForCities(cities) {

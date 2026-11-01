@@ -23,7 +23,6 @@ class Cargo:
     body_type: str
     load_from: datetime
     load_to: datetime
-    deliver_by: datetime
     created_at: datetime
     price_rub: float | None
     source: str
