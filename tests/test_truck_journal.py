@@ -83,7 +83,11 @@ def test_held_truck_with_empty_run_from_plan(tmp_path) -> None:
         title, trip = _truck_journal(sim, truck)
         assert title == "ТК1-2 бронь: Казань → Москва порожний, далее Москва → Самара, груз C-0003, подача 2 ноя 13:52"
         assert trip["origin"] == "msk" and trip["dest"] == "sam" and trip["empty_from"] == "kzn"
-        assert trip["hold_cargo_id"] == "C-0003"
+        assert trip["hold_cargo_id"] == "C-0003" and trip["cargo_id"] == "C-0003"
+
+        truck.state, truck.hold_cargo_id = "free", None
+        _title, trip = _truck_journal(sim, truck, "held:C-0003")
+        assert "cargo_id" not in trip
 
         truck.state, truck.cargo_id, truck.hold_cargo_id = "in_transit", "C-0003", None
         title, _trip = _truck_journal(sim, truck)
@@ -109,3 +113,23 @@ def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
         assert {"truck_id", "state", "city", "cargo_id", "company_id"} <= row["detail"].keys()
         if row["detail"]["state"] == "in_transit":
             assert row["detail"]["origin"] and row["detail"]["dest"]
+
+
+def test_cargo_card_lists_truck_trip_and_release(tmp_path) -> None:
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        for _ in range(240):
+            session.tick(0.5)
+        delivered = [cargo.cargo_id for cargo in session.sim.cargos.values() if cargo.state == "delivered"]
+        assert delivered
+        complete = 0
+        for cargo_id in delivered:
+            card = client.get(f"/api/cargos/{cargo_id}").json()
+            trucks = [row for row in card["events"] if row["type"] == "truck"]
+            assert all(row["detail"]["cargo_id"] == cargo_id for row in trucks)
+            started = any(" в рейсе: " in row["title"] and f"груз {cargo_id}" in row["title"] for row in trucks)
+            released = any(" свободна в " in row["title"] for row in trucks)
+            complete += started and released
+        assert complete

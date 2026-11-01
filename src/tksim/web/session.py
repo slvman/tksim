@@ -283,9 +283,10 @@ class LiveSession:
             )
             self._ledger_seen.add(entry.entry_id)
         for truck in self.engine.trucks.values():
-            if self._truck_state.get(truck.truck_id) == _truck_mark(truck):
+            previous = self._truck_state.get(truck.truck_id)
+            if previous == _truck_mark(truck):
                 continue
-            title, trip = _truck_journal(self.sim, truck)
+            title, trip = _truck_journal(self.sim, truck, previous)
             self._append(
                 "truck",
                 [truck.company_id],
@@ -362,8 +363,12 @@ def _truck_mark(truck: TruckRuntime) -> str:
     return f"{truck.state}:{_truck_cargo(truck) or ''}"
 
 
-def _truck_journal(sim: WorldSim, truck: TruckRuntime) -> tuple[str, dict]:
-    """Заголовок записи о машине и поля рейса для её карточки (коды городов)."""
+def _truck_journal(sim: WorldSim, truck: TruckRuntime, previous: str | None = None) -> tuple[str, dict]:
+    """Заголовок записи о машине и поля рейса для её карточки (коды городов).
+
+    cargo_id в полях — груз, к карточке которого относится запись: текущий рейс, бронь
+    или только что доставленный груз, если машина освободилась по окончании рейса.
+    """
     scenario = sim.engine.scenario
     city = scenario.city(truck.city)
     cargo_id = _truck_cargo(truck)
@@ -381,6 +386,13 @@ def _truck_journal(sim: WorldSim, truck: TruckRuntime) -> tuple[str, dict]:
         binding = next((item for item in truck.bindings if item.cargo_id == cargo_id), None)
         if binding is not None:
             trip = {"origin": binding.origin, "dest": binding.dest}
+    if truck.state == "held":
+        trip["cargo_id"] = cargo_id
+    if truck.state == "free" and previous is not None and previous.startswith("in_transit:"):
+        now = sim.engine.clock.now
+        ended = [binding for binding in truck.bindings if binding.end <= now]
+        if ended:
+            trip["cargo_id"] = max(ended, key=lambda binding: binding.end).cargo_id
     title = truck_title(
         truck.truck_id,
         truck.state,
