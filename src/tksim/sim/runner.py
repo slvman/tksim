@@ -592,17 +592,32 @@ class WorldSim:
             self.reservations.pop(offer.offer_id, None)
             self._decline(offer, "no_truck")
             return True
-        if not self._commit(
+        truck = self.engine.trucks.get(plan.truck_id)
+        if truck is None:
+            self.reservations.pop(offer.offer_id, None)
+            self._decline(offer, "no_truck")
+            return True
+        fresh = plan_trip(self.engine, truck, cargo)
+        if fresh is None:
+            busy = sum(1 for binding in truck.bindings if binding.end > self.engine.clock.now) >= 2
+            self.reservations.pop(offer.offer_id, None)
+            self._decline(offer, "no_truck" if busy else "late")
+            return True
+        plan = fresh
+        self.reservations[offer.offer_id] = plan
+        reason = self._try_commit(
             plan,
             kind="carriage",
             customer=offer.forwarder_id,
             rate=offer.rate_rub,
             offer_id=offer.offer_id,
             ignore_offer=offer.offer_id,
-        ):
+        )
+        if reason is not None:
             self.reservations.pop(offer.offer_id, None)
-            self._decline(offer, "no_truck")
+            self._decline(offer, reason)
             return True
+        offer.eta = plan.load_start
         self.reservations.pop(offer.offer_id, None)
         offer.state = "confirmed"
         deal = self.deals[offer.cargo_id]
@@ -936,13 +951,33 @@ class WorldSim:
         offer_id: str | None,
         ignore_offer: str | None = None,
     ) -> bool:
+        return self._try_commit(
+            plan,
+            kind=kind,
+            customer=customer,
+            rate=rate,
+            offer_id=offer_id,
+            ignore_offer=ignore_offer,
+        ) is None
+
+    def _try_commit(
+        self,
+        plan: TripPlan,
+        *,
+        kind: str,
+        customer: str,
+        rate: float | None,
+        offer_id: str | None,
+        ignore_offer: str | None = None,
+    ) -> str | None:
+        """Закрепляет рейс; возвращает None при успехе либо причину отказа."""
         if kind == "subcontract" or self.engine.scenario.flags.subcontract:
-            return False
+            return "no_truck"
         for key, reserved in self.reservations.items():
             if key == ignore_offer:
                 continue
             if reserved.truck_id == plan.truck_id:
-                return False
+                return "no_truck"
         result = self.engine.assign(
             plan.truck_id,
             plan.cargo_id,
@@ -952,7 +987,7 @@ class WorldSim:
             window_to=plan.unload_end,
         )
         if not result.ok:
-            return False
+            return "late" if result.reason in {"bad_window", "late"} else "no_truck"
         self.plans[plan.cargo_id] = plan
         cargo = self.cargos[plan.cargo_id]
         cargo.state = "assigned"
@@ -965,7 +1000,7 @@ class WorldSim:
             rate=rate,
             offer_id=offer_id,
         )
-        return True
+        return None
 
     def _store_deal(
         self,
