@@ -6,16 +6,16 @@ import asyncio
 import threading
 from pathlib import Path
 
-from tksim.labels import label
+from tksim.labels import label, truck_title
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
-from tksim.sim.runner import Deal, WorldSim, _money
+from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
 from tksim.web.snapshot import build_snapshot
-from tksim.world.engine import WorldEngine
+from tksim.world.engine import TruckRuntime, WorldEngine
 
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int, pulse: DialogPulse | None = None) -> None:
@@ -34,6 +34,8 @@ class LiveSession:
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict] = []
         self._seq = 0
+        self._cargo_rows: dict[str, list[dict]] = {}
+        self._indexed_seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
         self._thread_rows: dict[tuple[str, str, str], int] = {}
@@ -52,6 +54,7 @@ class LiveSession:
         with self._lock:
             self.sim.tick(real_seconds)
             self._capture()
+            self._index_cargo_rows()
 
     def step(self) -> bool:
         with self._lock:
@@ -59,6 +62,7 @@ class LiveSession:
             self.engine.pause()
             moved = self.sim.step()
             self._capture()
+            self._index_cargo_rows()
             if not was_paused:
                 self._append("clock", [], "Пауза", {"paused": True})
             return moved
@@ -89,8 +93,21 @@ class LiveSession:
 
     def cargo(self, cargo_id: str) -> dict | None:
         with self._lock:
-            events = [item for item in self.journal if item["detail"].get("cargo_id") == cargo_id]
-            return cargo_card(self.sim, cargo_id, events)
+            self._index_cargo_rows()
+            return cargo_card(self.sim, cargo_id, list(self._cargo_rows.get(cargo_id, [])))
+
+    def _index_cargo_rows(self) -> None:
+        """Записи по грузу для карточки: общий журнал режется до 2000 и схлопывает переписку."""
+        fresh = []
+        for item in reversed(self.journal):
+            if item["id"] <= self._indexed_seq:
+                break
+            fresh.append(item)
+        for item in reversed(fresh):
+            cargo_id = item["detail"].get("cargo_id")
+            if cargo_id:
+                self._cargo_rows.setdefault(cargo_id, []).append(item)
+        self._indexed_seq = self._seq
 
     def company(self, company_id: str) -> dict | None:
         with self._lock:
@@ -159,7 +176,7 @@ class LiveSession:
         self._offer_state = {offer.offer_id: offer.state for offer in self.sim.offers.values()}
         self._deals = set(self.sim.deals)
         self._ledger_seen = {entry.entry_id for entry in self.sim.ledger}
-        self._truck_state = {truck.truck_id: truck.state for truck in self.engine.trucks.values()}
+        self._truck_state = {truck.truck_id: _truck_mark(truck) for truck in self.engine.trucks.values()}
         self._bus_seen = set(self.sim.bus.messages)
 
     def _note_dialogs(self) -> None:
@@ -239,6 +256,7 @@ class LiveSession:
                     "truck_id": offer.truck_id,
                     "forwarder_id": offer.forwarder_id,
                     "carrier_id": offer.carrier_id,
+                    "conversation_id": offer.conversation_id,
                 },
                 thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
             )
@@ -272,21 +290,24 @@ class LiveSession:
             )
             self._ledger_seen.add(entry.entry_id)
         for truck in self.engine.trucks.values():
-            if self._truck_state.get(truck.truck_id) == truck.state:
+            previous = self._truck_state.get(truck.truck_id)
+            if previous == _truck_mark(truck):
                 continue
+            title, trip = _truck_journal(self.sim, truck, previous)
             self._append(
                 "truck",
                 [truck.company_id],
-                f"{truck.truck_id} {label(truck.state)} {truck.city}",
+                title,
                 {
                     "truck_id": truck.truck_id,
                     "state": truck.state,
                     "city": truck.city,
                     "cargo_id": truck.cargo_id,
                     "company_id": truck.company_id,
+                    **trip,
                 },
             )
-            self._truck_state[truck.truck_id] = truck.state
+            self._truck_state[truck.truck_id] = _truck_mark(truck)
 
     def _deal_entry(self, deal: Deal) -> tuple[str, dict]:
         """Перевозка: экспедитор → ТК и ставка ТК; свой парк: ТК и цена заказчика."""
@@ -344,3 +365,60 @@ class LiveSession:
         )
         if len(self.journal) > 2000:
             self.journal = self.journal[-2000:]
+
+
+def _truck_cargo(truck: TruckRuntime) -> str | None:
+    if truck.state == "in_transit":
+        return truck.cargo_id
+    if truck.state == "held":
+        return truck.hold_cargo_id
+    return None
+
+
+def _truck_mark(truck: TruckRuntime) -> str:
+    # Рейсы встык (выгрузка и сразу выезд к следующей погрузке) не меняют state, но это новая запись.
+    return f"{truck.state}:{_truck_cargo(truck) or ''}"
+
+
+def _truck_journal(sim: WorldSim, truck: TruckRuntime, previous: str | None = None) -> tuple[str, dict]:
+    """Заголовок записи о машине и поля рейса для её карточки (коды городов).
+
+    cargo_id в полях — груз, к карточке которого относится запись: текущий рейс, бронь
+    или только что доставленный груз, если машина освободилась по окончании рейса.
+    """
+    scenario = sim.engine.scenario
+    city = scenario.city(truck.city)
+    cargo_id = _truck_cargo(truck)
+    plan = sim.plans.get(cargo_id) if cargo_id else None
+    cargo = sim.cargos.get(cargo_id) if cargo_id else None
+    trip: dict = {}
+    if plan is not None and cargo is not None:
+        trip = {"origin": cargo.origin, "dest": cargo.dest}
+        if plan.origin_city != cargo.origin:
+            trip["empty_from"] = plan.origin_city
+        if truck.state == "held":
+            trip["hold_cargo_id"] = cargo_id
+            trip["pickup_at"] = plan.load_start.isoformat()
+    elif cargo_id:
+        binding = next((item for item in truck.bindings if item.cargo_id == cargo_id), None)
+        if binding is not None:
+            trip = {"origin": binding.origin, "dest": binding.dest}
+    if truck.state == "held":
+        trip["cargo_id"] = cargo_id
+    if truck.state == "free" and previous is not None and previous.startswith("in_transit:"):
+        now = sim.engine.clock.now
+        ended = [binding for binding in truck.bindings if binding.end <= now]
+        if ended:
+            trip["cargo_id"] = max(ended, key=lambda binding: binding.end).cargo_id
+    title = truck_title(
+        truck.truck_id,
+        truck.state,
+        city=city.name,
+        city_in=city.name_in,
+        origin=scenario.city(trip["origin"]).name if "origin" in trip else None,
+        dest=scenario.city(trip["dest"]).name if "dest" in trip else None,
+        empty_from=scenario.city(trip["empty_from"]).name if "empty_from" in trip else None,
+        cargo_id=cargo_id,
+        pickup=_when(trip.get("pickup_at")),
+    )
+    return title, trip
