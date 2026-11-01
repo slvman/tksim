@@ -429,7 +429,7 @@ async function openCargo(cargoId) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = cityText(row.title);
+      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;
