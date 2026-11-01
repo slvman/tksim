@@ -81,7 +81,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
             "current_rub": cargo.price_rub,
             "hours": elapsed,
             "steps": [
-                {"hour": hour, "price_rub": round(cargo.ladder.price_after(hour), 2)}
+                {"hour": hour, "price_rub": cargo.ladder.price_after(hour)}
                 for hour in range(shown + 1)
             ],
         }
