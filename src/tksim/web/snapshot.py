@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from tksim.cargo.model import Cargo
+from tksim.rates.snapshot import rates_status
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 
@@ -86,9 +87,12 @@ def build_snapshot(sim: WorldSim) -> dict:
         if truck.state == "free" and truck.parked:
             free.setdefault(truck.city, {})
             free[truck.city][truck.company_id] = free[truck.city].get(truck.company_id, 0) + 1
+    rates = rates_status(sim.provider)
     return {
         "bus_mode": sim.engine.bus_mode,
-        "rates": "demo",
+        "rates": rates["kind"],
+        "rates_label": rates["label"],
+        "rates_captured_on": rates["captured_on"],
         "clock": {
             "sim_now": now.isoformat(),
             "accel": clock.accel,

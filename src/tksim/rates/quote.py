@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from tksim.money import rubles
+
 TONNAGE_ENUM = (1.5, 3.0, 5.0, 10.0, 20.0)
 LADDER_TONNAGE_T = 20.0
 
@@ -105,6 +107,7 @@ def parse_average_prices(
             body_type=body_type,
             weight_t=weight_t,
         )
+    average_rub = rubles(average_rub)
     return RateQuote(
         from_city_id=from_city_id,
         to_city_id=to_city_id,

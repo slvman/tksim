@@ -665,7 +665,7 @@ class WorldSim:
             "load_from": cargo.load_from.isoformat(),
             "load_to": cargo.load_to.isoformat(),
             "deliver_by": cargo.deliver_by.isoformat(),
-            "rate_rub": round(rate, 2),
+            "rate_rub": int(rate),
             "round": negotiation.round,
         }
         text = render(

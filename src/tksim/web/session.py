@@ -1,4 +1,4 @@
-"""Один локальный прогон: LocalBus, демо-ставки, журнал для экрана."""
+"""Один локальный прогон: LocalBus, снимок ставок или демо, журнал для экрана."""
 
 from __future__ import annotations
 
@@ -7,21 +7,18 @@ import threading
 from pathlib import Path
 
 from tksim.labels import label
-from tksim.rates.provider import FixtureRateProvider
+from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
 from tksim.sim.runner import WorldSim
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import WorldEngine
 
-FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "average_prices_demo.json"
-
-
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int) -> None:
         scenario = load_scenario()
         self.engine = WorldEngine(scenario, seed=seed, db_path=db_path, bus_mode="local")
-        provider = FixtureRateProvider.from_path(FIXTURE)
+        provider = open_default_provider()
         self.sim = WorldSim(self.engine, provider, seed=seed)
         self._lock = threading.Lock()
         self.tick_seconds = scenario.tick_seconds

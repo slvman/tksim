@@ -55,6 +55,11 @@ def test_ladder_starts_below_average_and_stops_at_the_ceiling() -> None:
     assert flat.price_after(48) == 9_500
     assert ladder.price_after(9) == 14_000
     assert ladder.price_after(40) == 14_000
+    kopecks = make_ladder(10_000.5, 2.5)
+    assert kopecks.average_rub == 10_001
+    assert kopecks.start_rub == 9_501
+    assert kopecks.price_after(1) == 9_751
+    assert offer_rate(10, 15) == 9
 
 
 def test_margin_rules_use_percentage_points_and_keep_the_floor() -> None:
@@ -99,6 +104,21 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     gap = GapRateProvider().quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
     assert gap.source == "gap"
     assert gap.usable_average() is None
+    fractional = parse_average_prices(
+        {
+            "Prices": {"AveragePrice": 73.2, "UpperPrice": 85.5, "BottomPrice": 62},
+            "PricesInRub": {"AveragePrice": 51_600.5},
+            "Distance": 705,
+            "WithNDS": False,
+        },
+        from_city_id=3611,
+        to_city_id=1,
+        body_type="tent",
+        weight_t=20,
+        demo=True,
+    )
+    assert fractional.average_rub == 51_601
+    assert fractional.average_rub_per_km == 73.2
     with_vat = parse_average_prices(
         {"PricesInRub": {"AveragePrice": 1000}, "WithNDS": True},
         from_city_id=3611,
