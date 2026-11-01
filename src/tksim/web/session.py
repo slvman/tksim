@@ -16,19 +16,25 @@ from tksim.world.engine import WorldEngine
 
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int) -> None:
-        scenario = load_scenario()
-        self.engine = WorldEngine(scenario, seed=seed, db_path=db_path, bus_mode="local")
-        provider = open_default_provider()
-        self.sim = WorldSim(self.engine, provider, seed=seed)
+        self.db_path = Path(db_path)
+        self.seed = seed
         self._lock = threading.Lock()
+        self.subscribers: list[asyncio.Queue] = []
+        self._boot()
+
+    def _boot(self) -> None:
+        scenario = load_scenario()
+        self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
+        provider = open_default_provider()
+        self.sim = WorldSim(self.engine, provider, seed=self.seed)
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict] = []
-        self.subscribers: list[asyncio.Queue] = []
         self._seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
         self._deals: set[str] = set()
         self._truck_state: dict[str, str] = {}
+        self._bus_seen: set[str] = set()
         self._remember()
 
     def close(self) -> None:
@@ -39,6 +45,24 @@ class LiveSession:
         with self._lock:
             self.sim.tick(real_seconds)
             self._capture()
+
+    def step(self) -> bool:
+        with self._lock:
+            was_paused = self.engine.clock.paused
+            self.engine.pause()
+            moved = self.sim.step()
+            self._capture()
+            if not was_paused:
+                self._append("clock", [], "Пауза", {"paused": True})
+            return moved
+
+    def reset(self) -> None:
+        with self._lock:
+            self.engine.close()
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
+            self._boot()
+            self._append("clock", [], "Сброс прогона", {"seed": self.seed})
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -114,6 +138,7 @@ class LiveSession:
         self._offer_state = {offer.offer_id: offer.state for offer in self.sim.offers.values()}
         self._deals = set(self.sim.deals)
         self._truck_state = {truck.truck_id: truck.state for truck in self.engine.trucks.values()}
+        self._bus_seen = set(self.sim.bus.messages)
 
     def _capture(self) -> None:
         for cargo in self.sim.cargos.values():
@@ -214,6 +239,37 @@ class LiveSession:
                 },
             )
             self._truck_state[truck.truck_id] = truck.state
+        for message in self.sim.bus.messages.values():
+            if message.message_id in self._bus_seen:
+                continue
+            self._bus_seen.add(message.message_id)
+            envelope = message.envelope or {}
+            if envelope.get("type") != "status":
+                continue
+            phase = envelope.get("status")
+            deal_id = envelope.get("deal_id")
+            cargo_id = None
+            offer_id = envelope.get("offer_id")
+            if offer_id:
+                offer = self.sim.offers.get(str(offer_id))
+                if offer is not None:
+                    cargo_id = offer.cargo_id
+            title = f"A2A {label(phase)} · {deal_id}"
+            self._append(
+                "status",
+                [message.sender, message.recipient],
+                title,
+                {
+                    "cargo_id": cargo_id,
+                    "deal_id": deal_id,
+                    "status": phase,
+                    "offer_id": offer_id,
+                    "conversation_id": message.conversation_id,
+                    "sender": message.sender,
+                    "recipient": message.recipient,
+                },
+                sim_at=message.sim_at,
+            )
 
     def _append(self, kind: str, companies: list[str], title: str, detail: dict, sim_at=None) -> None:
         self._seq += 1

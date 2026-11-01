@@ -13,6 +13,8 @@
     <time id="clock">—</time>
     <div id="speeds" class="speeds"></div>
     <button type="button" id="pause" class="pause">Пауза</button>
+    <button type="button" id="step" title="До следующего события">Шаг</button>
+    <button type="button" id="reset" title="Новый прогон с тем же зерном">Сброс</button>
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
   <main class="board">
@@ -56,6 +58,7 @@
             <option value="deal">Сделки</option>
             <option value="offer">Предложения</option>
             <option value="truck">Машины</option>
+            <option value="status">Статусы A2A</option>
             <option value="clock">Часы</option>
           </select>
           <select id="dialog-company" aria-label="Компания диалога" hidden></select>

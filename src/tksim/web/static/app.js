@@ -31,6 +31,8 @@ const STATE_RU = {
   decline: "отказ",
   scheduled: "назначение",
   release: "снятие",
+  status: "статус",
+  picked_up: "погрузка",
 };
 
 const DETAIL_RU = {
@@ -57,12 +59,22 @@ const DETAIL_RU = {
   company_id: "компания",
   accel: "множитель",
   paused: "пауза",
+  seed: "зерно",
+  conversation_id: "диалог",
+  sender: "от кого",
+  recipient: "кому",
+  status: "статус",
 };
 
 const clockEl = document.querySelector("#clock");
 const speedsEl = document.querySelector("#speeds");
 const pauseBtn = document.querySelector("#pause");
+const stepBtn = document.querySelector("#step");
+const resetBtn = document.querySelector("#reset");
 const companiesEl = document.querySelector("#companies");
+
+/** Рамка дашборда: чуть выше СПб, ниже Краснодара, с Минском/Киевом на западе, за Самарой на востоке. */
+const MAP_BOUNDS = L.latLngBounds([44.0, 25.0], [61.0, 52.0]);
 const journalEl = document.querySelector("#journal");
 const filterCompany = document.querySelector("#filter-company");
 const filterType = document.querySelector("#filter-type");
@@ -85,11 +97,20 @@ let openCargoId = null;
 const cityByCode = new Map();
 const companyById = new Map();
 
-const map = L.map("map", { zoomControl: true, attributionControl: true });
+const map = L.map("map", {
+  zoomControl: true,
+  attributionControl: true,
+  maxBounds: MAP_BOUNDS,
+  maxBoundsViscosity: 1.0,
+  minZoom: 5,
+  maxZoom: 12,
+});
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 12,
+  bounds: MAP_BOUNDS,
   attribution: "&copy; OpenStreetMap",
 }).addTo(map);
+map.setMaxBounds(MAP_BOUNDS);
 const cityLayer = L.layerGroup().addTo(map);
 const lineLayer = L.layerGroup().addTo(map);
 const truckLayer = L.layerGroup().addTo(map);
@@ -364,10 +385,11 @@ function renderMapStructure() {
   }
   if (!fitted && state.cities.length) {
     map.invalidateSize();
-    map.fitBounds(
-      state.cities.map((city) => [city.lat, city.lon]),
-      { padding: [28, 28] },
-    );
+    const cityBounds = L.latLngBounds(state.cities.map((city) => [city.lat, city.lon]));
+    map.fitBounds(cityBounds.pad(0.08), { padding: [28, 28], maxZoom: 7 });
+    if (!MAP_BOUNDS.contains(map.getBounds())) {
+      map.fitBounds(MAP_BOUNDS, { padding: [12, 12], maxZoom: 6 });
+    }
     fitted = true;
   }
   const expanded = document.body.dataset.map === "expanded";
@@ -739,6 +761,36 @@ pauseBtn.addEventListener("click", async () => {
   state.clock = { ...state.clock, ...clock };
   anchorPerf = performance.now();
   renderSpeeds();
+});
+
+stepBtn.addEventListener("click", async () => {
+  const snap = await postJson("/api/sim/step");
+  if (!snap) return;
+  applySnapshot(snap);
+});
+
+resetBtn.addEventListener("click", async () => {
+  if (!window.confirm("Сбросить прогон? Часы, грузы и журнал начнут с нуля.")) return;
+  journalSeq = -1;
+  dialogsSeq = -1;
+  journalRows = [];
+  dialogRows = [];
+  openThreadId = null;
+  openCargoId = null;
+  fitted = false;
+  citySig = "";
+  lineSig = "";
+  cityMarkers.clear();
+  cityLayer.clearLayers();
+  truckMarkers.clear();
+  truckLayer.clearLayers();
+  lineLayer.clearLayers();
+  if (dialog.open) dialog.close();
+  if (threadDialog.open) threadDialog.close();
+  if (cargoDialog.open) cargoDialog.close();
+  const snap = await postJson("/api/sim/reset");
+  if (!snap) return;
+  applySnapshot(snap);
 });
 
 for (const button of document.querySelectorAll("[data-map-mode]")) {

@@ -151,3 +151,81 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert "ставка" in bumps[0]["title"] and "→" in bumps[0]["title"]
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
+
+
+def test_step_advances_to_next_event_and_pauses(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        before = client.get("/api/state").json()["clock"]["sim_now"]
+        assert before == START
+        payload = client.post("/api/sim/step").json()
+        assert payload["clock"]["paused"] is True
+        assert payload["clock"]["sim_now"] != before
+        after = client.get("/api/state").json()["clock"]["sim_now"]
+        assert after == payload["clock"]["sim_now"]
+        again = client.post("/api/sim/step").json()
+        assert again["clock"]["sim_now"] != after
+        assert again["clock"]["paused"] is True
+
+
+def test_reset_restarts_like_fresh_process(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        moved = client.get("/api/state").json()
+        assert moved["clock"]["sim_now"] != START
+        assert moved["cargos"]
+        page = client.get("/")
+        assert 'id="step"' in page.text
+        assert 'id="reset"' in page.text
+        js = client.get("/static/app.js").text
+        assert "MAP_BOUNDS" in js
+        assert "maxBounds" in js
+        assert "/api/sim/step" in js
+        assert "/api/sim/reset" in js
+        reset = client.post("/api/sim/reset").json()
+        assert reset["clock"]["sim_now"] == START
+        assert reset["clock"]["paused"] is False
+        assert reset["clock"]["accel"] == 600
+        assert reset["cargos"] == []
+        assert reset["journal_seq"] >= 1
+        events = client.get("/api/events", params={"type": "clock"}).json()
+        assert any(row["title"] == "Сброс прогона" for row in events)
+
+
+def test_status_messages_appear_in_dialogs_and_journal(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        for _ in range(40):
+            session.tick(120)
+            statuses = [
+                message
+                for message in session.sim.bus.messages.values()
+                if message.envelope and message.envelope.get("type") == "status"
+            ]
+            if any(item.envelope.get("status") == "delivered" for item in statuses):
+                break
+        session._capture()
+        statuses = [
+            message
+            for message in session.sim.bus.messages.values()
+            if message.envelope and message.envelope.get("type") == "status"
+        ]
+        phases = {message.envelope.get("status") for message in statuses}
+        assert "picked_up" in phases
+        assert "delivered" in phases
+        for message in statuses:
+            assert "ETK/1" in message.text
+            assert message.envelope["deal_id"]
+            detail = client.get(f"/api/dialogs/{message.conversation_id}").json()
+            types = [row["envelope"]["type"] for row in detail["messages"] if row["envelope"]]
+            assert "status" in types
+            human = [row["text"] for row in detail["messages"] if row["envelope"] and row["envelope"]["type"] == "status"]
+            assert any("Погрузка" in text or "Доставка" in text for text in human)
+        rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
+        assert rows
+        assert all(row["type"] == "status" for row in rows)
+        assert any(row["detail"].get("status") in {"picked_up", "delivered"} for row in rows)

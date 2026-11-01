@@ -38,6 +38,14 @@ def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
         return f"Отказ по {offer.offer_id}: {label(fields.get('reason'))}."
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
+    if kind == "status":
+        phase = fields.get("status")
+        deal_id = fields.get("deal_id")
+        if phase == "picked_up":
+            return f"Погрузка по сделке {deal_id}."
+        if phase == "delivered":
+            return f"Доставка по сделке {deal_id}."
+        return f"Статус {label(phase)} по сделке {deal_id}."
     return kind
 
 
@@ -148,6 +156,7 @@ class WorldSim:
         self._offer_seq = 0
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
+        self._status_sent: set[tuple[str, str]] = set()
         self._mean_spread = mean_spread(provider.lane_quotes())
 
     def add_cargo(self, cargo: Cargo) -> None:
@@ -181,6 +190,18 @@ class WorldSim:
         self._refresh()
         self._fire_agenda()
         self._settle()
+
+    def step(self) -> bool:
+        """До следующего события симуляции: генератор, повестка агентов, движок."""
+        nxt = self._next_time()
+        if nxt is None:
+            return False
+        if nxt > self.engine.clock.now:
+            self.engine.advance_to(nxt)
+        self._refresh()
+        self._fire_agenda()
+        self._settle()
+        return True
 
     def summary(self) -> Summary:
         created = len(self.cargos)
@@ -265,8 +286,11 @@ class WorldSim:
                 cargo.price_rub = cargo.ladder.price_after(hours)
             plan = self.plans.get(cargo.cargo_id)
             if plan is not None:
+                if now >= plan.load_start:
+                    self._emit_status(cargo, "picked_up")
                 if now >= plan.unload_end:
                     self._deliver(cargo, plan)
+                    self._emit_status(cargo, "delivered")
                 elif now >= plan.load_end:
                     cargo.state = "in_transit"
                 elif now >= plan.load_start:
@@ -754,6 +778,41 @@ class WorldSim:
             text=render(_reply_text(offer, kind, fields), envelope),
             envelope=envelope,
         )
+
+    def _emit_status(self, cargo: Cargo, phase: str) -> None:
+        """Погрузка и доставка A2A-сделки — сообщение status в LocalBus, не только журнал."""
+        key = (cargo.cargo_id, phase)
+        if key in self._status_sent:
+            return
+        deal = self.deals.get(cargo.cargo_id)
+        if deal is None or deal.kind != "carriage" or not deal.offer_id:
+            return
+        offer = self.offers.get(deal.offer_id)
+        if offer is None or not offer.conversation_id:
+            return
+        conversation = self.bus.conversations.get(offer.conversation_id)
+        if conversation is None:
+            return
+        if not conversation.open:
+            conversation.open = True
+        fields = {"deal_id": deal.deal_id, "status": phase}
+        envelope = {
+            "run": self.engine.run_id,
+            "type": "status",
+            "deal_id": deal.deal_id,
+            "status": phase,
+            "offer_id": offer.offer_id,
+        }
+        self._post_message(
+            conversation_id=offer.conversation_id,
+            sender=offer.carrier_id,
+            recipient=offer.forwarder_id,
+            text=render(_reply_text(offer, "status", fields), envelope),
+            envelope=envelope,
+        )
+        self._status_sent.add(key)
+        if phase == "delivered":
+            self.bus.close(offer.conversation_id)
 
     def _post_message(self, **kwargs):
         message = self.bus.send(**kwargs)

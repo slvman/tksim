@@ -120,6 +120,20 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         session.resume()
         return session.snapshot()["clock"]
 
+    @app.post("/api/sim/step")
+    def step() -> dict:
+        session.step()
+        payload = session.snapshot()
+        session.publish(payload)
+        return payload
+
+    @app.post("/api/sim/reset")
+    def reset() -> dict:
+        session.reset()
+        payload = session.snapshot()
+        session.publish(payload)
+        return payload
+
     return app
 
 
