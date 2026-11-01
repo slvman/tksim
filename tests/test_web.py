@@ -1,11 +1,15 @@
 """API дашборда и дневное окно движения для интерполяции на карте."""
 
+import tempfile
 from datetime import datetime, time, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
+from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
 from tksim.world.movement import movement_elapsed_seconds
+
+START = "2026-11-02T06:00:00+03:00"
 
 MSK = timezone(timedelta(hours=3))
 NIGHT_START = time(22, 0)
@@ -22,6 +26,19 @@ def test_daytime_window_skips_night():
     assert _elapsed(day_start, day_end) == 16 * 3600
     assert _elapsed(day_end, datetime(2026, 11, 3, 6, 0, tzinfo=MSK)) == 0
     assert _elapsed(datetime(2026, 11, 2, 21, 0, tzinfo=MSK), datetime(2026, 11, 3, 8, 0, tzinfo=MSK)) == 3 * 3600
+
+
+def test_second_launch_starts_clean(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    first = create_app(db_path=dashboard_db(4), seed=4, autostart=False)
+    with TestClient(first) as client:
+        client.app.state.session.tick(10)
+        moved = client.get("/api/state").json()["clock"]["sim_now"]
+    assert moved != START
+    second = create_app(db_path=dashboard_db(4), seed=4, autostart=False)
+    with TestClient(second) as client:
+        assert client.get("/health").status_code == 200
+        assert client.get("/api/state").json()["clock"]["sim_now"] == START
 
 
 def test_state_lists_world(tmp_path):
