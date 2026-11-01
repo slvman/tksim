@@ -829,14 +829,13 @@ function pollsBlock(card, open) {
   head.textContent = `Опросы: ${card.dialogs.length}`;
   const list = document.createElement("ul");
   list.replaceChildren(...card.dialogs.map((row) => {
-    const offers = card.offers
-      .filter((offer) => offer.conversation_id === row.id)
-      .map((offer) => `${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`);
+    const offers = card.offers.filter((offer) => offer.conversation_id === row.id);
+    const last = offers[offers.length - 1];
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "linkish";
-    button.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${offers.join(", ") || row.status}`;
+    button.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${last ? `${label(last.state)}${last.reason ? ` (${label(last.reason)})` : ""}` : row.status}${offers.length > 1 ? ` · раундов: ${offers.length}` : ""}`;
     button.addEventListener("click", () => openThread(row.id));
     item.append(button);
     return item;

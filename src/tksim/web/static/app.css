@@ -334,8 +334,8 @@ details { color: var(--muted); }
 #cargo-life { margin: 0 0 12px; padding-left: 18px; }
 #cargo-life li { margin: 4px 0; }
 #cargo-life .cargo-polls { color: var(--text); }
-#cargo-life .cargo-polls summary { cursor: pointer; width: fit-content; }
-#cargo-life .cargo-polls summary:hover { color: var(--amber); }
+#cargo-life .cargo-polls summary { cursor: pointer; width: fit-content; outline: none; }
+#cargo-life .cargo-polls summary:hover, #cargo-life .cargo-polls summary:focus-visible { color: var(--amber); }
 #cargo-life .cargo-polls ul { margin: 4px 0 0; padding-left: 18px; }
 #cargo-life .cargo-polls li { margin: 2px 0; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
