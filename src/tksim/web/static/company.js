@@ -118,6 +118,23 @@ function cityName(code) {
   return cityByCode.get(code)?.name || code;
 }
 
+function cityText(text) {
+  if (!text || !cityByCode.size) return text;
+  return String(text).replace(/[a-z]+/g, (word) => cityByCode.get(word)?.name || word);
+}
+
+function clockTime(value) {
+  if (value == null || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
 function isStamp(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
 }
@@ -298,7 +315,7 @@ function renderJournal() {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = `${when(row.sim_at)} ${row.title}`;
+      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;
@@ -322,7 +339,7 @@ function renderDialogs() {
 }
 
 function openEvent(row) {
-  document.querySelector("#event-title").textContent = row.title;
+  document.querySelector("#event-title").textContent = cityText(row.title);
   document.querySelector("#event-time").textContent = when(row.sim_at);
   const detail = document.querySelector("#event-detail");
   detail.replaceChildren();
@@ -331,7 +348,7 @@ function openEvent(row) {
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;
     const dd = document.createElement("dd");
-    dd.textContent = isStamp(value) ? when(value) : label(value);
+    dd.textContent = isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value));
     if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
     wrap.append(dt, dd);
     detail.append(wrap);
@@ -416,7 +433,7 @@ async function openCargo(cargoId) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = row.title;
+      button.textContent = cityText(row.title);
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;
