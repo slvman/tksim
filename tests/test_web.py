@@ -640,7 +640,7 @@ def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
         mine = [r for r in rows if r["detail"]["cargo_id"] == "C-9999"]
         assert len(mine) == 1
         assert mine[0]["detail"]["offer_id"] == "O-C-9999-120"
-        assert mine[0]["title"] == "Предложение Эксп2 → ТК1 · C-9999: отказ (низкая ставка)"
+        assert mine[0]["title"] == "Предложение Эксп2 → ТК1 · C-9999 · раунд 12 · 120\u00a0000 ₽: отказ (низкая ставка)"
         assert rows[0]["id"] == mine[0]["id"]
         client.post("/api/sim/reset")
         assert client.get("/api/events", params={"type": "offer"}).json() == []
@@ -717,7 +717,8 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
                 assert [row["carrier_id"] for row in card["ready"]] == ["ТК1"]
                 assert card["ready"][0]["truck_id"] and card["deal"] is None
                 assert "holds" not in card
-        prefix = "Предложение Эксп1 → ТК1 · C-WEB: "
+        sent = next(m for m in sim.bus.messages.values() if m.envelope and m.envelope.get("type") == "offer" and m.envelope["cargo_id"] == "C-WEB")
+        prefix = f"Предложение Эксп1 → ТК1 · C-WEB · раунд 1 · {_money(sent.envelope['rate_rub'])} ₽ (с {sent.sim_at:%H:%M}): "
         assert titles == [prefix + "готов", prefix + "предложение сделки", prefix + "подтверждение перевозки", prefix + "подтверждено"]
         assert counts("Эксп1") == (base_open, base_trips + 1)
         assert counts("ТК1")[1] == carrier_trips + 1
