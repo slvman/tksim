@@ -53,6 +53,10 @@ def test_state_lists_world(tmp_path):
         state = client.get("/api/state").json()
         assert state["bus_mode"] == "local"
         assert state["rates"] == "demo"
+        assert state["rates_label"] == "демо-ставки"
+        assert state["rates_captured_on"] is None
+        assert 'id="bus-label"' in page.text
+        assert "rates_label" in client.get("/static/app.js").text
         assert state["clock"]["accel"] == 600
         assert len(state["cities"]) == 10
         assert len(state["companies"]) == 10

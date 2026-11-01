@@ -19,6 +19,18 @@ const STATE_RU = {
   released: "снято",
   own_fleet: "свой парк",
   carriage: "перевозка",
+  paused: "пауза",
+  running: "идёт",
+  no_truck: "нет машины",
+  late: "не успеть",
+  low_rate: "низкая ставка",
+  reserved_own: "оставлена под свой груз",
+  hold_expired: "истекла бронь",
+  offer: "предложение",
+  accept: "принятие",
+  decline: "отказ",
+  scheduled: "назначение",
+  release: "снятие",
 };
 
 const DETAIL_RU = {
@@ -188,6 +200,26 @@ function money(value) {
   return Math.round(Number(value)).toLocaleString("ru-RU");
 }
 
+function isStamp(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
+}
+
+function when(value) {
+  if (value == null || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Moscow",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type).value;
+  return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
+}
+
 function applySnapshot(next) {
   const previousNow = state ? state.clock.sim_now : null;
   state = next;
@@ -196,6 +228,7 @@ function applySnapshot(next) {
   for (const city of next.cities) cityByCode.set(city.code, city);
   companyById.clear();
   for (const company of next.companies) companyById.set(company.id, company);
+  document.querySelector("#bus-label").textContent = `LocalBus · ${next.rates_label || "демо-ставки"}`;
   renderSpeeds();
   renderCompanies();
   renderMapStructure();
@@ -449,17 +482,8 @@ function renderMapDetails() {
 
 function renderClock() {
   if (!state) return;
-  const text = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(new Date(simNowMs()));
   const pause = state.clock.paused ? " · пауза" : "";
-  clockEl.textContent = `${text} · ×${state.clock.accel}${pause}`;
+  clockEl.textContent = `${when(simNowMs())} · ×${state.clock.accel}${pause}`;
   clockEl.dateTime = state.clock.sim_now;
 }
 
@@ -507,12 +531,7 @@ function renderJournal() {
     ...journalRows.map((row) => {
       const item = document.createElement("li");
       const time = document.createElement("time");
-      time.textContent = new Intl.DateTimeFormat("ru-RU", {
-        timeZone: "Europe/Moscow",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      }).format(new Date(row.sim_at));
+      time.textContent = when(row.sim_at);
       item.append(time, document.createTextNode(row.title));
       item.addEventListener("click", () => openEvent(row));
       return item;
@@ -522,18 +541,14 @@ function renderJournal() {
 
 function openEvent(row) {
   eventTitle.textContent = row.title;
-  eventTime.textContent = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    dateStyle: "medium",
-    timeStyle: "medium",
-  }).format(new Date(row.sim_at));
+  eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
     const wrap = document.createElement("div");
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
     const desc = document.createElement("dd");
-    desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : label(value);
+    desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : (isStamp(value) ? when(value) : label(value));
     wrap.append(term, desc);
     eventDetail.append(wrap);
   }
@@ -590,10 +605,8 @@ function renderDialogs() {
   dialogsEl.replaceChildren(
     ...dialogRows.map((row) => {
       const item = document.createElement("li");
-      const when = row.sim_at
-        ? new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit" }).format(new Date(row.sim_at))
-        : "—";
-      item.textContent = `${when} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`;
+      const at = row.sim_at ? when(row.sim_at) : "—";
+      item.textContent = `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`;
       item.addEventListener("click", () => openThread(row.id));
       return item;
     }),
@@ -614,9 +627,7 @@ async function loadThread(conversationId) {
     ...payload.messages.map((message) => {
       const item = document.createElement("li");
       const time = document.createElement("time");
-      time.textContent = message.sim_at
-        ? new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date(message.sim_at))
-        : "";
+      time.textContent = message.sim_at ? when(message.sim_at) : "";
       const who = document.createElement("div");
       who.textContent = `${message.sender} → ${message.recipient} · ${message.delivery}`;
       const text = document.createElement("p");
@@ -626,14 +637,14 @@ async function loadThread(conversationId) {
       if (message.envelope) {
         const extra = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = `ETK/1 · ${message.envelope.type || "конверт"}`;
+        summary.textContent = `ETK/1 · ${label(message.envelope.type) || "конверт"}`;
         const fields = document.createElement("dl");
         for (const [key, value] of Object.entries(message.envelope)) {
           const wrap = document.createElement("div");
           const term = document.createElement("dt");
           term.textContent = key;
           const desc = document.createElement("dd");
-          desc.textContent = value == null ? "—" : String(value);
+          desc.textContent = value == null ? "—" : (isStamp(value) ? when(value) : label(value));
           wrap.append(term, desc);
           fields.append(wrap);
         }
@@ -661,12 +672,12 @@ async function loadCargo(cargoId) {
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
   const life = document.querySelector("#cargo-life");
   const lines = [
-    `Появился ${card.created_at}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
-    `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${offer.state}`).join("; ") || "нет"}.`,
+    `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
+    `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`).join("; ") || "нет"}.`,
     `Бронь: ${card.holds.map((hold) => `${hold.truck_id}`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
-    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${card.trip.unload_end}.` : "Рейса нет.",
-    card.close_reason ? `Снят: ${card.close_reason}.` : `Сейчас: ${label(card.state)}.`,
+    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}.` : "Рейса нет.",
+    card.close_reason ? `Снят: ${label(card.close_reason)}.` : `Сейчас: ${label(card.state)}.`,
   ];
   life.replaceChildren(...lines.map((line) => {
     const item = document.createElement("li");

@@ -24,6 +24,7 @@ from tksim.bus.envelope import parse, render
 from tksim.bus.local import LocalBus
 from tksim.cargo.generator import CargoGenerator, stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
+from tksim.labels import label
 from tksim.rates.provider import RateProvider
 from tksim.rates.quote import LADDER_TONNAGE_T, mean_spread
 from tksim.sim.planner import TripPlan, idle_since, plan_trip
@@ -34,7 +35,7 @@ def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
     if kind == "accept":
         return f"Беру {offer.offer_id}, машина {fields.get('truck_id')}."
     if kind == "decline":
-        return f"Отказ по {offer.offer_id}: {fields.get('reason')}."
+        return f"Отказ по {offer.offer_id}: {label(fields.get('reason'))}."
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
     return kind
@@ -702,7 +703,7 @@ class WorldSim:
             "load_from": cargo.load_from.isoformat(),
             "load_to": cargo.load_to.isoformat(),
             "deliver_by": cargo.deliver_by.isoformat(),
-            "rate_rub": round(rate, 2),
+            "rate_rub": int(rate),
             "round": negotiation.round,
         }
         text = render(

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from tksim.money import rubles
+
 P_ZERO = 0.10
 P_BAND = 0.60
 BAND_MIN_PCT = 2.0
@@ -29,7 +31,9 @@ class Ladder:
         if hours < 0:
             raise ValueError("hours must be >= 0")
         grown = self.start_rub + self.average_rub * (self.step_pct / 100) * hours
-        return min(self.ceiling_rub, grown)
+        if grown >= self.ceiling_rub:
+            return int(self.ceiling_rub)
+        return rubles(grown)
 
 
 def step_pct(roll: float, band_pct: float) -> float:
@@ -48,9 +52,10 @@ def step_pct(roll: float, band_pct: float) -> float:
 def make_ladder(average_rub: float, step: float) -> Ladder:
     if average_rub <= 0:
         raise ValueError("average must be positive")
+    average = rubles(average_rub)
     return Ladder(
-        average_rub=average_rub,
+        average_rub=average,
         step_pct=step,
-        start_rub=average_rub * (1 + START_DELTA),
-        ceiling_rub=average_rub * (1 + CEILING_DELTA),
+        start_rub=rubles(average * (1 + START_DELTA)),
+        ceiling_rub=rubles(average * (1 + CEILING_DELTA)),
     )

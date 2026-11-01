@@ -1,4 +1,4 @@
-"""Один локальный прогон: LocalBus, демо-ставки, журнал для экрана."""
+"""Один локальный прогон: LocalBus, снимок ставок или демо, журнал для экрана."""
 
 from __future__ import annotations
 
@@ -6,21 +6,19 @@ import asyncio
 import threading
 from pathlib import Path
 
-from tksim.rates.provider import FixtureRateProvider
+from tksim.labels import label
+from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
 from tksim.sim.runner import WorldSim
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import WorldEngine
 
-FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "average_prices_demo.json"
-
-
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int) -> None:
         scenario = load_scenario()
         self.engine = WorldEngine(scenario, seed=seed, db_path=db_path, bus_mode="local")
-        provider = FixtureRateProvider.from_path(FIXTURE)
+        provider = open_default_provider()
         self.sim = WorldSim(self.engine, provider, seed=seed)
         self._lock = threading.Lock()
         self.tick_seconds = scenario.tick_seconds
@@ -122,7 +120,7 @@ class LiveSession:
             previous = self._cargo_state.get(cargo.cargo_id)
             if previous == cargo.state:
                 continue
-            title = f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {cargo.state}"
+            title = f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {label(cargo.state)}"
             companies = list(cargo.visibility)
             if cargo.owner_company_id and cargo.owner_company_id not in companies:
                 companies.append(cargo.owner_company_id)
@@ -169,7 +167,7 @@ class LiveSession:
             self._append(
                 "offer",
                 [offer.forwarder_id, offer.carrier_id],
-                f"Предложение {offer.offer_id}: {offer.state}",
+                f"Предложение {offer.offer_id}: {label(offer.state)}",
                 {
                     "offer_id": offer.offer_id,
                     "state": offer.state,
@@ -188,7 +186,7 @@ class LiveSession:
             self._append(
                 "deal",
                 [deal.customer_id, deal.carrier_id],
-                f"Сделка {deal.deal_id} {deal.kind}",
+                f"Сделка {deal.deal_id} {label(deal.kind)}",
                 {
                     "deal_id": deal.deal_id,
                     "kind": deal.kind,
@@ -206,7 +204,7 @@ class LiveSession:
             self._append(
                 "truck",
                 [truck.company_id],
-                f"{truck.truck_id} {truck.state} {truck.city}",
+                f"{truck.truck_id} {label(truck.state)} {truck.city}",
                 {
                     "truck_id": truck.truck_id,
                     "state": truck.state,
