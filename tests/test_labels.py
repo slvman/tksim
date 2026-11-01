@@ -20,8 +20,6 @@ def test_status_and_reason_labels() -> None:
     assert label("propose_deal") == "предложение сделки"
     assert label("deal_confirm") == "подтверждение перевозки"
     assert label("offer") == "предложение"
-    assert label("picked_up") == "погрузка"
-    assert label("status") == "статус"
     assert label(None) == "—"
     assert label("C-0001") == "C-0001"
 

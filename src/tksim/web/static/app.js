@@ -33,8 +33,6 @@ const STATE_RU = {
   decline: "отказ",
   scheduled: "назначение",
   release: "снятие",
-  status: "статус",
-  picked_up: "погрузка",
   to_pickup: "подгон",
   unloading: "выгрузка",
 };
@@ -65,9 +63,6 @@ const DETAIL_RU = {
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
-  sender: "от кого",
-  recipient: "кому",
-  status: "статус",
   role: "роль",
   revenue_rub: "выручка, ₽",
   cost_rub: "себестоимость / ставка ТК, ₽",
@@ -729,6 +724,7 @@ function openEvent(row) {
     term.textContent = DETAIL_RU[key] || key;
     const desc = document.createElement("dd");
     desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : (isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value)));
+    if (key === "cargo_id" && value) desc.replaceChildren(cargoLink(value));
     wrap.append(term, desc);
     eventDetail.append(wrap);
   }
@@ -737,6 +733,15 @@ function openEvent(row) {
   cargoButton.hidden = !cargoId;
   cargoButton.onclick = () => openCargo(cargoId);
   if (!dialog.open) dialog.showModal();
+}
+
+function cargoLink(cargoId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish";
+  button.textContent = cargoId;
+  button.addEventListener("click", () => openCargo(cargoId));
+  return button;
 }
 
 function fillSelect(select, blankLabel, pairs) {
