@@ -180,22 +180,22 @@ def test_pause_does_not_reach_a_future_event(engine: WorldEngine) -> None:
     start = engine.clock.now
     end = start + timedelta(hours=2)
     assert engine.assign(
-        "ТК4-1", "C1", origin="vrn", dest="rnd", window_from=start, window_to=end
+        "ТК2-1", "C1", origin="vlg", dest="rnd", window_from=start, window_to=end
     ).ok
     engine.pause()
     engine.advance_real(10_000)
     assert engine.clock.now == start
-    assert engine.cargo_at("ТК4-1", start) == "C1"
+    assert engine.cargo_at("ТК2-1", start) == "C1"
     assert [event.type for event in engine.store.events(engine.run_id)].count("binding_ended") == 0
     engine.resume()
     engine.set_accel(600)
     engine.advance_real(12)
     assert engine.clock.now == end
-    truck = engine.trucks["ТК4-1"]
+    truck = engine.trucks["ТК2-1"]
     assert truck.state == "free"
     assert truck.city == "rnd"
     assert truck.parked is True
-    assert engine.cargo_at("ТК4-1", end) is None
+    assert engine.cargo_at("ТК2-1", end) is None
     engine.audit()
 
 
@@ -204,17 +204,17 @@ def test_same_seed_replays_the_journal(scenario: Scenario, tmp_path: Path) -> No
         world = WorldEngine(scenario, seed=11, db_path=tmp_path / name, run_id="run-11")
         start = world.clock.now
         world.assign(
-            "ТК5-1",
+            "ТК3-1",
             "C1",
-            origin="krd",
+            origin="kzn",
             dest="rnd",
             window_from=start,
             window_to=start + timedelta(hours=3),
         )
         world.assign(
-            "ТК5-1",
+            "ТК3-1",
             "C2",
-            origin="krd",
+            origin="kzn",
             dest="vlg",
             window_from=start + timedelta(minutes=30),
             window_to=start + timedelta(hours=2),

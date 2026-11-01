@@ -163,6 +163,9 @@ def load_scenario(path: Path | None = None) -> Scenario:
     companies = _companies(raw, by_code, policy)
     fleet = _fleet(raw)
     trucks = _trucks(companies, fleet)
+    cargo = _cargo(raw)
+    if not 1 <= cargo.shared_min <= cargo.shared_max <= len(companies):
+        raise ScenarioError("cargo.shared_min..shared_max must fit the number of companies")
     return Scenario(
         path=source,
         scenario_hash=hashlib.sha256(raw_bytes).hexdigest(),
@@ -171,7 +174,7 @@ def load_scenario(path: Path | None = None) -> Scenario:
         companies=companies,
         trucks=trucks,
         policy=policy,
-        cargo=_cargo(raw),
+        cargo=cargo,
         speed=_speed(raw),
         flags=_flags(raw),
         clock_start=_clock_start(raw),
@@ -279,8 +282,11 @@ def _policy(raw: dict) -> Policy:
 
 def _companies(raw: dict, cities: dict[str, City], policy: Policy) -> tuple[Company, ...]:
     rows = raw.get("company")
-    if not isinstance(rows, list) or len(rows) != 10:
-        raise ScenarioError("scenario needs exactly 10 companies")
+    if not isinstance(rows, list) or len(rows) != 6:
+        raise ScenarioError("scenario needs exactly 6 companies")
+    kinds = [row.get("kind") for row in rows]
+    if kinds.count("forwarder") != 3 or kinds.count("carrier") != 3:
+        raise ScenarioError("scenario needs 3 forwarders and 3 carriers")
     companies: list[Company] = []
     seen: set[str] = set()
     for row in rows:

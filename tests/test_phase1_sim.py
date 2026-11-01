@@ -359,7 +359,7 @@ def test_week_keeps_invariants(scenario: Scenario, tmp_path) -> None:
     for cargo in sim.cargos.values():
         assert cargo.channel == "private"
         if cargo.shared:
-            assert 2 <= len(cargo.visibility) <= 5
+            assert 2 <= len(cargo.visibility) <= 4
         if cargo.state in {"delivered", "expired"}:
             continue
         age = horizon - cargo.created_at
