@@ -757,47 +757,41 @@ function renderDialogs() {
   }
 }
 
+function chatText(text) {
+  return String(text || "").replace(/ по O-[\w-]+/g, "");
+}
+
+function renderChat(list, conversationId, messages, me) {
+  const stick = list.dataset.id !== conversationId || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  list.dataset.id = conversationId;
+  list.replaceChildren(
+    ...messages.map((message) => {
+      const item = document.createElement("li");
+      item.className = message.sender === me ? "bubble out" : "bubble in";
+      const text = document.createElement("div");
+      text.className = "bubble-text";
+      text.textContent = chatText(message.text);
+      const meta = document.createElement("div");
+      meta.className = "bubble-meta";
+      meta.textContent = `${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`;
+      item.append(text, meta);
+      return item;
+    }),
+  );
+  if (stick) list.scrollTop = list.scrollHeight;
+}
+
 async function loadThread(conversationId) {
   const response = await fetch(`/api/dialogs/${conversationId}`);
   if (!response.ok) return;
   const payload = await response.json();
   const head = payload.conversation;
   openThreadId = conversationId;
-  document.querySelector("#thread-title").textContent = head.title;
-  document.querySelector("#thread-meta").textContent = `${head.forwarder_id} → ${head.carrier_id} · ${head.cargo_id} · ${head.status} · ${head.bus} · ${head.delivery}`;
+  document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
+  document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
   document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
-  const list = document.querySelector("#thread-messages");
-  list.replaceChildren(
-    ...payload.messages.map((message) => {
-      const item = document.createElement("li");
-      const time = document.createElement("time");
-      time.textContent = message.sim_at ? when(message.sim_at) : "";
-      const who = document.createElement("div");
-      who.textContent = `${message.sender} → ${message.recipient} · ${message.delivery}`;
-      const text = document.createElement("p");
-      text.className = "msg-text";
-      text.textContent = message.text;
-      item.append(time, who, text);
-      if (message.envelope) {
-        const extra = document.createElement("details");
-        const summary = document.createElement("summary");
-        summary.textContent = `ETK/1 · ${label(message.envelope.type) || "конверт"}`;
-        const fields = document.createElement("dl");
-        for (const [key, value] of Object.entries(message.envelope)) {
-          const wrap = document.createElement("div");
-          const term = document.createElement("dt");
-          term.textContent = key;
-          const desc = document.createElement("dd");
-          desc.textContent = value == null ? "—" : (isStamp(value) ? when(value) : label(value));
-          wrap.append(term, desc);
-          fields.append(wrap);
-        }
-        extra.append(summary, fields);
-        item.append(extra);
-      }
-      return item;
-    }),
-  );
+  const me = [head.forwarder_id, head.carrier_id].includes(dialogCompany.value) ? dialogCompany.value : head.forwarder_id;
+  renderChat(document.querySelector("#thread-messages"), conversationId, payload.messages, me);
 }
 
 async function openThread(conversationId) {

@@ -318,7 +318,7 @@ dialog.sheet {
   overflow: auto;
 }
 
-#dialogs li, #cargo-dialogs li, #cargo-events li, #thread-messages li { padding: 6px 2px; border-top: 1px solid var(--line); }
+#dialogs li, #cargo-dialogs li, #cargo-events li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #dialogs li { cursor: pointer; }
 #cargo-events li:hover { background: var(--panel-2); }
 .msg-text { margin: 4px 0; }
@@ -367,3 +367,47 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
 .leaflet-control-attribution a {
   color: var(--muted);
 }
+
+dialog.chat { width: min(460px, 94vw); min-width: 0; padding: 0; overflow: hidden; }
+dialog.chat[open] { display: flex; flex-direction: column; max-height: 82vh; }
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-who { flex: 1; min-width: 0; }
+.chat-head h2 { margin: 0; font-size: 15px; }
+.chat-head p { margin: 1px 0 0; font-size: 11px; color: var(--muted); }
+.chat-head button { font-size: 12px; padding: 3px 9px; }
+.chat-log {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  min-height: 160px;
+}
+.bubble {
+  max-width: 78%;
+  padding: 6px 10px 4px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.3;
+  border: 0;
+}
+.bubble.in {
+  align-self: flex-start;
+  background: var(--panel-2);
+  border-bottom-left-radius: 4px;
+}
+.bubble.out {
+  align-self: flex-end;
+  background: #2c4a3a;
+  border-bottom-right-radius: 4px;
+}
+.bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble-meta { margin-top: 2px; font-size: 10px; color: var(--muted); text-align: right; }

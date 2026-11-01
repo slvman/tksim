@@ -74,12 +74,16 @@
     <button type="button" id="event-cargo" hidden>Карточка груза</button>
     <button type="button" id="event-close">Закрыть</button>
   </dialog>
-  <dialog id="thread-dialog" class="sheet">
-    <h2 id="thread-title"></h2>
-    <p id="thread-meta"></p>
-    <button type="button" id="thread-cargo">Карточка груза</button>
-    <button type="button" id="thread-close">Закрыть</button>
-    <ol id="thread-messages"></ol>
+  <dialog id="thread-dialog" class="sheet chat">
+    <header class="chat-head">
+      <div class="chat-who">
+        <h2 id="thread-title"></h2>
+        <p id="thread-meta"></p>
+      </div>
+      <button type="button" id="thread-cargo">Груз</button>
+      <button type="button" id="thread-close" aria-label="Закрыть">×</button>
+    </header>
+    <ol id="thread-messages" class="chat-log"></ol>
   </dialog>
   <dialog id="cargo-dialog" class="sheet">
     <h2 id="cargo-title"></h2>
