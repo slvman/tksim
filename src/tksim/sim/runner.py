@@ -100,6 +100,14 @@ class Rating:
 
 
 @dataclass(frozen=True, slots=True)
+class PriceRaise:
+    cargo_id: str
+    previous_rub: float
+    price_rub: float
+    sim_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Summary:
     created: int
     delivered: int
@@ -138,6 +146,7 @@ class WorldSim:
         self._deal_seq = 0
         self._offer_seq = 0
         self.rotation = 0
+        self.price_raises: list[PriceRaise] = []
         self._mean_spread = mean_spread(provider.lane_quotes())
 
     def add_cargo(self, cargo: Cargo) -> None:
@@ -251,6 +260,7 @@ class WorldSim:
         for cargo in self.cargos.values():
             if cargo.ladder is not None and cargo.state in {"new", "searching"}:
                 hours = int((now - cargo.created_at).total_seconds() // 3600)
+                self._record_price_steps(cargo, hours)
                 cargo.price_rub = cargo.ladder.price_after(hours)
             plan = self.plans.get(cargo.cargo_id)
             if plan is not None:
@@ -266,6 +276,34 @@ class WorldSim:
             if cargo.state in {"new", "searching"} and now >= cargo.created_at + expire_after:
                 cargo.state = "expired"
                 cargo.close_reason = "expired"
+
+    def _record_price_steps(self, cargo: Cargo, hours: int) -> None:
+        """Каждый час, где ставка реально выросла, — отдельное событие журнала."""
+        ladder = cargo.ladder
+        old = cargo.price_rub
+        if ladder is None or ladder.step_pct <= 0 or old is None or hours <= 0:
+            return
+        if old >= ladder.ceiling_rub - 1e-6:
+            return
+        step = ladder.average_rub * (ladder.step_pct / 100)
+        if step <= 0:
+            return
+        prev_h = int(round((old - ladder.start_rub) / step))
+        if prev_h < 0:
+            prev_h = 0
+        for hour in range(prev_h + 1, hours + 1):
+            previous = ladder.price_after(hour - 1)
+            price = ladder.price_after(hour)
+            if round(price, 2) <= round(previous, 2):
+                continue
+            self.price_raises.append(
+                PriceRaise(
+                    cargo_id=cargo.cargo_id,
+                    previous_rub=previous,
+                    price_rub=price,
+                    sim_at=cargo.created_at + timedelta(hours=hour),
+                )
+            )
 
     def _own_and_shared(self) -> bool:
         changed = False

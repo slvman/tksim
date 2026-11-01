@@ -68,23 +68,6 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
     cargo = sim.cargos.get(cargo_id)
     if cargo is None:
         return None
-    now = sim.engine.clock.now
-    ladder = None
-    if cargo.ladder is not None:
-        elapsed = max(0, int((now - cargo.created_at).total_seconds() // 3600))
-        shown = min(elapsed, 24)
-        ladder = {
-            "average_rub": cargo.ladder.average_rub,
-            "step_pct": cargo.ladder.step_pct,
-            "start_rub": cargo.ladder.start_rub,
-            "ceiling_rub": cargo.ladder.ceiling_rub,
-            "current_rub": cargo.price_rub,
-            "hours": elapsed,
-            "steps": [
-                {"hour": hour, "price_rub": round(cargo.ladder.price_after(hour), 2)}
-                for hour in range(shown + 1)
-            ],
-        }
     offers = [
         {
             "id": offer.offer_id,
@@ -127,7 +110,6 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
         "load_from": cargo.load_from.isoformat(),
         "load_to": cargo.load_to.isoformat(),
         "deliver_by": cargo.deliver_by.isoformat(),
-        "ladder": ladder,
         "offers": offers,
         "holds": holds,
         "claims": [
