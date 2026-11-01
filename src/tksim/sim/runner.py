@@ -794,7 +794,7 @@ class WorldSim:
         return True
 
     def _on_deal_confirm(self, forwarder_id: str, envelope: dict) -> bool:
-        """Бронь и сделка — только здесь, после подтверждения перевозки ТК.
+        """Бронь и сделка — только здесь, после подтверждения перевозки ТК. «Рейс назначен» закрывает диалог.
 
         Груз уже ушёл другому ТК — «Снимаю». Машина за это время занята или не успевает —
         это отказ ТК, экспедитор идёт к следующему готовому.
@@ -836,6 +836,8 @@ class WorldSim:
             {"deal_id": deal.deal_id, "truck_id": plan.truck_id, "eta_pickup": plan.load_start.isoformat()},
             f"Рейс назначен, сделка {deal.deal_id}.",
         )
+        if offer.conversation_id:
+            self.bus.close(offer.conversation_id)
         self._release_others(cargo.cargo_id, keep=offer.offer_id)
         return True
 
@@ -1309,11 +1311,6 @@ class WorldSim:
         if carrier_id in self.ratings:
             self.ratings[carrier_id].deliveries += 1
         self._recognize_profit(cargo)
-        # Диалог сделки держит слот лимита открытых диалогов до доставки.
-        deal = self.deals.get(cargo.cargo_id)
-        offer = self.offers.get(deal.offer_id) if deal is not None and deal.offer_id else None
-        if offer is not None and offer.conversation_id:
-            self.bus.close(offer.conversation_id)
 
     def _recognize_profit(self, cargo: Cargo) -> None:
         deal = self.deals.get(cargo.cargo_id)
