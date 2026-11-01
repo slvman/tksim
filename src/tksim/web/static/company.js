@@ -43,6 +43,8 @@ const DETAIL_RU = {
   owner: "владелец",
   offer_id: "предложение",
   reason: "причина",
+  round: "раунд",
+  first_sent_at: "первая рассылка",
   rate_rub: "ставка ТК, ₽",
   truck_id: "машина",
   forwarder_id: "экспедитор",
