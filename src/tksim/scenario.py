@@ -12,6 +12,9 @@ from tksim.world.clock import SPEED_PRESETS, ensure_msk
 from tksim.world.movement import day_length_seconds
 
 
+START_TRUCKS = ("random", "home")
+
+
 class ScenarioError(ValueError):
     pass
 
@@ -60,6 +63,7 @@ class Policy:
     forwarder_deal_wait_floor_real_s: int = 10
     carrier_stall_max_min: int = 40
     carrier_stall_floor_real_s: int = 20
+    start_trucks: str = "random"
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +275,9 @@ def _policy(raw: dict) -> Policy:
             ("carrier_stall_floor_real_s", 0),
         )
     }
+    start_trucks = row.get("start_trucks", defaults["start_trucks"].default)
+    if start_trucks not in START_TRUCKS:
+        raise ScenarioError('policy.start_trucks must be "random" or "home"')
     return Policy(
         margin_pct=float(row["margin_pct"]),
         margin_floor_pct=float(row["margin_floor_pct"]),
@@ -290,6 +297,7 @@ def _policy(raw: dict) -> Policy:
         margin_cut_after_min=int(row["margin_cut_after_min"]),
         margin_cut_points=float(row["margin_cut_points"]),
         next_round_hours=int(row["next_round_hours"]),
+        start_trucks=start_trucks,
         **timeouts,
     )
 

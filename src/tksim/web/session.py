@@ -9,9 +9,10 @@ from itertools import islice
 from pathlib import Path
 
 from tksim.labels import label, truck_title
+from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
-from tksim.sim.runner import WorldSim, _money, _when
+from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
@@ -44,6 +45,7 @@ class LiveSession:
         self._offers_read = 0
         self._deals: set[str] = set()
         self._ledger_seen: set[str] = set()
+        self._delivered_rows: dict[str, dict] = {}
         self._truck_state: dict[str, str] = {}
         self._bus_seen: set[str] = set()
         self.pulse.reset()
@@ -219,6 +221,9 @@ class LiveSession:
                         "owner": cargo.owner_company_id,
                     },
                 )
+                if state == "delivered":
+                    self._delivered_rows[cargo.cargo_id] = self.journal[-1]
+                    self._fill_delivery(cargo.cargo_id)
                 previous = state
             self._cargo_state[cargo.cargo_id] = cargo.state
         for raise_ in self.sim.price_raises:
@@ -278,43 +283,15 @@ class LiveSession:
         for cargo_id, deal in self.sim.deals.items():
             if cargo_id in self._deals:
                 continue
-            self._append(
-                "deal",
-                [deal.customer_id, deal.carrier_id],
-                f"Сделка {deal.deal_id} {label(deal.kind)}",
-                {
-                    "deal_id": deal.deal_id,
-                    "kind": deal.kind,
-                    "cargo_id": deal.cargo_id,
-                    "truck_id": deal.truck_id,
-                    "customer_id": deal.customer_id,
-                    "carrier_id": deal.carrier_id,
-                    "price_rub": deal.customer_price_rub,
-                },
-            )
+            title, detail = self._deal_entry(deal)
+            self._append("deal", [deal.customer_id, deal.carrier_id], title, detail)
             self._deals.add(cargo_id)
         for entry in self.sim.ledger:
             if entry.entry_id in self._ledger_seen:
                 continue
-            cost_label = "себестоимость" if entry.cost_kind == "run_cost" else "ставка перевозчика"
-            self._append(
-                "profit",
-                [entry.company_id],
-                f"Прибыль {entry.company_id}: {entry.profit_rub} ₽ · {entry.cargo_id}",
-                {
-                    "cargo_id": entry.cargo_id,
-                    "deal_id": entry.deal_id,
-                    "company_id": entry.company_id,
-                    "role": entry.role,
-                    "revenue_rub": entry.revenue_rub,
-                    "cost_rub": entry.cost_rub,
-                    "profit_rub": entry.profit_rub,
-                    "cost_kind": entry.cost_kind,
-                    "cost_label": cost_label,
-                },
-                sim_at=entry.sim_at,
-            )
             self._ledger_seen.add(entry.entry_id)
+            if entry.cargo_id in self._delivered_rows:
+                self._fill_delivery(entry.cargo_id)
         for truck in self.engine.trucks.values():
             previous = self._truck_state.get(truck.truck_id)
             if previous == _truck_mark(truck):
@@ -345,6 +322,63 @@ class LiveSession:
             first_at = self._dialog_offers.get(message.conversation_id, (message.sim_at, None))[0]
             self._dialog_offers[message.conversation_id] = (first_at, envelope)
         self._offers_read = len(messages)
+
+    def _fill_delivery(self, cargo_id: str) -> None:
+        """Прибыль в записи «доставлен» — из sim.ledger; проводка из более позднего захвата дописывается в ту же запись."""
+        entries = [entry for entry in self.sim.ledger if entry.cargo_id == cargo_id and entry.recognized]
+        if not entries:
+            return
+        row = self._delivered_rows[cargo_id]
+        base = row["title"].split(". Прибыль:")[0]
+        row["title"] = f"{base}. Прибыль: " + ", ".join(
+            f"{entry.company_id} {_money(entry.profit_rub)} ₽" for entry in entries
+        )
+        row["detail"]["deal_id"] = entries[0].deal_id
+        carrier_rate = next((entry.cost_rub for entry in entries if entry.cost_kind == "carrier_rate"), None)
+        if carrier_rate is not None:
+            row["detail"]["carrier_rate_rub"] = carrier_rate
+        row["detail"]["profit"] = [
+            {
+                "company_id": entry.company_id,
+                "role": entry.role,
+                "role_label": label(entry.role),
+                "revenue_rub": entry.revenue_rub,
+                "cost_rub": entry.cost_rub,
+                "cost_kind": entry.cost_kind,
+                "cost_label": label(entry.cost_kind),
+                "profit_rub": entry.profit_rub,
+            }
+            for entry in entries
+        ]
+        extra = [entry.company_id for entry in entries if entry.company_id not in row["companies"]]
+        row["companies"] = [*row["companies"], *extra]
+
+    def _deal_entry(self, deal: Deal) -> tuple[str, dict]:
+        """Перевозка: экспедитор → ТК и ставка ТК; свой парк: ТК и цена заказчика."""
+        cargo = self.sim.cargos[deal.cargo_id]
+        route = f"{self.sim._city_name(cargo.origin)} → {self.sim._city_name(cargo.dest)}"
+        price = rubles(deal.customer_price_rub or 0)
+        detail = {
+            "deal_id": deal.deal_id,
+            "kind": deal.kind,
+            "cargo_id": deal.cargo_id,
+            "origin": cargo.origin,
+            "dest": cargo.dest,
+        }
+        if deal.kind == "own_fleet":
+            detail.update(carrier_id=deal.carrier_id, truck_id=deal.truck_id, customer_price_rub=price)
+            return f"Сделка {deal.deal_id}: {deal.carrier_id} своим парком, {deal.cargo_id} {route}, {_money(price)} ₽", detail
+        rate = rubles(deal.carrier_rate_rub if deal.carrier_rate_rub is not None else price)
+        detail.update(
+            forwarder_id=deal.customer_id,
+            carrier_id=deal.carrier_id,
+            truck_id=deal.truck_id,
+            customer_price_rub=price,
+            carrier_rate_rub=rate,
+            margin_rub=price - rate,
+            margin_pct=round((price - rate) / price * 100, 1) if price else None,
+        )
+        return f"Сделка {deal.deal_id}: {deal.customer_id} → {deal.carrier_id}, {deal.cargo_id} {route}, {_money(rate)} ₽", detail
 
     def _append(
         self,

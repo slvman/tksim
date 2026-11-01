@@ -425,8 +425,10 @@ def test_offer_event_opens_its_dialog(tmp_path):
         assert "threadButton.onclick = () => openThread(conversationId);" in app_js
         assert "threadBtn.onclick = () => conversationId && openThread(conversationId);" in company_js
         for js in (app_js, company_js):
-            assert "if (openCargoId && cargoDialog.open) loadCargo(openCargoId);" in js
+            assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
+            assert "if (openCargoId && cargoDialog.open) cargoSoon(" in js
             assert "cargoDialog.open) openCargo(" not in js
+            assert "cargoDialog.open && openCargo(" not in js
             loop = js[js.index("function openEvent(") : js.index("function openEvent(") + 400]
             assert 'if (key === "conversation_id") continue;' in loop
 
@@ -477,7 +479,8 @@ def test_company_page_and_api(tmp_path):
         assert detail["money"]["expected_rub"] == 0
         assert detail["money"]["history"] == []
         assert len(detail["trucks"]) == 5
-        assert all(truck["city"] == "vlg" for truck in detail["trucks"])
+        codes = {city.sim_code for city in client.app.state.session.engine.scenario.cities}
+        assert all(truck["city"] in codes for truck in detail["trucks"])
         assert "events" in detail and "dialogs" in detail and "offers" in detail
         client.app.state.session.set_speed(3600)
         client.app.state.session.tick(48)
@@ -605,7 +608,10 @@ def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
         cargo_id = next(iter(carriage))
         states = {row["detail"].get("state") for row in rows if row["type"] == "cargo" and row["detail"].get("cargo_id") == cargo_id}
         assert "delivered" in states
-        assert any(row["type"] == "profit" and row["detail"]["cargo_id"] == cargo_id for row in rows)
+        assert any(
+            row["detail"].get("state") == "delivered" and row["detail"].get("cargo_id") == cargo_id and ". Прибыль: " in row["title"]
+            for row in rows
+        )
         assert all(dialog["last_type"] != "status" for dialog in client.get("/api/dialogs").json())
         html = client.get("/").text + client.get(f"/company/{session.sim.deals[cargo_id].carrier_id}").text
         assert 'value="status"' not in html
@@ -734,3 +740,45 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
             "Подтверждаю перевозку.",
             f"Рейс назначен, сделка {card['deal']['id']}.",
         ]
+
+
+def test_map_city_counts_and_moving_trucks_only(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        session.tick(24)
+        state = client.get("/api/state").json()
+        sim = session.sim
+        by_city = state["open_cargos_by_city"]
+        cities = {city["code"] for city in state["cities"]}
+        assert set(by_city) <= cities
+        for code in cities:
+            expected = [
+                cargo
+                for cargo in sim.cargos.values()
+                if cargo.origin == code
+                and cargo.state in {"new", "searching"}
+                and cargo.cargo_id not in sim.deals
+            ]
+            assert sum(by_city.get(code, {}).values()) == len(expected)
+            owners = {cargo.owner_company_id or "shared" for cargo in expected}
+            assert set(by_city.get(code, {})) == owners
+        assert sum(sum(row.values()) for row in by_city.values()) > 0
+        free = {}
+        for truck in sim.engine.trucks.values():
+            if truck.state == "free" and truck.parked:
+                free.setdefault(truck.city, {}).setdefault(truck.company_id, 0)
+                free[truck.city][truck.company_id] += 1
+        assert state["free_by_city"] == free
+        js = client.get("/static/app.js").text
+        assert "open_cargos_by_city" in js and "openCargoCount(city.code)" in js
+        assert "${part(openCargoCount(city.code))}<i>/</i>${part(freeCount(city.code))}" in js
+        assert 'class="is-zero"' in js and "bindTooltip(cityTip(city)" in js
+        assert "interactive: false" not in js
+        place = js[js.index("function placeTrucks()") :]
+        place = place[: place.index("\n}\n")]
+        assert "isMoving(truck, now)" in place and "truckLayer.removeLayer(marker)" in place
+        assert "truckLayer.addLayer(marker);\n  }\n  for (const [id, marker] of truckMarkers)" not in js
+        css = client.get("/static/app.css").text
+        assert ".city-count .is-zero" in css
