@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tksim.labels import label
 from tksim.rates.snapshot import open_default_provider
 from tksim.sim.runner import _money
 from tksim.web.__main__ import dashboard_db
@@ -324,6 +325,40 @@ def test_cargo_card_polls_collapsed_to_count(tmp_path):
         for js in (app_js, company_js):
             assert "card.offers" not in js
             assert "card.dialogs.map" not in js
+
+
+def test_cargo_card_journal_skips_header_repeats(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        cargos = client.get("/api/state").json()["cargos"]
+        seen = set()
+        for cargo in cargos:
+            card = client.get(f"/api/cargos/{cargo['id']}").json()
+            for row in card["events"]:
+                seen.add(row["type"])
+                short = row["card_title"]
+                assert cargo["id"] in row["title"] or row["type"] not in {"cargo", "offer", "profit"}
+                assert cargo["id"] not in short
+                assert "Груз" not in short
+                assert f"{cargo['origin']}→{cargo['dest']}" not in short
+                detail = row["detail"]
+                if row["type"] == "cargo" and "previous_price_rub" in detail:
+                    assert short == f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+                elif row["type"] == "cargo":
+                    assert short == label(detail["state"]).capitalize()
+                elif row["type"] == "offer":
+                    assert short.startswith(f"{detail['forwarder_id']} → {detail['carrier_id']} · ")
+                    assert label(detail["state"]) in short
+        assert {"cargo", "offer"} <= seen
+        assert any(row["title"].startswith("Груз ") for row in client.get("/api/events").json())
+        app_js = client.get("/static/app.js").text
+        company_js = client.get("/static/company.js").text
+        for js in (app_js, company_js):
+            assert "${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}" in js
+        assert company_js.count("row.card_title") == 1
+        assert app_js.count("row.card_title") == 1
 
 
 def test_company_page_and_api(tmp_path):

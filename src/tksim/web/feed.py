@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from tksim.bus.envelope import PREFIX
-from tksim.sim.runner import LIVE_STATES, WorldSim
+from tksim.labels import label
+from tksim.sim.runner import LIVE_STATES, WorldSim, _money
 
 
 def dialogs_seq(sim: WorldSim) -> int:
@@ -161,8 +162,24 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
             "loaded_km": plan.loaded_km,
         },
         "dialogs": list_dialogs(sim, company=None, cargo=cargo_id, with_deal=False),
-        "events": events,
+        "events": [{**row, "card_title": _card_title(row)} for row in events],
     }
+
+
+def _card_title(row: dict) -> str:
+    """Строка журнала в карточке: груз, маршрут и слово «груз» уже в шапке."""
+    detail = row["detail"]
+    if row["type"] == "cargo" and "previous_price_rub" in detail:
+        return f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+    if row["type"] == "cargo" and detail.get("state"):
+        return label(detail["state"]).capitalize()
+    if row["type"] == "offer":
+        rate = f" · {_money(detail['rate_rub'])} ₽" if detail.get("rate_rub") is not None else ""
+        reason = f" ({label(detail['reason'])})" if detail.get("reason") else ""
+        return f"{detail['forwarder_id']} → {detail['carrier_id']}{rate}: {label(detail['state'])}{reason}"
+    if row["type"] == "profit":
+        return f"Прибыль {detail['company_id']}: {detail['profit_rub']} ₽"
+    return row["title"]
 
 
 def _messages(sim: WorldSim, conversation_id: str):
