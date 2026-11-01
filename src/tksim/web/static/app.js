@@ -63,12 +63,8 @@ const DETAIL_RU = {
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
-  role: "роль",
-  revenue_rub: "выручка, ₽",
-  cost_rub: "себестоимость / ставка ТК, ₽",
-  profit_rub: "прибыль, ₽",
-  cost_kind: "вид затрат",
-  cost_label: "затраты",
+  carrier_rate_rub: "ставка перевозчику, ₽",
+  profit: "прибыль",
 };
 
 const clockEl = document.querySelector("#clock");
@@ -719,6 +715,10 @@ function openEvent(row) {
   eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
+    if (key === "profit" && Array.isArray(value)) {
+      eventDetail.append(...value.map(profitRow));
+      continue;
+    }
     const wrap = document.createElement("div");
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
@@ -732,6 +732,16 @@ function openEvent(row) {
   cargoButton.hidden = !cargoId;
   cargoButton.onclick = () => openCargo(cargoId);
   if (!dialog.open) dialog.showModal();
+}
+
+function profitRow(part) {
+  const wrap = document.createElement("div");
+  const term = document.createElement("dt");
+  term.textContent = `${DETAIL_RU.profit} ${part.company_id}`;
+  const desc = document.createElement("dd");
+  desc.textContent = `${part.role_label}: выручка ${money(part.revenue_rub)} ₽, ${part.cost_label} ${money(part.cost_rub)} ₽, прибыль ${money(part.profit_rub)} ₽`;
+  wrap.append(term, desc);
+  return wrap;
 }
 
 function fillSelect(select, blankLabel, pairs) {

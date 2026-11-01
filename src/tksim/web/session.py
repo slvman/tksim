@@ -38,6 +38,7 @@ class LiveSession:
         self._thread_rows: dict[tuple[str, str, str], int] = {}
         self._deals: set[str] = set()
         self._ledger_seen: set[str] = set()
+        self._delivered_rows: dict[str, dict] = {}
         self._truck_state: dict[str, str] = {}
         self._bus_seen: set[str] = set()
         self.pulse.reset()
@@ -198,6 +199,9 @@ class LiveSession:
                         "owner": cargo.owner_company_id,
                     },
                 )
+                if state == "delivered":
+                    self._delivered_rows[cargo.cargo_id] = self.journal[-1]
+                    self._fill_delivery(cargo.cargo_id)
                 previous = state
             self._cargo_state[cargo.cargo_id] = cargo.state
         for raise_ in self.sim.price_raises:
@@ -263,25 +267,9 @@ class LiveSession:
         for entry in self.sim.ledger:
             if entry.entry_id in self._ledger_seen:
                 continue
-            cost_label = "себестоимость" if entry.cost_kind == "run_cost" else "ставка перевозчика"
-            self._append(
-                "profit",
-                [entry.company_id],
-                f"Прибыль {entry.company_id}: {entry.profit_rub} ₽ · {entry.cargo_id}",
-                {
-                    "cargo_id": entry.cargo_id,
-                    "deal_id": entry.deal_id,
-                    "company_id": entry.company_id,
-                    "role": entry.role,
-                    "revenue_rub": entry.revenue_rub,
-                    "cost_rub": entry.cost_rub,
-                    "profit_rub": entry.profit_rub,
-                    "cost_kind": entry.cost_kind,
-                    "cost_label": cost_label,
-                },
-                sim_at=entry.sim_at,
-            )
             self._ledger_seen.add(entry.entry_id)
+            if entry.cargo_id in self._delivered_rows:
+                self._fill_delivery(entry.cargo_id)
         for truck in self.engine.trucks.values():
             if self._truck_state.get(truck.truck_id) == truck.state:
                 continue
@@ -298,6 +286,36 @@ class LiveSession:
                 },
             )
             self._truck_state[truck.truck_id] = truck.state
+
+    def _fill_delivery(self, cargo_id: str) -> None:
+        """Прибыль в записи «доставлен» — из sim.ledger; проводка из более позднего захвата дописывается в ту же запись."""
+        entries = [entry for entry in self.sim.ledger if entry.cargo_id == cargo_id and entry.recognized]
+        if not entries:
+            return
+        row = self._delivered_rows[cargo_id]
+        base = row["title"].split(". Прибыль:")[0]
+        row["title"] = f"{base}. Прибыль: " + ", ".join(
+            f"{entry.company_id} {_money(entry.profit_rub)} ₽" for entry in entries
+        )
+        row["detail"]["deal_id"] = entries[0].deal_id
+        carrier_rate = next((entry.cost_rub for entry in entries if entry.cost_kind == "carrier_rate"), None)
+        if carrier_rate is not None:
+            row["detail"]["carrier_rate_rub"] = carrier_rate
+        row["detail"]["profit"] = [
+            {
+                "company_id": entry.company_id,
+                "role": entry.role,
+                "role_label": label(entry.role),
+                "revenue_rub": entry.revenue_rub,
+                "cost_rub": entry.cost_rub,
+                "cost_kind": entry.cost_kind,
+                "cost_label": label(entry.cost_kind),
+                "profit_rub": entry.profit_rub,
+            }
+            for entry in entries
+        ]
+        extra = [entry.company_id for entry in entries if entry.company_id not in row["companies"]]
+        row["companies"] = [*row["companies"], *extra]
 
     def _append(
         self,
