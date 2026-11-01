@@ -20,7 +20,6 @@ const STATE_RU = {
   no_truck: "нет машины",
   late: "не успеть к погрузке",
   low_rate: "низкая ставка",
-  reserved_own: "оставлена под свой груз",
   hold_expired: "истекла бронь",
   offer: "предложение",
   accept: "принятие",

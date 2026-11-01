@@ -249,8 +249,10 @@ def test_reserved_own_blocks_the_last_truck_in_the_city(engine: WorldEngine) -> 
     external = _cargo(now, cargo_id="C-EXT")
     sim.add_cargo(own)
     sim.add_cargo(external)
+    plans = sim._ranked_plans("ТК1", external)
+    assert plans and all(sim._blocks_own("ТК1", candidate) for candidate in plans)
     reason, plan = sim._decide("ТК1", external, 11_200)
-    assert reason == "reserved_own"
+    assert reason == "no_truck"
     assert plan is None
 
 

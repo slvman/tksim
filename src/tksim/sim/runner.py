@@ -538,7 +538,7 @@ class WorldSim:
         for plan in plans:
             if not self._blocks_own(carrier_id, plan):
                 return (None, plan)
-        return ("reserved_own", None)
+        return ("no_truck", None)
 
     def _rate_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
         company = self._company(carrier_id)
