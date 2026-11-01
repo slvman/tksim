@@ -413,10 +413,10 @@ async function openThread(id) {
   renderChat(document.querySelector("#thread-messages"), id, detail.messages, companyId);
 }
 
-async function openCargo(cargoId) {
+async function loadCargo(cargoId) {
   openCargoId = cargoId;
   const response = await fetch(`/api/cargos/${encodeURIComponent(cargoId)}`);
-  if (!response.ok) return;
+  if (!response.ok) return false;
   const card = await response.json();
   document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · видимость ${card.visibility.join(", ")}`;
@@ -454,6 +454,11 @@ async function openCargo(cargoId) {
       return item;
     }),
   );
+  return true;
+}
+
+async function openCargo(cargoId) {
+  if (!(await loadCargo(cargoId))) return;
   if (threadDialog.open) threadDialog.close();
   if (dialog.open) dialog.close();
   if (!cargoDialog.open) cargoDialog.showModal();
@@ -474,7 +479,7 @@ const stream = new EventSource("/api/stream");
 stream.onmessage = () => {
   refresh().then(() => {
     if (openThreadId && threadDialog.open) openThread(openThreadId);
-    if (openCargoId && cargoDialog.open) openCargo(openCargoId);
+    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
   });
 };
 

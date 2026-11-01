@@ -388,6 +388,9 @@ def test_offer_event_opens_its_dialog(tmp_path):
         company_js = client.get("/static/company.js").text
         assert "threadButton.onclick = () => openThread(conversationId);" in app_js
         assert "threadBtn.onclick = () => conversationId && openThread(conversationId);" in company_js
+        for js in (app_js, company_js):
+            assert "if (openCargoId && cargoDialog.open) loadCargo(openCargoId);" in js
+            assert "cargoDialog.open) openCargo(" not in js
 
 
 def test_company_page_and_api(tmp_path):
