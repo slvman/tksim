@@ -257,14 +257,25 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert "sizeMapForCities" in js
         assert "fitCities" in js
         assert "geoAspect" in js
+        assert "ResizeObserver" in js
+        assert "invalidateSize" in js
+        assert "minZoom: 4" in js
         assert "/api/sim/step" in js
         assert "/api/sim/reset" in js
         assert "with_deal" in js
+        assert "Все компании" in page.text
         css = client.get("/static/app.css").text
         assert "border-radius: 0" in css
-        assert ".earned" in css
+        assert ".card-earned" in css
+        assert "is-neg" in css
         assert ".side-grid" in css
         assert ".dialog-pulse" in css
+        assert "aspect-ratio" in css
+        js = client.get("/static/app.js").text
+        assert "card-earned" in js
+        assert "is-neg" in js
+        assert "заработано ${money" not in js
+        assert "заработано ${" not in js
         reset = client.post("/api/sim/reset").json()
         assert reset["clock"]["sim_now"] == START
         assert reset["clock"]["paused"] is False

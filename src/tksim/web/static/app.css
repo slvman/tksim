@@ -62,8 +62,8 @@ button.is-on, button.pause.is-paused {
 
 .board {
   display: grid;
-  /* Слева: маленькая карта + компактные компании; справа — 4 панели. */
-  grid-template-columns: minmax(240px, 0.72fr) minmax(560px, 1.4fr);
+  /* Слева: компактная карта (все 9 городов) + компании; справа — 4 панели. */
+  grid-template-columns: minmax(320px, 0.95fr) minmax(520px, 1.25fr);
   gap: 10px;
   height: calc(100vh - 52px);
   padding: 10px;
@@ -112,11 +112,13 @@ button.is-on, button.pause.is-paused {
   border-radius: 0 !important;
   outline: none !important;
   box-shadow: none !important;
-  min-height: 0;
-  width: 320px;
-  height: 240px;
+  min-height: 200px;
+  width: 100%;
+  /* Пропорция ЕЧР (Ярославль–Краснодар × Москва–Самара), уточняет JS. */
+  aspect-ratio: 0.72;
+  max-height: 56vh;
   overflow: hidden;
-  justify-self: start;
+  justify-self: stretch;
 }
 
 .side-grid .panel {
@@ -154,14 +156,15 @@ button.is-on, button.pause.is-paused {
 #companies {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  grid-template-rows: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  grid-auto-rows: min-content;
+  gap: 4px;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
+  align-content: start;
 }
 
 .card {
-  padding: 6px 8px;
+  padding: 3px 6px;
   overflow: hidden;
   cursor: pointer;
   text-align: left;
@@ -169,39 +172,57 @@ button.is-on, button.pause.is-paused {
   color: inherit;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 6px;
+  line-height: 1.2;
 }
 .card:hover { background: var(--panel-2); border-color: var(--amber); }
 .card header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
   font-weight: 650;
+  min-width: 0;
 }
+.card-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-earned {
+  margin-left: auto;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.card-earned.is-neg { color: var(--danger); }
 .swatch {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex: none;
 }
 .counts {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 6px;
+  margin-top: 1px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  font-size: 11px;
 }
 .counts b { color: var(--text); font-weight: 650; }
-.earned {
-  margin-top: 2px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-}
 .dialog-pulse {
   color: var(--amber);
   font-variant-numeric: tabular-nums;
+  margin-left: auto;
 }
 
 #journal li {

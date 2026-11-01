@@ -113,7 +113,8 @@ const map = L.map("map", {
   attributionControl: true,
   maxBounds: MAP_BOUNDS,
   maxBoundsViscosity: 1.0,
-  minZoom: 5,
+  // На компактной карте нужен zoom-out ниже 5, иначе 9 городов не влезают.
+  minZoom: 4,
   maxZoom: 12,
 });
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -266,16 +267,21 @@ function applySnapshot(next) {
   renderMapStructure();
   renderTrips();
   renderCargos();
+  fillCompanyFilter();
   if (next.journal_seq !== journalSeq) {
     journalSeq = next.journal_seq;
     loadEvents();
     if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+  } else if (journalRows.length === 0 && next.journal_seq > 0) {
+    loadEvents();
   }
   if (next.dialogs_seq !== dialogsSeq) {
     dialogsSeq = next.dialogs_seq;
     loadDialogs();
     if (openThreadId && threadDialog.open) loadThread(openThreadId);
     if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+  } else if (dialogRows.length === 0 && next.dialogs_seq > 0) {
+    loadDialogs();
   }
 }
 
@@ -303,10 +309,17 @@ function renderCompanies() {
       card.className = "card";
       card.title = `Открыть ${company.name}`;
       const head = document.createElement("header");
+      const left = document.createElement("span");
+      left.className = "card-name";
       const swatch = document.createElement("i");
       swatch.className = "swatch";
       swatch.style.background = company.color;
-      head.append(swatch, document.createTextNode(company.name));
+      left.append(swatch, document.createTextNode(company.name));
+      const earned = document.createElement("span");
+      const amount = Number(company.earned_rub) || 0;
+      earned.className = amount < 0 ? "card-earned is-neg" : "card-earned";
+      earned.textContent = `${money(amount)} ₽`;
+      head.append(left, earned);
       const counts = document.createElement("div");
       counts.className = "counts";
       const bits = [
@@ -325,10 +338,7 @@ function renderCompanies() {
       pulse.className = "dialog-pulse";
       pulse.textContent = `↓${company.dialogs_in ?? 0} ↑${company.dialogs_out ?? 0}`;
       counts.append(pulse);
-      const moneyLine = document.createElement("div");
-      moneyLine.className = "earned";
-      moneyLine.textContent = `заработано ${money(company.earned_rub)} ₽`;
-      card.append(head, moneyLine, counts);
+      card.append(head, counts);
       card.addEventListener("click", () => {
         window.open(`/company/${encodeURIComponent(company.id)}`, "_blank", "noopener");
       });
@@ -360,32 +370,38 @@ function geoAspect(bounds) {
   return width / height;
 }
 
-/** Маленькая карта в левой колонке, aspect под кадр городов. */
+/** Компактная карта на всю ширину колонки, aspect под кадр 9 городов. */
 function sizeMapForCities(cities) {
   const column = document.querySelector(".map-column");
   const mapEl = document.querySelector("#map");
   if (!column || !mapEl || !cities.length) return null;
   const rect = column.getBoundingClientRect();
-  const frame = cityBoundsOf(cities).pad(0.1);
+  const frame = cityBoundsOf(cities).pad(0.2);
   const aspect = geoAspect(frame);
-  const maxW = Math.max(180, rect.width - 4);
-  const maxH = Math.max(140, rect.height * 0.42);
-  let width = maxW;
+  const width = Math.max(280, rect.width);
   let height = width / aspect;
-  if (height > maxH) {
-    height = maxH;
-    width = height * aspect;
-  }
-  mapEl.style.width = `${Math.round(width)}px`;
+  // Компактные карточки компаний ниже — карте отдаём больше высоты при той же ширине.
+  const maxH = Math.max(220, Math.min(rect.height * 0.62, window.innerHeight * 0.56));
+  if (height > maxH) height = maxH;
+  mapEl.style.width = "100%";
+  mapEl.style.aspectRatio = String(aspect);
   mapEl.style.height = `${Math.round(height)}px`;
+  mapEl.style.maxHeight = `${Math.round(maxH)}px`;
   return frame;
 }
 
 function fitCities(cities) {
   const frame = sizeMapForCities(cities);
   if (!frame) return;
-  map.invalidateSize();
-  map.fitBounds(frame, { padding: [18, 18], maxZoom: 8, animate: false });
+  // Сначала layout, потом invalidateSize — иначе fitBounds по нулевому контейнеру.
+  requestAnimationFrame(() => {
+    map.invalidateSize({ pan: false });
+    map.fitBounds(frame, { padding: [28, 28], maxZoom: 7, animate: false });
+    requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false });
+      map.fitBounds(frame, { padding: [28, 28], maxZoom: 7, animate: false });
+    });
+  });
 }
 
 function pinIcon(city) {
@@ -413,9 +429,11 @@ function renderMapStructure() {
       }
     }
   }
-  if (!fitted && state.cities.length) {
-    fitCities(state.cities);
-    fitted = true;
+  if (state.cities.length) {
+    if (!fitted) {
+      fitCities(state.cities);
+      fitted = true;
+    }
   }
   const nextLineSig = state.trucks
     .map((truck) =>
@@ -556,13 +574,12 @@ async function loadEvents() {
 }
 
 function fillCompanyFilter() {
-  if (filterCompany.options.length > 1 || !state) return;
-  const current = filterCompany.value;
-  filterCompany.replaceChildren(new Option("Все компании", ""));
-  for (const company of state.companies) {
-    filterCompany.append(new Option(company.name, company.id));
-  }
-  filterCompany.value = current;
+  if (!state) return;
+  fillSelect(
+    filterCompany,
+    "Все компании",
+    state.companies.map((company) => [company.id, company.name]),
+  );
 }
 
 function renderJournal() {
@@ -801,12 +818,26 @@ resetBtn.addEventListener("click", async () => {
   applySnapshot(snap);
 });
 
-window.addEventListener("resize", () => {
-  if (!state || !state.cities.length || !fitted) return;
-  sizeMapForCities(state.cities);
-  map.invalidateSize();
-  map.fitBounds(cityBoundsOf(state.cities).pad(0.1), { padding: [18, 18], maxZoom: 8, animate: false });
-});
+function refitMap() {
+  if (!state || !state.cities.length) return;
+  fitCities(state.cities);
+}
+
+window.addEventListener("resize", refitMap);
+if (typeof ResizeObserver !== "undefined") {
+  const mapColumn = document.querySelector(".map-column");
+  if (mapColumn) {
+    let last = "";
+    new ResizeObserver(() => {
+      if (!state || !state.cities.length) return;
+      const box = mapColumn.getBoundingClientRect();
+      const sig = `${Math.round(box.width)}x${Math.round(box.height)}`;
+      if (sig === last) return;
+      last = sig;
+      refitMap();
+    }).observe(mapColumn);
+  }
+}
 
 filterCompany.addEventListener("change", loadEvents);
 filterType.addEventListener("change", loadEvents);
