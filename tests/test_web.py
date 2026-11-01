@@ -1,5 +1,6 @@
 """API дашборда и дневное окно движения для интерполяции на карте."""
 
+import re
 import tempfile
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -277,6 +278,32 @@ def test_dialogs_and_cargo_card(tmp_path):
         )
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
+
+
+def test_event_window_opens_cargo_card(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        events = client.get("/api/events", params={"limit": 500}).json()
+        mentioned = [row for row in events if re.search(r"\bC-\d+", row["title"])]
+        assert {row["type"] for row in mentioned} >= {"cargo", "offer"}
+        for row in mentioned:
+            assert row["detail"]["cargo_id"] == re.search(r"\bC-\d+", row["title"]).group()
+        for row in events:
+            cargo_id = row["detail"].get("cargo_id")
+            if not cargo_id:
+                continue
+            response = client.get(f"/api/cargos/{cargo_id}")
+            assert response.status_code == 200
+            card = response.json()
+            assert card["id"] == cargo_id
+            assert row["id"] in {event["id"] for event in card["events"]}
+        for script in ("app.js", "company.js"):
+            js = client.get(f"/static/{script}").text
+            assert 'key === "cargo_id" && value' in js
+            assert "replaceChildren(cargoLink(value))" in js
+            assert 'addEventListener("click", () => openCargo(cargoId))' in js
 
 
 def test_company_page_and_api(tmp_path):
