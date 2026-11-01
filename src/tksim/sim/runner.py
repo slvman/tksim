@@ -39,14 +39,6 @@ def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
         return f"Отказ по {offer.offer_id}: {label(fields.get('reason'))}."
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
-    if kind == "status":
-        phase = fields.get("status")
-        deal_id = fields.get("deal_id")
-        if phase == "picked_up":
-            return f"Погрузка по сделке {deal_id}."
-        if phase == "delivered":
-            return f"Доставка по сделке {deal_id}."
-        return f"Статус {label(phase)} по сделке {deal_id}."
     return kind
 
 
@@ -118,6 +110,20 @@ class PriceRaise:
 
 
 @dataclass(frozen=True, slots=True)
+class StatusEvent:
+    """Погрузка или доставка по A2A-сделке: идёт только в журнал, не в диалог."""
+
+    cargo_id: str
+    deal_id: str
+    status: str
+    offer_id: str
+    carrier_id: str
+    forwarder_id: str
+    conversation_id: str | None
+    sim_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Summary:
     created: int
     delivered: int
@@ -157,6 +163,7 @@ class WorldSim:
         self._offer_seq = 0
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
+        self.status_events: list[StatusEvent] = []
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
         self._status_sent: set[tuple[str, str]] = set()
@@ -817,7 +824,7 @@ class WorldSim:
         )
 
     def _emit_status(self, cargo: Cargo, phase: str) -> None:
-        """Погрузка и доставка A2A-сделки — сообщение status в LocalBus, не только журнал."""
+        """Погрузка и доставка A2A-сделки фиксируются для журнала; в диалог не пишутся и закрытый диалог не открывают."""
         key = (cargo.cargo_id, phase)
         if key in self._status_sent:
             return
@@ -827,25 +834,19 @@ class WorldSim:
         offer = self.offers.get(deal.offer_id)
         if offer is None or not offer.conversation_id:
             return
-        conversation = self.bus.conversations.get(offer.conversation_id)
-        if conversation is None:
+        if offer.conversation_id not in self.bus.conversations:
             return
-        if not conversation.open:
-            conversation.open = True
-        fields = {"deal_id": deal.deal_id, "status": phase}
-        envelope = {
-            "run": self.engine.run_id,
-            "type": "status",
-            "deal_id": deal.deal_id,
-            "status": phase,
-            "offer_id": offer.offer_id,
-        }
-        self._post_message(
-            conversation_id=offer.conversation_id,
-            sender=offer.carrier_id,
-            recipient=offer.forwarder_id,
-            text=render(_reply_text(offer, "status", fields), envelope),
-            envelope=envelope,
+        self.status_events.append(
+            StatusEvent(
+                cargo_id=cargo.cargo_id,
+                deal_id=deal.deal_id,
+                status=phase,
+                offer_id=offer.offer_id,
+                carrier_id=offer.carrier_id,
+                forwarder_id=offer.forwarder_id,
+                conversation_id=offer.conversation_id,
+                sim_at=self.engine.clock.now,
+            )
         )
         self._status_sent.add(key)
         if phase == "delivered":

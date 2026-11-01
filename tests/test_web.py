@@ -327,41 +327,28 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert any(row["title"] == "Сброс прогона" for row in events)
 
 
-def test_status_messages_appear_in_dialogs_and_journal(tmp_path):
+def test_status_events_appear_in_journal_not_in_dialogs(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
         for _ in range(40):
             session.tick(120)
-            statuses = [
-                message
-                for message in session.sim.bus.messages.values()
-                if message.envelope and message.envelope.get("type") == "status"
-            ]
-            if any(item.envelope.get("status") == "delivered" for item in statuses):
+            rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
+            if any(row["detail"].get("status") == "delivered" for row in rows):
                 break
-        session._capture()
-        statuses = [
-            message
-            for message in session.sim.bus.messages.values()
-            if message.envelope and message.envelope.get("type") == "status"
-        ]
-        phases = {message.envelope.get("status") for message in statuses}
-        assert "picked_up" in phases
-        assert "delivered" in phases
-        for message in statuses:
-            assert "ETK/1" in message.text
-            assert message.envelope["deal_id"]
-            detail = client.get(f"/api/dialogs/{message.conversation_id}").json()
-            types = [row["envelope"]["type"] for row in detail["messages"] if row["envelope"]]
-            assert "status" in types
-            human = [row["text"] for row in detail["messages"] if row["envelope"] and row["envelope"]["type"] == "status"]
-            assert any("Погрузка" in text or "Доставка" in text for text in human)
         rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
         assert rows
         assert all(row["type"] == "status" for row in rows)
-        assert any(row["detail"].get("status") in {"picked_up", "delivered"} for row in rows)
+        phases = {row["detail"].get("status") for row in rows}
+        assert {"picked_up", "delivered"} <= phases
+        for row in rows:
+            assert row["detail"]["deal_id"] and row["detail"]["cargo_id"] and row["detail"]["conversation_id"]
+        assert not any(
+            message.envelope and message.envelope.get("type") == "status"
+            for message in session.sim.bus.messages.values()
+        )
+        assert all(dialog["last_type"] != "status" for dialog in client.get("/api/dialogs").json())
 
 
 def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
