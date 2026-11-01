@@ -74,6 +74,14 @@ def test_state_lists_world(tmp_path):
         assert len(state["companies"]) == 10
         assert len(state["trucks"]) == 25
         assert sum(company["counts"]["trucks"] for company in state["companies"]) == 25
+        for row in state["companies"]:
+            assert row["counts"]["open_cargos"] >= 0 and row["counts"]["active_trips"] >= 0
+        open_ids = {
+            cargo["id"] for cargo in state["cargos"] if cargo["state"] in {"new", "searching"}
+        }
+        for row in state["companies"]:
+            seen = {c["id"] for c in state["cargos"] if row["id"] in c["visibility"]} & open_ids
+            assert row["counts"]["open_cargos"] <= len(seen)
         assert all("earned_rub" in row and "dialogs_in" in row and "dialogs_out" in row for row in state["companies"])
         assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in state["companies"])
         assert "data-map-mode" not in page.text
@@ -90,6 +98,7 @@ def test_state_lists_world(tmp_path):
         js = client.get("/static/app.js").text
         assert "/company/" in js
         assert "dialogs_in" in js and "↓" in js
+        assert "open_cargos" in js and "active_trips" in js and "is-zero" in js
         assert "showPane" not in js
         assert "tab-journal" not in js
         for truck in state["trucks"]:

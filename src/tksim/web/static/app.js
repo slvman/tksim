@@ -315,18 +315,27 @@ function renderCompanies() {
       left.append(swatch, document.createTextNode(company.name));
       const earned = document.createElement("span");
       const amount = Number(company.earned_rub) || 0;
-      earned.className = amount < 0 ? "card-earned is-neg" : "card-earned";
+      earned.className = "card-earned" + (amount < 0 ? " is-neg" : "") + (amount === 0 ? " is-zero" : "");
       earned.textContent = `${money(amount)} ₽`;
       head.append(left, earned);
       const counts = document.createElement("div");
       counts.className = "counts";
-      const bits = [
-        ["маш", company.counts.trucks],
-        ["св", company.counts.free],
-        ["гр", company.counts.cargos],
-      ];
-      for (const [name, value] of bits) {
+      const c = company.counts;
+      const bits =
+        company.kind === "forwarder"
+          ? [
+              ["нераспр.", c.open_cargos, "Нераспределённые грузы"],
+              ["перев.", c.active_trips, "Исполняемые перевозки"],
+            ]
+          : [
+              ["рейс.", c.active_trips, "Рейсы в исполнении"],
+              ["св.", c.free, "Свободные машины"],
+              ["предл.", c.open_cargos, "Предложенные актуальные грузы"],
+            ];
+      for (const [name, value, hint] of bits) {
         const item = document.createElement("span");
+        item.title = hint;
+        if (!value) item.className = "is-zero";
         const strong = document.createElement("b");
         strong.textContent = String(value);
         item.append(strong, ` ${name}`);
@@ -334,7 +343,12 @@ function renderCompanies() {
       }
       const pulse = document.createElement("span");
       pulse.className = "dialog-pulse";
-      pulse.textContent = `↓${company.dialogs_in ?? 0} ↑${company.dialogs_out ?? 0}`;
+      for (const [arrow, value] of [["↓", company.dialogs_in ?? 0], ["↑", company.dialogs_out ?? 0]]) {
+        const part = document.createElement("span");
+        if (!value) part.className = "is-zero";
+        part.textContent = `${arrow}${value}`;
+        pulse.append(part, " ");
+      }
       counts.append(pulse);
       card.append(head, counts);
       card.addEventListener("click", () => {

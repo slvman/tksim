@@ -251,6 +251,9 @@ button.is-on, button.pause.is-paused {
   font-size: 11px;
 }
 .counts b { color: var(--text); font-weight: 650; }
+.counts .is-zero,
+.counts .is-zero b,
+.card-earned.is-zero { color: var(--muted); opacity: 0.55; font-weight: 400; }
 .dialog-pulse {
   color: var(--amber);
   font-variant-numeric: tabular-nums;
