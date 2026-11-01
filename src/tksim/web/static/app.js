@@ -382,10 +382,25 @@ function applyMapLimits(cities) {
   return cityBoundsOf(cities);
 }
 
+/** Высота блока 10 компаний (5 рядов × 2) по натуральному scrollHeight. */
+function companiesBlockHeight(companiesEl) {
+  if (!companiesEl) return 220;
+  const prevH = companiesEl.style.height;
+  const prevMin = companiesEl.style.minHeight;
+  companiesEl.style.height = "auto";
+  companiesEl.style.minHeight = "0";
+  companiesEl.style.maxHeight = "none";
+  companiesEl.style.overflow = "visible";
+  // scrollHeight надёжнее getBoundingClientRect, пока карта не отъела место.
+  const need = Math.ceil(companiesEl.scrollHeight) + 6;
+  companiesEl.style.height = prevH;
+  companiesEl.style.minHeight = prevMin;
+  return Math.max(need, 160);
+}
+
 /**
- * Блок #map всегда с geo-aspect региона (~0.62). Крупнейший прямоугольник
- * в колонке: сначала ширина колонки, при нехватке высоты — сужаем ширину
- * (фон колонки = ink, без светлой «рамки»), иначе fitBounds покажет Балтику.
+ * Блок #map с geo-aspect (~0.62). Сначала резерв под все 10 компаний без скролла,
+ * карте — оставшаяся высота (можно чуть меньше); при нехватке сужаем ширину.
  */
 function sizeMapForCities(cities) {
   const column = document.querySelector(".map-column");
@@ -395,14 +410,26 @@ function sizeMapForCities(cities) {
   const frame = applyMapLimits(cities);
   const aspect = geoAspect(cityBoundsOf(cities));
   const col = column.getBoundingClientRect();
-  const companiesH = companies ? companies.getBoundingClientRect().height : 0;
-  // Два toolbar + gap'ы колонки — остаток высоте карты.
-  const chromeH = 52;
-  const maxH = Math.max(
-    220,
-    Math.min(col.height - companiesH - chromeH, window.innerHeight * 0.72),
-  );
-  const maxW = Math.max(240, col.width);
+  // Обнулить карту, чтобы колонка и компании измерились без сжатия.
+  mapEl.style.height = "0px";
+  mapEl.style.maxHeight = "0px";
+  mapEl.style.width = "100%";
+  void column.offsetHeight;
+  const needCompanies = companiesBlockHeight(companies);
+  if (companies) {
+    companies.style.height = `${needCompanies}px`;
+    companies.style.minHeight = `${needCompanies}px`;
+    companies.style.maxHeight = `${needCompanies}px`;
+    companies.style.overflow = "hidden";
+  }
+  let chromeH = 0;
+  for (const bar of column.querySelectorAll(".toolbar")) {
+    chromeH += bar.getBoundingClientRect().height;
+  }
+  // gap'ы колонки (4 × 6px между 5 рядами сетки) + небольшой запас.
+  chromeH += 6 * 4 + 8;
+  const maxH = Math.max(120, col.height - needCompanies - chromeH);
+  const maxW = Math.max(220, col.width);
   let width = maxW;
   let height = width / aspect;
   if (height > maxH) {
@@ -431,6 +458,23 @@ function fitCities(cities) {
     map.invalidateSize({ pan: false });
     map.fitBounds(frame, pad);
     requestAnimationFrame(() => {
+      // Если 5-я строка компаний всё ещё ниже низа колонки — ещё ужать карту.
+      const column = document.querySelector(".map-column");
+      const companies = document.querySelector("#companies");
+      const mapEl = document.querySelector("#map");
+      const last = companies && companies.querySelector(".card:last-child");
+      if (column && companies && mapEl && last) {
+        const colBottom = column.getBoundingClientRect().bottom;
+        const lastBottom = last.getBoundingClientRect().bottom;
+        if (lastBottom > colBottom - 1) {
+          const shrink = Math.ceil(lastBottom - colBottom + 4);
+          const nextH = Math.max(120, mapEl.getBoundingClientRect().height - shrink);
+          const aspect = geoAspect(cityBoundsOf(cities));
+          mapEl.style.height = `${nextH}px`;
+          mapEl.style.width = `${Math.round(nextH * aspect)}px`;
+          mapEl.style.maxHeight = `${nextH}px`;
+        }
+      }
       map.invalidateSize({ pan: false });
       map.fitBounds(frame, pad);
     });

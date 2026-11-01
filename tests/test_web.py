@@ -280,6 +280,13 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert "0.58fr" in css
         assert "leaflet-control-attribution" in css
         assert "background: var(--ink)" in css
+        assert "companiesBlockHeight" in js
+        assert "minmax(0, 1fr) auto auto" in css
+        # Список компаний без скролла: overflow hidden, не auto.
+        assert "#companies" in css
+        companies_css = css[css.index("#companies") : css.index("#companies") + 280]
+        assert "overflow: hidden" in companies_css
+        assert "overflow: auto" not in companies_css
         js = client.get("/static/app.js").text
         assert "card-earned" in js
         assert "is-neg" in js
