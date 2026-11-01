@@ -362,3 +362,38 @@ def test_status_messages_appear_in_dialogs_and_journal(tmp_path):
         assert rows
         assert all(row["type"] == "status" for row in rows)
         assert any(row["detail"].get("status") in {"picked_up", "delivered"} for row in rows)
+
+
+def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
+    from tksim.sim.runner import Offer
+
+    app = create_app(db_path=tmp_path / "offers.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        session.tick(48)
+        for rate in (100_000, 110_000, 120_000):
+            offer = Offer(
+                offer_id=f"O-C-9999-{rate // 1000}",
+                cargo_id="C-9999",
+                forwarder_id="Эксп2",
+                carrier_id="ТК1",
+                round=rate // 10_000,
+                rate_rub=float(rate),
+                state="sent",
+            )
+            session.sim.offers[offer.offer_id] = offer
+            session._capture()
+            offer.state = "declined"
+            offer.reason = "low_rate"
+            session._capture()
+        rows = client.get("/api/events", params={"type": "offer", "limit": 500}).json()
+        dialogs = [(r["detail"]["forwarder_id"], r["detail"]["carrier_id"], r["detail"]["cargo_id"]) for r in rows]
+        assert len(dialogs) == len(set(dialogs))
+        mine = [r for r in rows if r["detail"]["cargo_id"] == "C-9999"]
+        assert len(mine) == 1
+        assert mine[0]["detail"]["offer_id"] == "O-C-9999-120"
+        assert mine[0]["title"] == "Предложение Эксп2 → ТК1 · C-9999: отказ (низкая ставка)"
+        assert rows[0]["id"] == mine[0]["id"]
+        client.post("/api/sim/reset")
+        assert client.get("/api/events", params={"type": "offer"}).json() == []

@@ -35,6 +35,7 @@ class LiveSession:
         self._seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
+        self._thread_rows: dict[tuple[str, str, str], int] = {}
         self._deals: set[str] = set()
         self._ledger_seen: set[str] = set()
         self._truck_state: dict[str, str] = {}
@@ -218,10 +219,11 @@ class LiveSession:
         for offer in self.sim.offers.values():
             if self._offer_state.get(offer.offer_id) == offer.state:
                 continue
+            reason = f" ({label(offer.reason)})" if offer.reason else ""
             self._append(
                 "offer",
                 [offer.forwarder_id, offer.carrier_id],
-                f"Предложение {offer.offer_id}: {label(offer.state)}",
+                f"Предложение {offer.forwarder_id} → {offer.carrier_id} · {offer.cargo_id}: {label(offer.state)}{reason}",
                 {
                     "offer_id": offer.offer_id,
                     "state": offer.state,
@@ -232,6 +234,7 @@ class LiveSession:
                     "forwarder_id": offer.forwarder_id,
                     "carrier_id": offer.carrier_id,
                 },
+                thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
             )
             self._offer_state[offer.offer_id] = offer.state
         for cargo_id, deal in self.sim.deals.items():
@@ -322,8 +325,22 @@ class LiveSession:
                 sim_at=message.sim_at,
             )
 
-    def _append(self, kind: str, companies: list[str], title: str, detail: dict, sim_at=None) -> None:
+    def _append(
+        self,
+        kind: str,
+        companies: list[str],
+        title: str,
+        detail: dict,
+        sim_at=None,
+        *,
+        thread: tuple[str, str, str] | None = None,
+    ) -> None:
         self._seq += 1
+        if thread is not None:
+            previous = self._thread_rows.get(thread)
+            if previous is not None:
+                self.journal = [item for item in self.journal if item["id"] != previous]  # запись могла выпасть из лимита
+            self._thread_rows[thread] = self._seq
         moment = self.engine.clock.now if sim_at is None else sim_at
         self.journal.append(
             {
