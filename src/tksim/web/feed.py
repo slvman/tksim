@@ -161,7 +161,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
             "loaded_km": plan.loaded_km,
         },
         "dialogs": list_dialogs(sim, company=None, cargo=cargo_id, with_deal=False),
-        "events": list(reversed(events)),
+        "events": events,
     }
 
 
