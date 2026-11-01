@@ -5,6 +5,7 @@ Panda и UI сюда не входят. Субподряд ТК→ТК не со
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from heapq import heappop, heappush
@@ -40,7 +41,10 @@ def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
     if kind == "accept":
         return f"Беру, машина {fields.get('truck_id')}."
     if kind == "decline":
-        return f"Отказ: {label(fields.get('reason'))}."
+        text = f"Отказ: {label(fields.get('reason'))}."
+        if fields.get("reason") == "low_rate" and fields.get("min_rate_rub") is not None:
+            text += f" Готов от {_money(fields['min_rate_rub'])} ₽."
+        return text
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
     return kind
@@ -60,6 +64,7 @@ class Offer:
     eta: datetime | None = None
     hold_until: datetime | None = None
     conversation_id: str | None = None
+    counter_rate_rub: int | None = None
 
 
 @dataclass
@@ -72,6 +77,7 @@ class Negotiation:
     next_round_at: datetime | None = None
     chosen: str | None = None
     pending_cut: bool = False
+    countered: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -528,6 +534,15 @@ class WorldSim:
             if not self._company_trucks(carrier_id):
                 return ("no_truck", None)
             return ("late", None)
+        if not self._rate_ok(carrier_id, cargo, rate, cost):
+            return ("low_rate", None)
+        for plan in plans:
+            if not self._blocks_own(carrier_id, plan):
+                return (None, plan)
+        return ("reserved_own", None)
+
+    def _rate_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+        company = self._company(carrier_id)
         home = company.home_city
         one = passes_one_way(
             rate,
@@ -537,12 +552,34 @@ class WorldSim:
             home_ratio=company.policy.home_min_profit_pct,
             return_ratio=company.policy.return_min_profit_pct,
         )
-        if not one and not self._round_ok(carrier_id, cargo, rate, cost):
-            return ("low_rate", None)
-        for plan in plans:
-            if not self._blocks_own(carrier_id, plan):
-                return (None, plan)
-        return ("reserved_own", None)
+        return one or self._round_ok(carrier_id, cargo, rate, cost)
+
+    def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
+        """Минимальная целая ставка, которую ТК принял бы для этого груза (та же проверка, что в _decide)."""
+        cost = self._cost(cargo)
+        if cost is None:
+            return None
+        company = self._company(carrier_id)
+        home = company.home_city
+        ratio = (
+            company.policy.return_min_profit_pct
+            if cargo.dest == home and cargo.origin != home
+            else company.policy.home_min_profit_pct
+        )
+        needs = [cost * (1 + ratio / 100)]
+        round_ratio = self.engine.scenario.policy.round_min_profit_pct
+        for other_rate, other_cost in self._round_legs(carrier_id, cargo):
+            needs.append((cost + other_cost) * (1 + round_ratio / 100) - other_rate)
+        candidate = max(0, math.ceil(min(needs) - 1e-6))
+        for _ in range(8):
+            if self._rate_ok(carrier_id, cargo, candidate, cost):
+                break
+            candidate += 1
+        else:
+            return None
+        while candidate > 0 and self._rate_ok(carrier_id, cargo, candidate - 1, cost):
+            candidate -= 1
+        return candidate
 
     def _accept(self, offer: Offer, plan: TripPlan) -> bool:
         if self._truck_held(plan.truck_id) or any(
@@ -581,7 +618,14 @@ class WorldSim:
         self.reservations.pop(offer.offer_id, None)
         offer.state = "declined"
         offer.reason = reason
-        self._reply(offer, "decline", {"reason": reason})
+        fields: dict = {"reason": reason}
+        if reason == "low_rate":
+            cargo = self.cargos.get(offer.cargo_id)
+            counter = self._min_rate(offer.carrier_id, cargo) if cargo is not None else None
+            if counter is not None:
+                offer.counter_rate_rub = counter
+                fields["min_rate_rub"] = counter
+        self._reply(offer, "decline", fields)
         if offer.conversation_id:
             self.bus.close(offer.conversation_id)
 
@@ -700,6 +744,8 @@ class WorldSim:
         offers = [self.offers[offer_id] for offer_id in negotiation.offered.values() if offer_id in self.offers]
         if not offers:
             return False
+        if self._send_counters(forwarder_id, cargo, negotiation):
+            return True
         pending = [offer for offer in offers if offer.state == "sent"]
         if pending and negotiation.collect_until is not None and now < negotiation.collect_until:
             return False
@@ -727,6 +773,37 @@ class WorldSim:
         negotiation.next_round_at = now + timedelta(hours=policy.next_round_hours)
         return True
 
+    def _send_counters(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
+        """Отказавшему по ставке ТК сразу уходит его встречная ставка, если она не выше потолка экспедитора."""
+        policy = self._company(forwarder_id).policy
+        ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
+        batch: list[tuple[str, int]] = []
+        for carrier_id, offer_id in negotiation.offered.items():
+            offer = self.offers.get(offer_id)
+            if offer is None or offer.state != "declined" or offer.reason != "low_rate":
+                continue
+            if carrier_id in negotiation.countered or offer.counter_rate_rub is None:
+                continue
+            negotiation.countered.add(carrier_id)
+            if offer.counter_rate_rub <= ceiling:
+                batch.append((carrier_id, offer.counter_rate_rub))
+        if not batch:
+            return False
+        before = dict(negotiation.offered)
+        negotiation.round += 1
+        for carrier_id, rate in batch:
+            self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate)
+        if negotiation.offered == before:
+            negotiation.round -= 1
+            return False
+        seconds = deadline_seconds(
+            self.engine.clock.accel,
+            policy.forwarder_collect_min,
+            policy.forwarder_collect_floor_real_s,
+        )
+        negotiation.collect_until = self.engine.clock.now + timedelta(seconds=seconds)
+        return True
+
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         for offer_id in list(negotiation.offered.values()):
             offer = self.offers.get(offer_id)
@@ -734,6 +811,7 @@ class WorldSim:
                 self.bus.close(offer.conversation_id)
         negotiation.round += 1
         negotiation.offered = {}
+        negotiation.countered = set()
         rate = offer_rate(cargo.price_rub or 0, negotiation.margin_pct)
         now = self.engine.clock.now
         policy = self._company(forwarder_id).policy
@@ -959,7 +1037,9 @@ class WorldSim:
             and cargo.cargo_id not in self.deals
         ]
 
-    def _round_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+    def _round_legs(self, carrier_id: str, cargo: Cargo) -> list[tuple[float, float]]:
+        """Встречные рейсы ТК (ставка, себестоимость), с которыми груз замыкается в круг."""
+        legs: list[tuple[float, float]] = []
         for truck in self._company_trucks(carrier_id):
             for binding in truck.bindings:
                 other = self.cargos.get(binding.cargo_id)
@@ -967,9 +1047,14 @@ class WorldSim:
                     continue
                 other_cost = cost_rub(other.ladder.average_rub, self.engine.scenario.policy.cost_factor)
                 other_rate = other.price_rub if other.price_rub is not None else other_cost
-                if passes_round([other_rate, rate], [other_cost, cost], self.engine.scenario.policy.round_min_profit_pct):
-                    return True
-        return False
+                legs.append((other_rate, other_cost))
+        return legs
+
+    def _round_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+        return any(
+            passes_round([other_rate, rate], [other_cost, cost], self.engine.scenario.policy.round_min_profit_pct)
+            for other_rate, other_cost in self._round_legs(carrier_id, cargo)
+        )
 
     def _commit(
         self,
