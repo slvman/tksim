@@ -211,14 +211,6 @@ function positionOf(truck, nowMs) {
   return cityOf(last.dest) || parked;
 }
 
-function parkJitter(id) {
-  let hash = 0;
-  for (const ch of id) hash = (hash * 33 + ch.charCodeAt(0)) % 997;
-  const angle = (hash % 12) * (Math.PI / 6);
-  const ring = 0.035 + (hash % 3) * 0.012;
-  return { dlat: Math.sin(angle) * ring, dlon: Math.cos(angle) * ring };
-}
-
 function label(value) {
   if (value == null || value === "") return "—";
   if (typeof value === "boolean") return value ? "да" : "нет";
@@ -423,6 +415,35 @@ function freeCount(code) {
   return Object.values(row).reduce((sum, value) => sum + value, 0);
 }
 
+function openCargoCount(code) {
+  const row = state.open_cargos_by_city[code] || {};
+  return Object.values(row).reduce((sum, value) => sum + value, 0);
+}
+
+function cityTip(city) {
+  const box = document.createElement("div");
+  const section = (title, row) => {
+    const head = document.createElement("b");
+    head.textContent = title;
+    box.append(head);
+    const rows = Object.entries(row).sort(([a], [b]) => a.localeCompare(b));
+    if (!rows.length) {
+      const line = document.createElement("div");
+      line.className = "is-zero";
+      line.textContent = "нет";
+      box.append(line);
+    }
+    for (const [id, count] of rows) {
+      const line = document.createElement("div");
+      line.textContent = `${id === "shared" ? DETAIL_RU.shared : companyById.get(id)?.name || id}: ${count}`;
+      box.append(line);
+    }
+  };
+  section(`Грузы: ${openCargoCount(city.code)}`, state.open_cargos_by_city[city.code] || {});
+  section(`Свободные машины: ${freeCount(city.code)}`, state.free_by_city[city.code] || {});
+  return box;
+}
+
 function cityBoundsOf(cities) {
   return L.latLngBounds(cities.map((city) => [city.lat, city.lon]));
 }
@@ -551,27 +572,42 @@ function fitCities(cities) {
 }
 
 function pinIcon(city) {
+  const part = (value) => `<b${value ? "" : ' class="is-zero"'}>${value}</b>`;
+  const count = `${part(openCargoCount(city.code))}<i>/</i>${part(freeCount(city.code))}`;
   return L.divIcon({
-    className: "",
-    html: `<div class="city-pin"><span class="city-count">${freeCount(city.code)}</span><span class="city-name">${city.name}</span></div>`,
+    className: "city-marker",
+    html: `<div class="city-pin"><span class="city-count">${count}</span><span class="city-name">${city.name}</span></div>`,
     iconSize: [80, 36],
     iconAnchor: [40, 12],
   });
 }
 
 function renderMapStructure() {
-  const nextCitySig = state.cities.map((city) => `${city.code}:${freeCount(city.code)}`).join("|");
+  const nextCitySig = state.cities
+    .map(
+      (city) =>
+        `${city.code}:${JSON.stringify(state.open_cargos_by_city[city.code] || {})}:${JSON.stringify(state.free_by_city[city.code] || {})}`,
+    )
+    .join("|");
   if (nextCitySig !== citySig) {
     citySig = nextCitySig;
     for (const city of state.cities) {
       const icon = pinIcon(city);
       let marker = cityMarkers.get(city.code);
       if (!marker) {
-        marker = L.marker([city.lat, city.lon], { icon, interactive: false });
+        // Интерактивен только ради подсказки; попапа и обработчиков клика нет.
+        marker = L.marker([city.lat, city.lon], {
+          icon,
+          keyboard: false,
+          bubblingMouseEvents: true,
+          zIndexOffset: 1000,
+        });
+        marker.bindTooltip(cityTip(city), { direction: "auto", offset: [22, 0], className: "city-tip" });
         cityMarkers.set(city.code, marker);
         cityLayer.addLayer(marker);
       } else {
         marker.setIcon(icon);
+        marker.setTooltipContent(cityTip(city));
       }
     }
   }
@@ -626,7 +662,6 @@ function renderMapStructure() {
     });
     const marker = L.marker([0, 0], { icon, title: truck.id, zIndexOffset: 400 });
     truckMarkers.set(truck.id, marker);
-    truckLayer.addLayer(marker);
   }
   for (const [id, marker] of truckMarkers) {
     if (!seen.has(id)) {
@@ -703,22 +738,29 @@ function renderClock() {
   clockEl.dateTime = state.clock.sim_now;
 }
 
+function isMoving(truck, nowMs) {
+  return (truck.segments || []).some((segment) => {
+    if (segment.kind !== "move") return false;
+    const start = Date.parse(segment.start);
+    const end = Date.parse(segment.end);
+    return nowMs >= start && nowMs < end;
+  });
+}
+
+/** Точка только у машины на перегоне; стоящие в городе закрыли бы числа в кружке. */
 function placeTrucks() {
   if (!state) return;
   const now = simNowMs();
   for (const truck of state.trucks) {
     const marker = truckMarkers.get(truck.id);
     if (!marker) continue;
-    const spot = positionOf(truck, now);
-    if (!spot) continue;
-    const moving = (truck.segments || []).some((segment) => {
-      if (segment.kind !== "move") return false;
-      const start = Date.parse(segment.start);
-      const end = Date.parse(segment.end);
-      return now >= start && now < end;
-    });
-    const jitter = moving ? { dlat: 0, dlon: 0 } : parkJitter(truck.id);
-    marker.setLatLng([spot.lat + jitter.dlat, spot.lon + jitter.dlon]);
+    const spot = isMoving(truck, now) ? positionOf(truck, now) : null;
+    if (!spot) {
+      if (truckLayer.hasLayer(marker)) truckLayer.removeLayer(marker);
+      continue;
+    }
+    marker.setLatLng([spot.lat, spot.lon]);
+    if (!truckLayer.hasLayer(marker)) truckLayer.addLayer(marker);
   }
 }
 
