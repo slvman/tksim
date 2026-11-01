@@ -317,3 +317,19 @@ def test_week_keeps_invariants(scenario: Scenario, tmp_path) -> None:
     for company in scenario.companies:
         assert sim.bus.open_count(company.company_id) <= scenario.policy.open_dialogs_max
     engine.audit()
+
+
+def test_forwarder_replies_are_acked_after_the_world_processed_them(scenario: Scenario, tmp_path) -> None:
+    engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "acks.sqlite")
+    try:
+        provider = FixtureRateProvider.from_path(Path(__file__).parent / "fixtures" / "average_prices_demo.json")
+        sim = WorldSim(engine, provider, seed=4)
+        sim.run_until(scenario.clock_start + timedelta(days=3))
+        sim._settle()
+        forwarders = {company.company_id for company in scenario.companies if company.kind == "forwarder"}
+        replies = [message for message in sim.bus.messages.values() if message.recipient in forwarders]
+        assert replies
+        assert all(message.acked for message in replies)
+        assert not [message for message in sim.bus.messages.values() if not message.acked]
+    finally:
+        engine.close()

@@ -282,6 +282,7 @@ class WorldSim:
             changed |= self._forwarders()
             changed |= self._carriers()
             changed |= self._forwarders()
+            self._ack_forwarders()
             if not changed:
                 break
         self._refresh()
@@ -398,6 +399,14 @@ class WorldSim:
                     continue
                 changed |= self._advance_negotiation(company.company_id, cargo, neg)
         return changed
+
+    def _ack_forwarders(self) -> None:
+        """Ответы ТК экспедитор разбирает по состоянию предложений; после прохода они считаются прочитанными."""
+        for company in self.engine.scenario.companies:
+            if company.kind != "forwarder":
+                continue
+            for message in list(self.bus.pending(company.company_id)):
+                self.bus.ack(message.message_id)
 
     def _carriers(self) -> bool:
         changed = False
