@@ -72,7 +72,7 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert state["rates_captured_on"] is None
         assert 'id="bus-label"' in page.text
         assert "rates_label" in client.get("/static/app.js").text
-        assert state["clock"]["accel"] == 600
+        assert state["clock"]["accel"] == 60
         assert len(state["cities"]) == 9
         assert {city["code"] for city in state["cities"]} == {
             "msk",
@@ -428,7 +428,7 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         reset = client.post("/api/sim/reset").json()
         assert reset["clock"]["sim_now"] == START
         assert reset["clock"]["paused"] is False
-        assert reset["clock"]["accel"] == 600
+        assert reset["clock"]["accel"] == 60
         assert reset["cargos"] == []
         assert reset["journal_seq"] >= 1
         assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in reset["companies"])
