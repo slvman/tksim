@@ -120,14 +120,23 @@ def test_carrier_keeps_the_most_expensive_offer_and_does_not_call_it_low_rate(en
     assert sim.offers["cheap"].state == "sent"
     assert sim.offers["rich"].state == "sent"
     sim._close_board("ТК1")
-    assert sim.offers["rich"].state == "accepted"
+    assert sim.offers["rich"].state == "ready"
     assert sim.offers["cheap"].state == "declined"
     assert sim.offers["cheap"].reason == "no_truck"
     assert engine.cargo_at(sim.offers["rich"].truck_id, now) is None
-    sim._on_confirm("ТК1", {"offer_id": "rich"})
+    _propose_and_book(sim, "rich")
     assert sim.deals[cargo.cargo_id].kind == "carriage"
     assert engine.cargo_at(sim.offers["rich"].truck_id, now) == cargo.cargo_id
     engine.audit()
+
+
+def _propose_and_book(sim: WorldSim, offer_id: str) -> None:
+    """Экспедитор предлагает сделку, ТК подтверждает перевозку, экспедитор бронирует."""
+    offer = sim.offers[offer_id]
+    offer.state = "proposed"
+    sim._on_propose(offer.carrier_id, {"offer_id": offer_id})
+    if offer.state == "agreed":
+        sim._on_deal_confirm(offer.forwarder_id, {"offer_id": offer_id, "truck_id": offer.truck_id})
 
 
 def test_instant_take_skips_the_collection_window(engine: WorldEngine) -> None:
@@ -136,62 +145,47 @@ def test_instant_take_skips_the_collection_window(engine: WorldEngine) -> None:
     sim.add_cargo(cargo)
     sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
     assert "ТК1" not in sim.boards
-    assert sim.offers["hot"].state == "accepted"
+    assert sim.offers["hot"].state == "ready"
     assert sim.offers["hot"].truck_id is not None
     assert engine.trucks[sim.offers["hot"].truck_id].cargo_id is None
+    assert engine.trucks[sim.offers["hot"].truck_id].bindings == []
 
 
-def test_confirm_later_than_take_replans_the_trip_inside_the_hold(engine: WorldEngine) -> None:
+def test_proposal_later_than_ready_replans_the_trip(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     cargo = _cargo(engine.clock.now, cargo_id="C-LATE-CONFIRM")
     sim.add_cargo(cargo)
     sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
     offer = sim.offers["hot"]
-    assert offer.state == "accepted"
-    reserved = sim.reservations["hot"]
+    assert offer.state == "ready"
     truck_id = offer.truck_id
-    later = engine.clock.now + (offer.hold_until - engine.clock.now) / 2
-    assert reserved.depart_at < later < offer.hold_until
+    first_eta = offer.eta
+    later = engine.clock.now + timedelta(minutes=45)
     engine.advance_to(later)
-    sim._on_confirm("ТК1", {"offer_id": "hot"})
+    _propose_and_book(sim, "hot")
     assert offer.state == "confirmed"
     assert offer.reason is None
+    assert offer.truck_id == truck_id
     assert sim.deals[cargo.cargo_id].kind == "carriage"
-    assert sim.plans[cargo.cargo_id].depart_at >= later
-    assert sim.reservations == {}
+    assert sim.plans[cargo.cargo_id].depart_at >= later > first_eta
     assert engine.cargo_at(truck_id, sim.plans[cargo.cargo_id].depart_at) == cargo.cargo_id
     engine.audit()
 
 
-def test_confirm_after_hold_until_still_expires(engine: WorldEngine) -> None:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
-    cargo = _cargo(engine.clock.now, cargo_id="C-LATE-HOLD")
-    sim.add_cargo(cargo)
-    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
-    offer = sim.offers["hot"]
-    engine.advance_to(offer.hold_until + timedelta(minutes=1))
-    sim._on_confirm("ТК1", {"offer_id": "hot"})
-    assert offer.state == "declined"
-    assert offer.reason == "hold_expired"
-    assert cargo.cargo_id not in sim.deals
-
-
-def test_confirm_reports_late_when_the_loading_window_has_passed(engine: WorldEngine) -> None:
+def test_proposal_reports_late_when_the_loading_window_has_passed(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     cargo = _cargo(now, cargo_id="C-LATE-WINDOW", load_to=now + timedelta(minutes=20))
     sim.add_cargo(cargo)
     sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
     offer = sim.offers["hot"]
-    assert offer.state == "accepted"
-    later = now + timedelta(minutes=30)
-    assert later < offer.hold_until
-    engine.advance_to(later)
-    sim._on_confirm("ТК1", {"offer_id": "hot"})
+    assert offer.state == "ready"
+    engine.advance_to(now + timedelta(minutes=30))
+    _propose_and_book(sim, "hot")
     assert offer.state == "declined"
     assert offer.reason == "late"
-    assert sim.reservations == {}
     assert cargo.cargo_id not in sim.deals
+    assert all(not truck.bindings for truck in engine.trucks.values())
     engine.audit()
 
 
@@ -214,26 +208,7 @@ def test_low_rate_cuts_margin_by_ten_points_after_thirty_minutes(engine: WorldEn
     assert second[0].rate_rub == 9_000
 
 
-def test_hold_expiry_releases_the_truck_before_the_trip_starts(engine: WorldEngine) -> None:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
-    cargo = _cargo(engine.clock.now, cargo_id="C-HOLD")
-    sim.add_cargo(cargo)
-    sim._on_offer("ТК1", _offer(cargo, "held", "ТК1", 11_200), None)
-    sim._close_board("ТК1")
-    offer = sim.offers["held"]
-    assert offer.state == "accepted"
-    truck_id = offer.truck_id
-    sim.engine.advance_to(offer.hold_until)
-    sim._fire_agenda()
-    assert offer.state == "declined"
-    assert offer.reason == "hold_expired"
-    assert cargo.state in {"new", "searching"}
-    assert sim.reservations == {}
-    assert engine.cargo_at(truck_id, engine.clock.now) is None
-    assert cargo.cargo_id not in sim.deals
-
-
-def test_reserved_own_blocks_the_last_truck_in_the_city(engine: WorldEngine) -> None:
+def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: WorldEngine) -> None:
     now = engine.clock.now
     for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
         assert engine.assign(
@@ -256,7 +231,7 @@ def test_reserved_own_blocks_the_last_truck_in_the_city(engine: WorldEngine) -> 
     assert plan is None
 
 
-def test_earliest_eta_wins_and_the_other_hold_is_released(engine: WorldEngine) -> None:
+def test_earliest_eta_gets_the_deal_and_the_other_ready_carrier_is_released(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     cargo = _cargo(
@@ -274,8 +249,8 @@ def test_earliest_eta_wins_and_the_other_hold_is_released(engine: WorldEngine) -
     sim._close_board("ТК1")
     near = sim.offers["near"]
     far = sim.offers["far"]
-    assert near.state == "accepted"
-    assert far.state == "accepted"
+    assert near.state == "ready"
+    assert far.state == "ready"
     assert near.eta < far.eta
     conversation_near = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК2", cargo_id=cargo.cargo_id, title="ETK")
     conversation_far = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=cargo.cargo_id, title="ETK")
@@ -289,9 +264,15 @@ def test_earliest_eta_wins_and_the_other_hold_is_released(engine: WorldEngine) -
     )
     sim.negotiations[cargo.cargo_id] = negotiation
     assert sim._advance_negotiation("Эксп1", cargo, negotiation)
-    assert negotiation.chosen == "near"
+    assert near.state == "proposed" and far.state == "ready"
+    assert negotiation.proposed == ["near"]
+    assert all(not truck.bindings for truck in engine.trucks.values())
     sim._read_inbox("ТК2")
     sim._read_inbox("ТК1")
+    assert near.state == "agreed"
+    assert all(not truck.bindings for truck in engine.trucks.values())
+    assert sim._forwarder_inbox("Эксп1")
+    assert negotiation.chosen == "near"
     assert near.state == "confirmed"
     assert far.state == "released"
     assert sim.deals[cargo.cargo_id].truck_id == near.truck_id

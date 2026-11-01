@@ -124,7 +124,11 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert policy.carrier_offer_window_max == 20
     assert policy.open_dialogs_max == 10
     assert policy.forwarder_collect_min == 30
-    assert policy.hold_min == 60
+    assert not hasattr(policy, "hold_min")
+    assert policy.forwarder_deal_wait_min == 20
+    assert policy.forwarder_deal_wait_floor_real_s == 10
+    assert policy.carrier_stall_max_min == 40
+    assert policy.carrier_stall_floor_real_s == 20
     assert scenario.cargo.carrier_per_day == 1
     assert scenario.cargo.forwarder_per_day == 1.5
     assert scenario.cargo.weight_t == 20
@@ -139,3 +143,46 @@ def test_scenario_file_has_no_secrets_and_hash_is_stable() -> None:
     for banned in ("token", "secret", "bearer", "password"):
         assert banned not in text
     assert load_scenario().scenario_hash == load_scenario().scenario_hash
+
+
+def _policy_variant(tmp_path, old: str, new: str):
+    from tksim.scenario import scenario_path
+
+    text = scenario_path().read_text(encoding="utf-8")
+    assert old in text
+    path = tmp_path / "scenario.toml"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    return path
+
+
+def test_old_scenario_without_booking_timeouts_loads_with_defaults(tmp_path) -> None:
+    lines = [
+        line
+        for line in load_scenario().path.read_text(encoding="utf-8").splitlines()
+        if not line.startswith(("forwarder_deal_wait", "carrier_stall"))
+    ]
+    at = lines.index("next_round_hours = 2") + 1
+    lines[at:at] = ["hold_min = 60", "hold_floor_real_s = 40"]
+    path = tmp_path / "old.toml"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    policy = load_scenario(path).policy
+    assert policy.forwarder_deal_wait_min == 20
+    assert policy.forwarder_deal_wait_floor_real_s == 10
+    assert policy.carrier_stall_max_min == 40
+    assert policy.carrier_stall_floor_real_s == 20
+
+
+def test_booking_timeouts_are_validated(tmp_path) -> None:
+    import pytest
+
+    from tksim.scenario import ScenarioError
+
+    for old, new in (
+        ("forwarder_deal_wait_min = 20", "forwarder_deal_wait_min = 0"),
+        ("carrier_stall_max_min = 40", 'carrier_stall_max_min = "40"'),
+        ("carrier_stall_floor_real_s = 20", "carrier_stall_floor_real_s = -1"),
+    ):
+        with pytest.raises(ScenarioError):
+            load_scenario(_policy_variant(tmp_path, old, new))
+    path = _policy_variant(tmp_path, "carrier_stall_max_min = 40", "carrier_stall_max_min = 90")
+    assert load_scenario(path).policy.carrier_stall_max_min == 90

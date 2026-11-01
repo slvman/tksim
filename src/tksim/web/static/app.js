@@ -13,7 +13,9 @@ const STATE_RU = {
   delivered: "доставлен",
   expired: "снят",
   sent: "отправлено",
-  accepted: "принято",
+  ready: "готов",
+  proposed: "предложение сделки",
+  agreed: "подтверждение перевозки",
   declined: "отказ",
   confirmed: "подтверждено",
   released: "снято",
@@ -24,9 +26,10 @@ const STATE_RU = {
   no_truck: "нет машины",
   late: "не успеть к погрузке",
   low_rate: "низкая ставка",
-  hold_expired: "истекла бронь",
+  truck_busy: "машина занята",
   offer: "предложение",
-  accept: "принятие",
+  propose_deal: "предложение сделки",
+  deal_confirm: "подтверждение перевозки",
   decline: "отказ",
   scheduled: "назначение",
   release: "снятие",
@@ -828,7 +831,7 @@ async function loadCargo(cargoId) {
   const lines = [
     `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
     `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`).join("; ") || "нет"}.`,
-    `Бронь: ${card.holds.map((hold) => `${hold.truck_id}`).join(", ") || "нет"}.`,
+    `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
     ...(card.deal && card.deal.money && card.deal.money.length
       ? card.deal.money.map((row) => {

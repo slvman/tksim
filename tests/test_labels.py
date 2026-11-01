@@ -12,7 +12,13 @@ def test_status_and_reason_labels() -> None:
     assert label("own_fleet") == "свой парк"
     assert label("no_truck") == "нет машины"
     assert label("low_rate") == "низкая ставка"
-    assert label("hold_expired") == "истекла бронь"
+    assert label("truck_busy") == "машина занята"
+    assert label("hold_expired") == "hold_expired"
+    assert label("ready") == "готов"
+    assert label("proposed") == "предложение сделки"
+    assert label("agreed") == "подтверждение перевозки"
+    assert label("propose_deal") == "предложение сделки"
+    assert label("deal_confirm") == "подтверждение перевозки"
     assert label("offer") == "предложение"
     assert label("picked_up") == "погрузка"
     assert label("status") == "статус"
@@ -32,7 +38,9 @@ def test_journal_and_decline_text_are_russian(tmp_path) -> None:
             ": new",
             ": searching",
             ": declined",
-            ": accepted",
+            ": ready",
+            ": proposed",
+            ": agreed",
             ": confirmed",
             ": sent",
             ": expired",
@@ -54,6 +62,6 @@ def test_journal_and_decline_text_are_russian(tmp_path) -> None:
         for text in declines:
             assert "no_truck" not in text
             assert "low_rate" not in text
-            assert "hold_expired" not in text
+            assert "truck_busy" not in text
             assert "late" not in text
             assert "reserved_own" not in text
