@@ -336,7 +336,7 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
         app_js = client.get("/static/app.js").text
         company_js = client.get("/static/company.js").text
         for js in (app_js, company_js):
-            assert "${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}" in js
+            assert "${row.card_time} ${cityText(row.card_title || row.title)}" in js
         assert company_js.count("row.card_title") == 1
         assert app_js.count("row.card_title") == 1
 
