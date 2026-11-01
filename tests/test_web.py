@@ -307,26 +307,6 @@ def test_event_window_opens_cargo_card(tmp_path):
             assert 'addEventListener("click", () => openCargo(cargoId))' in js
 
 
-def test_cargo_card_polls_collapsed_to_count(tmp_path):
-    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
-    with TestClient(app) as client:
-        client.app.state.session.set_speed(3600)
-        client.app.state.session.tick(48)
-        polled = [
-            client.get(f"/api/cargos/{cargo['id']}").json()
-            for cargo in client.get("/api/state").json()["cargos"]
-        ]
-        card = max(polled, key=lambda row: len(row["offers"]))
-        assert len(card["offers"]) >= len(card["dialogs"]) > 1
-        app_js = client.get("/static/app.js").text
-        company_js = client.get("/static/company.js").text
-        assert "`Опросы: ${card.dialogs.length}.`" in app_js
-        assert "`опросы: ${card.dialogs.length}`" in company_js
-        for js in (app_js, company_js):
-            assert "card.offers" not in js
-            assert "card.dialogs.map" not in js
-
-
 def test_cargo_card_journal_skips_header_repeats(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
@@ -391,6 +371,28 @@ def test_offer_event_opens_its_dialog(tmp_path):
         for js in (app_js, company_js):
             assert "if (openCargoId && cargoDialog.open) loadCargo(openCargoId);" in js
             assert "cargoDialog.open) openCargo(" not in js
+
+
+def test_cargo_card_polls_collapsed(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        head = client.get("/api/dialogs").json()[0]
+        card = client.get(f"/api/cargos/{head['cargo_id']}").json()
+        assert len(card["dialogs"]) >= 1
+        assert all(offer["conversation_id"] for offer in card["offers"])
+        for name, caption in (("app.js", "Опросы: "), ("company.js", "опросы: ")):
+            js = client.get(f"/static/{name}").text
+            block = js[js.index("function pollsBlock(") : js.index("\n}\n", js.index("function pollsBlock("))]
+            assert 'createElement("details")' in block
+            assert "block.open = open;" in block
+            assert f"`{caption}${{card.dialogs.length}}`" in block
+            assert "pollsBlock(card, pollsOpen)" in js
+            assert "cargoDialog.open && openCargoId === cargoId" in js
+            assert "Предложения: ${card.offers" not in js
+        css = client.get("/static/app.css").text
+        assert ".cargo-polls summary" in css
 
 
 def test_company_page_and_api(tmp_path):

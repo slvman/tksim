@@ -835,17 +835,42 @@ async function openThread(conversationId) {
   if (!threadDialog.open) threadDialog.showModal();
 }
 
+function pollsBlock(card, open) {
+  const block = document.createElement("details");
+  block.className = "cargo-polls";
+  block.open = open;
+  const head = document.createElement("summary");
+  head.textContent = `Опросы: ${card.dialogs.length}`;
+  const list = document.createElement("ul");
+  list.replaceChildren(...card.dialogs.map((row) => {
+    const offers = card.offers
+      .filter((offer) => offer.conversation_id === row.id)
+      .map((offer) => `${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`);
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "linkish";
+    button.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${offers.join(", ") || row.status}`;
+    button.addEventListener("click", () => openThread(row.id));
+    item.append(button);
+    return item;
+  }));
+  block.append(head, list);
+  return block;
+}
+
 async function loadCargo(cargoId) {
   const response = await fetch(`/api/cargos/${cargoId}`);
   if (!response.ok) return;
   const card = await response.json();
+  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
   document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
   const life = document.querySelector("#cargo-life");
   const lines = [
     `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
-    `Опросы: ${card.dialogs.length}.`,
+    pollsBlock(card, pollsOpen),
     `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
     ...(card.deal && card.deal.money && card.deal.money.length
@@ -860,7 +885,8 @@ async function loadCargo(cargoId) {
   ];
   life.replaceChildren(...lines.map((line) => {
     const item = document.createElement("li");
-    item.textContent = line;
+    if (typeof line === "string") item.textContent = line;
+    else item.append(line);
     return item;
   }));
   const eventLinks = document.querySelector("#cargo-events");
