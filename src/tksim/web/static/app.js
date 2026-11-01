@@ -195,6 +195,7 @@ function applySnapshot(next) {
   for (const city of next.cities) cityByCode.set(city.code, city);
   companyById.clear();
   for (const company of next.companies) companyById.set(company.id, company);
+  document.querySelector("#bus-label").textContent = `LocalBus · ${next.rates_label || "демо-ставки"}`;
   renderSpeeds();
   renderCompanies();
   renderMapStructure();
