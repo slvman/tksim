@@ -1014,7 +1014,7 @@ class WorldSim:
     def _send_offer(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float) -> None:
         self._offer_seq += 1
         offer_id = f"O-{cargo.cargo_id}-{negotiation.round}-{self._offer_seq}"
-        title = f"ETK {cargo.cargo_id} {cargo.origin}→{cargo.dest}"
+        title = f"ETK {cargo.cargo_id} {self._route(cargo.origin, cargo.dest)}"
         conversation = self.bus.start(
             forwarder_id=forwarder_id,
             carrier_id=carrier_id,
@@ -1053,6 +1053,9 @@ class WorldSim:
         except KeyError:
             return code
 
+    def _route(self, origin: str, dest: str) -> str:
+        return f"{self._city_name(origin)} → {self._city_name(dest)}"
+
     def _previous_offer(self, conversation_id: str) -> dict | None:
         previous = None
         for message in self.bus.messages.values():
@@ -1072,8 +1075,7 @@ class WorldSim:
                 if previous.get("rate_rub") == envelope["rate_rub"]:
                     return f"Ставка прежняя: {rate} ₽."
                 return f"Новая ставка {rate} ₽ (было {_money(previous['rate_rub'])} ₽)."
-        route = f"{self._city_name(cargo.origin)} → {self._city_name(cargo.dest)}"
-        return f"Груз {cargo.cargo_id} {route}, ставка {rate} ₽."
+        return f"Груз {cargo.cargo_id} {self._route(cargo.origin, cargo.dest)}, ставка {rate} ₽."
 
     def _deal_rank(self, offer: Offer) -> tuple:
         """Порядок готовых ТК: раньше подача, выше рейтинг (_score), дешевле ставка (встречная обычно дороже), код ТК."""

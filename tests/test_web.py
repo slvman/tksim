@@ -273,8 +273,9 @@ def test_dialogs_and_cargo_card(tmp_path):
         head = bumps[0]
         detail = head["detail"]
         assert "ставка" not in head["title"]
+        scenario = client.app.state.session.engine.scenario
         assert head["title"] == (
-            f"Груз {detail['cargo_id']} {detail['origin']}→{detail['dest']}: "
+            f"Груз {detail['cargo_id']} {scenario.city(detail['origin']).name} → {scenario.city(detail['dest']).name}: "
             f"{_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
         )
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
@@ -323,7 +324,7 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
                 assert cargo["id"] in row["title"] or row["type"] not in {"cargo", "offer", "profit"}
                 assert cargo["id"] not in short
                 assert "Груз" not in short
-                assert f"{cargo['origin']}→{cargo['dest']}" not in short
+                assert client.app.state.session.sim._route(cargo["origin"], cargo["dest"]) not in short
                 detail = row["detail"]
                 if row["type"] == "cargo" and "previous_price_rub" in detail:
                     assert short == f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
@@ -378,7 +379,7 @@ def test_cargo_card_journal_has_every_event(tmp_path):
             assert states.index("searching") < ids.index(sent[0])
             for row in rows:
                 assert cargo_id not in row["card_title"]
-                assert f"{cargo.origin}→{cargo.dest}" not in row["card_title"]
+                assert sim._route(cargo.origin, cargo.dest) not in row["card_title"]
                 assert "Груз" not in row["card_title"]
             if cargo_id in expired:
                 assert rows[-1]["detail"].get("state") == "expired"

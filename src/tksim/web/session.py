@@ -209,7 +209,7 @@ class LiveSession:
                 self._append(
                     "cargo",
                     companies,
-                    f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {label(state)}",
+                    f"Груз {cargo.cargo_id} {self.sim._route(cargo.origin, cargo.dest)}: {label(state)}",
                     {
                         "cargo_id": cargo.cargo_id,
                         "state": state,
@@ -236,7 +236,7 @@ class LiveSession:
             self._append(
                 "cargo",
                 companies,
-                f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {_money(raise_.previous_rub)} → {_money(raise_.price_rub)} ₽",
+                f"Груз {cargo.cargo_id} {self.sim._route(cargo.origin, cargo.dest)}: {_money(raise_.previous_rub)} → {_money(raise_.price_rub)} ₽",
                 {
                     "cargo_id": cargo.cargo_id,
                     "origin": cargo.origin,
@@ -356,7 +356,7 @@ class LiveSession:
     def _deal_entry(self, deal: Deal) -> tuple[str, dict]:
         """Перевозка: экспедитор → ТК и ставка ТК; свой парк: ТК и цена заказчика."""
         cargo = self.sim.cargos[deal.cargo_id]
-        route = f"{self.sim._city_name(cargo.origin)} → {self.sim._city_name(cargo.dest)}"
+        route = self.sim._route(cargo.origin, cargo.dest)
         price = rubles(deal.customer_price_rub or 0)
         detail = {
             "deal_id": deal.deal_id,

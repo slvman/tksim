@@ -174,7 +174,7 @@ def _card_events(sim: WorldSim, cargo, plan, events: list[dict]) -> list[dict]:
     messages = _cargo_messages(sim, cargo.cargo_id)
     first_message = messages[0]["sim_at"] if messages else None
     rows = [
-        {**row, "sim_at": _card_moment(sim, row, cargo, plan, first_message), "card_title": _card_title(row)}
+        {**row, "sim_at": _card_moment(sim, row, cargo, plan, first_message), "card_title": _card_title(sim, row)}
         for row in events
         if row["type"] != "offer"
     ]
@@ -250,24 +250,24 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict]:
     return rows
 
 
-def _card_title(row: dict) -> str:
+def _card_title(sim: WorldSim, row: dict) -> str:
     """Строка журнала в карточке: груз, маршрут и слово «груз» уже в шапке."""
     detail = row["detail"]
     if row["type"] == "cargo" and "previous_price_rub" in detail:
         return f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
     if row["type"] == "cargo" and detail.get("state"):
-        # Хвост после «Груз C-… код→код: » — состояние и то, что запись к нему добавляет (например, прибыль).
-        head = f"Груз {detail['cargo_id']} {detail.get('origin')}→{detail.get('dest')}: "
+        # Хвост после «Груз C-… Откуда → Куда: » — состояние и то, что запись к нему добавляет (например, прибыль).
+        head = f"Груз {detail['cargo_id']} {sim._route(detail.get('origin'), detail.get('dest'))}: "
         text = row["title"][len(head) :] if row["title"].startswith(head) else label(detail["state"])
         return text[:1].upper() + text[1:]
     if row["type"] == "truck":
         text = f"{detail['truck_id']} {label(detail['state'])}"
         if detail.get("empty_from") and detail.get("origin"):
-            text += f", порожний перегон {detail['empty_from']} → {detail['origin']}"
+            text += f", порожний перегон {sim._route(detail['empty_from'], detail['origin'])}"
         if detail.get("pickup_at"):
             text += f", подача {_when(detail['pickup_at'])}"
         if detail["state"] == "free" and detail.get("city"):
-            text += f" · {detail['city']}"
+            text += f" · {sim._city_name(detail['city'])}"
         return text
     if row["type"] == "deal" and detail.get("carrier_id"):
         if detail.get("kind") == "own_fleet":
