@@ -103,6 +103,7 @@ class Negotiation:
     chosen: str | None = None
     pending_cut: bool = False
     countered: set[str] = field(default_factory=set)
+    counters: dict[str, int] = field(default_factory=dict)
     proposed: list[str] = field(default_factory=list)
     deal_wait_until: datetime | None = None
 
@@ -898,11 +899,16 @@ class WorldSim:
         Пока предложение сделки ждёт ответа, новые опросы и встречные ставки не идут; по истечении
         ``forwarder_deal_wait_min`` сделка предлагается следующему готовому без отзыва первого.
         Когда очередь пуста и живых предложений нет — прежняя логика раундов и снижения маржи.
+        Встречная, ставшая приемлемой с ростом цены груза, уходит сразу, не дожидаясь раунда.
         """
         now = self.engine.clock.now
         if negotiation.next_round_at is not None:
             if now < negotiation.next_round_at:
-                return False
+                if not self._send_counters(forwarder_id, cargo, negotiation):
+                    return False
+                negotiation.next_round_at = None
+                negotiation.pending_cut = False
+                return True
             negotiation.next_round_at = None
             if negotiation.pending_cut:
                 policy = self._company(forwarder_id).policy
@@ -951,19 +957,17 @@ class WorldSim:
     def _send_counters(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
         """Отказавшему по ставке ТК сразу уходит его встречная ставка, если она не выше потолка экспедитора."""
         policy = self._company(forwarder_id).policy
-        ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
+        counters = self._counters(cargo, negotiation)
         batch: list[tuple[str, int]] = []
         for carrier_id, offer_id in negotiation.offered.items():
             offer = self.offers.get(offer_id)
             if offer is None or offer.state != "declined" or offer.reason != "low_rate":
                 continue
-            if carrier_id in negotiation.countered or offer.counter_rate_rub is None:
-                continue
-            negotiation.countered.add(carrier_id)
-            if offer.counter_rate_rub <= ceiling:
-                batch.append((carrier_id, offer.counter_rate_rub))
+            if carrier_id not in negotiation.countered and carrier_id in counters:
+                batch.append((carrier_id, counters[carrier_id]))
         if not batch:
             return False
+        negotiation.countered.update(carrier_id for carrier_id, _rate in batch)
         before = dict(negotiation.offered)
         negotiation.round += 1
         for carrier_id, rate in batch:
@@ -979,7 +983,19 @@ class WorldSim:
         negotiation.collect_until = self.engine.clock.now + timedelta(seconds=seconds)
         return True
 
+    def _counters(self, cargo: Cargo, negotiation: Negotiation) -> dict[str, int]:
+        """Последние встречные ставки ТК в этих переговорах, которые не выше потолка экспедитора (пол маржи) по текущей цене груза."""
+        for carrier_id, offer_id in negotiation.offered.items():
+            offer = self.offers.get(offer_id)
+            if offer is not None and offer.state == "declined" and offer.counter_rate_rub is not None:
+                negotiation.counters[carrier_id] = offer.counter_rate_rub
+        policy = self._company(negotiation.forwarder_id).policy
+        ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
+        return {carrier_id: rate for carrier_id, rate in negotiation.counters.items() if rate <= ceiling}
+
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
+        """Ставка раунда не выше самой дешёвой приемлемой встречной; ТК со встречной получает ровно её."""
+        counters = self._counters(cargo, negotiation)
         for offer_id in list(negotiation.offered.values()):
             offer = self.offers.get(offer_id)
             if offer is None:
@@ -994,7 +1010,7 @@ class WorldSim:
         negotiation.countered = set()
         negotiation.proposed = []
         negotiation.deal_wait_until = None
-        rate = offer_rate(cargo.price_rub or 0, negotiation.margin_pct)
+        rate = min([offer_rate(cargo.price_rub or 0, negotiation.margin_pct), *counters.values()])
         now = self.engine.clock.now
         policy = self._company(forwarder_id).policy
         seconds = deadline_seconds(
@@ -1009,7 +1025,7 @@ class WorldSim:
             return
         cargo.state = "searching"
         for carrier_id in targets:
-            self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate)
+            self._send_offer(forwarder_id, carrier_id, cargo, negotiation, counters.get(carrier_id, rate))
 
     def _send_offer(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float) -> None:
         self._offer_seq += 1
