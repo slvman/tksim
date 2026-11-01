@@ -6,15 +6,16 @@ import asyncio
 import threading
 from pathlib import Path
 
-from tksim.labels import label
+from tksim.labels import label, truck_title
+from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
-from tksim.sim.runner import WorldSim, _money
+from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
 from tksim.web.snapshot import build_snapshot
-from tksim.world.engine import WorldEngine
+from tksim.world.engine import TruckRuntime, WorldEngine
 
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int, pulse: DialogPulse | None = None) -> None:
@@ -33,11 +34,14 @@ class LiveSession:
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict] = []
         self._seq = 0
+        self._cargo_rows: dict[str, list[dict]] = {}
+        self._indexed_seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
         self._thread_rows: dict[tuple[str, str, str], int] = {}
         self._deals: set[str] = set()
         self._ledger_seen: set[str] = set()
+        self._delivered_rows: dict[str, dict] = {}
         self._truck_state: dict[str, str] = {}
         self._bus_seen: set[str] = set()
         self.pulse.reset()
@@ -51,6 +55,7 @@ class LiveSession:
         with self._lock:
             self.sim.tick(real_seconds)
             self._capture()
+            self._index_cargo_rows()
 
     def step(self) -> bool:
         with self._lock:
@@ -58,6 +63,7 @@ class LiveSession:
             self.engine.pause()
             moved = self.sim.step()
             self._capture()
+            self._index_cargo_rows()
             if not was_paused:
                 self._append("clock", [], "Пауза", {"paused": True})
             return moved
@@ -88,8 +94,21 @@ class LiveSession:
 
     def cargo(self, cargo_id: str) -> dict | None:
         with self._lock:
-            events = [item for item in self.journal if item["detail"].get("cargo_id") == cargo_id]
-            return cargo_card(self.sim, cargo_id, events)
+            self._index_cargo_rows()
+            return cargo_card(self.sim, cargo_id, list(self._cargo_rows.get(cargo_id, [])))
+
+    def _index_cargo_rows(self) -> None:
+        """Записи по грузу для карточки: общий журнал режется до 2000 и схлопывает переписку."""
+        fresh = []
+        for item in reversed(self.journal):
+            if item["id"] <= self._indexed_seq:
+                break
+            fresh.append(item)
+        for item in reversed(fresh):
+            cargo_id = item["detail"].get("cargo_id")
+            if cargo_id:
+                self._cargo_rows.setdefault(cargo_id, []).append(item)
+        self._indexed_seq = self._seq
 
     def company(self, company_id: str) -> dict | None:
         with self._lock:
@@ -158,7 +177,7 @@ class LiveSession:
         self._offer_state = {offer.offer_id: offer.state for offer in self.sim.offers.values()}
         self._deals = set(self.sim.deals)
         self._ledger_seen = {entry.entry_id for entry in self.sim.ledger}
-        self._truck_state = {truck.truck_id: truck.state for truck in self.engine.trucks.values()}
+        self._truck_state = {truck.truck_id: _truck_mark(truck) for truck in self.engine.trucks.values()}
         self._bus_seen = set(self.sim.bus.messages)
 
     def _note_dialogs(self) -> None:
@@ -198,6 +217,9 @@ class LiveSession:
                         "owner": cargo.owner_company_id,
                     },
                 )
+                if state == "delivered":
+                    self._delivered_rows[cargo.cargo_id] = self.journal[-1]
+                    self._fill_delivery(cargo.cargo_id)
                 previous = state
             self._cargo_state[cargo.cargo_id] = cargo.state
         for raise_ in self.sim.price_raises:
@@ -238,6 +260,7 @@ class LiveSession:
                     "truck_id": offer.truck_id,
                     "forwarder_id": offer.forwarder_id,
                     "carrier_id": offer.carrier_id,
+                    "conversation_id": offer.conversation_id,
                 },
                 thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
             )
@@ -245,59 +268,91 @@ class LiveSession:
         for cargo_id, deal in self.sim.deals.items():
             if cargo_id in self._deals:
                 continue
-            self._append(
-                "deal",
-                [deal.customer_id, deal.carrier_id],
-                f"Сделка {deal.deal_id} {label(deal.kind)}",
-                {
-                    "deal_id": deal.deal_id,
-                    "kind": deal.kind,
-                    "cargo_id": deal.cargo_id,
-                    "truck_id": deal.truck_id,
-                    "customer_id": deal.customer_id,
-                    "carrier_id": deal.carrier_id,
-                    "price_rub": deal.customer_price_rub,
-                },
-            )
+            title, detail = self._deal_entry(deal)
+            self._append("deal", [deal.customer_id, deal.carrier_id], title, detail)
             self._deals.add(cargo_id)
         for entry in self.sim.ledger:
             if entry.entry_id in self._ledger_seen:
                 continue
-            cost_label = "себестоимость" if entry.cost_kind == "run_cost" else "ставка перевозчика"
-            self._append(
-                "profit",
-                [entry.company_id],
-                f"Прибыль {entry.company_id}: {entry.profit_rub} ₽ · {entry.cargo_id}",
-                {
-                    "cargo_id": entry.cargo_id,
-                    "deal_id": entry.deal_id,
-                    "company_id": entry.company_id,
-                    "role": entry.role,
-                    "revenue_rub": entry.revenue_rub,
-                    "cost_rub": entry.cost_rub,
-                    "profit_rub": entry.profit_rub,
-                    "cost_kind": entry.cost_kind,
-                    "cost_label": cost_label,
-                },
-                sim_at=entry.sim_at,
-            )
             self._ledger_seen.add(entry.entry_id)
+            if entry.cargo_id in self._delivered_rows:
+                self._fill_delivery(entry.cargo_id)
         for truck in self.engine.trucks.values():
-            if self._truck_state.get(truck.truck_id) == truck.state:
+            previous = self._truck_state.get(truck.truck_id)
+            if previous == _truck_mark(truck):
                 continue
+            title, trip = _truck_journal(self.sim, truck, previous)
             self._append(
                 "truck",
                 [truck.company_id],
-                f"{truck.truck_id} {label(truck.state)} {truck.city}",
+                title,
                 {
                     "truck_id": truck.truck_id,
                     "state": truck.state,
                     "city": truck.city,
                     "cargo_id": truck.cargo_id,
                     "company_id": truck.company_id,
+                    **trip,
                 },
             )
-            self._truck_state[truck.truck_id] = truck.state
+            self._truck_state[truck.truck_id] = _truck_mark(truck)
+
+    def _fill_delivery(self, cargo_id: str) -> None:
+        """Прибыль в записи «доставлен» — из sim.ledger; проводка из более позднего захвата дописывается в ту же запись."""
+        entries = [entry for entry in self.sim.ledger if entry.cargo_id == cargo_id and entry.recognized]
+        if not entries:
+            return
+        row = self._delivered_rows[cargo_id]
+        base = row["title"].split(". Прибыль:")[0]
+        row["title"] = f"{base}. Прибыль: " + ", ".join(
+            f"{entry.company_id} {_money(entry.profit_rub)} ₽" for entry in entries
+        )
+        row["detail"]["deal_id"] = entries[0].deal_id
+        carrier_rate = next((entry.cost_rub for entry in entries if entry.cost_kind == "carrier_rate"), None)
+        if carrier_rate is not None:
+            row["detail"]["carrier_rate_rub"] = carrier_rate
+        row["detail"]["profit"] = [
+            {
+                "company_id": entry.company_id,
+                "role": entry.role,
+                "role_label": label(entry.role),
+                "revenue_rub": entry.revenue_rub,
+                "cost_rub": entry.cost_rub,
+                "cost_kind": entry.cost_kind,
+                "cost_label": label(entry.cost_kind),
+                "profit_rub": entry.profit_rub,
+            }
+            for entry in entries
+        ]
+        extra = [entry.company_id for entry in entries if entry.company_id not in row["companies"]]
+        row["companies"] = [*row["companies"], *extra]
+
+    def _deal_entry(self, deal: Deal) -> tuple[str, dict]:
+        """Перевозка: экспедитор → ТК и ставка ТК; свой парк: ТК и цена заказчика."""
+        cargo = self.sim.cargos[deal.cargo_id]
+        route = f"{self.sim._city_name(cargo.origin)} → {self.sim._city_name(cargo.dest)}"
+        price = rubles(deal.customer_price_rub or 0)
+        detail = {
+            "deal_id": deal.deal_id,
+            "kind": deal.kind,
+            "cargo_id": deal.cargo_id,
+            "origin": cargo.origin,
+            "dest": cargo.dest,
+        }
+        if deal.kind == "own_fleet":
+            detail.update(carrier_id=deal.carrier_id, truck_id=deal.truck_id, customer_price_rub=price)
+            return f"Сделка {deal.deal_id}: {deal.carrier_id} своим парком, {deal.cargo_id} {route}, {_money(price)} ₽", detail
+        rate = rubles(deal.carrier_rate_rub if deal.carrier_rate_rub is not None else price)
+        detail.update(
+            forwarder_id=deal.customer_id,
+            carrier_id=deal.carrier_id,
+            truck_id=deal.truck_id,
+            customer_price_rub=price,
+            carrier_rate_rub=rate,
+            margin_rub=price - rate,
+            margin_pct=round((price - rate) / price * 100, 1) if price else None,
+        )
+        return f"Сделка {deal.deal_id}: {deal.customer_id} → {deal.carrier_id}, {deal.cargo_id} {route}, {_money(rate)} ₽", detail
 
     def _append(
         self,
@@ -328,3 +383,60 @@ class LiveSession:
         )
         if len(self.journal) > 2000:
             self.journal = self.journal[-2000:]
+
+
+def _truck_cargo(truck: TruckRuntime) -> str | None:
+    if truck.state == "in_transit":
+        return truck.cargo_id
+    if truck.state == "held":
+        return truck.hold_cargo_id
+    return None
+
+
+def _truck_mark(truck: TruckRuntime) -> str:
+    # Рейсы встык (выгрузка и сразу выезд к следующей погрузке) не меняют state, но это новая запись.
+    return f"{truck.state}:{_truck_cargo(truck) or ''}"
+
+
+def _truck_journal(sim: WorldSim, truck: TruckRuntime, previous: str | None = None) -> tuple[str, dict]:
+    """Заголовок записи о машине и поля рейса для её карточки (коды городов).
+
+    cargo_id в полях — груз, к карточке которого относится запись: текущий рейс, бронь
+    или только что доставленный груз, если машина освободилась по окончании рейса.
+    """
+    scenario = sim.engine.scenario
+    city = scenario.city(truck.city)
+    cargo_id = _truck_cargo(truck)
+    plan = sim.plans.get(cargo_id) if cargo_id else None
+    cargo = sim.cargos.get(cargo_id) if cargo_id else None
+    trip: dict = {}
+    if plan is not None and cargo is not None:
+        trip = {"origin": cargo.origin, "dest": cargo.dest}
+        if plan.origin_city != cargo.origin:
+            trip["empty_from"] = plan.origin_city
+        if truck.state == "held":
+            trip["hold_cargo_id"] = cargo_id
+            trip["pickup_at"] = plan.load_start.isoformat()
+    elif cargo_id:
+        binding = next((item for item in truck.bindings if item.cargo_id == cargo_id), None)
+        if binding is not None:
+            trip = {"origin": binding.origin, "dest": binding.dest}
+    if truck.state == "held":
+        trip["cargo_id"] = cargo_id
+    if truck.state == "free" and previous is not None and previous.startswith("in_transit:"):
+        now = sim.engine.clock.now
+        ended = [binding for binding in truck.bindings if binding.end <= now]
+        if ended:
+            trip["cargo_id"] = max(ended, key=lambda binding: binding.end).cargo_id
+    title = truck_title(
+        truck.truck_id,
+        truck.state,
+        city=city.name,
+        city_in=city.name_in,
+        origin=scenario.city(trip["origin"]).name if "origin" in trip else None,
+        dest=scenario.city(trip["dest"]).name if "dest" in trip else None,
+        empty_from=scenario.city(trip["empty_from"]).name if "empty_from" in trip else None,
+        cargo_id=cargo_id,
+        pickup=_when(trip.get("pickup_at")),
+    )
+    return title, trip

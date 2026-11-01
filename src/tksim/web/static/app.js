@@ -57,18 +57,19 @@ const DETAIL_RU = {
   kind: "вид",
   customer_id: "заказчик",
   customer_price_rub: "цена заказчика, ₽",
+  carrier_rate_rub: "ставка перевозчику, ₽",
+  margin_rub: "маржа экспедитора, ₽",
+  margin_pct: "маржа экспедитора, %",
   city: "город",
+  empty_from: "откуда порожний",
+  hold_cargo_id: "бронь на груз",
+  pickup_at: "подача",
   company_id: "компания",
   accel: "множитель",
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
-  role: "роль",
-  revenue_rub: "выручка, ₽",
-  cost_rub: "себестоимость / ставка ТК, ₽",
-  profit_rub: "прибыль, ₽",
-  cost_kind: "вид затрат",
-  cost_label: "затраты",
+  profit: "прибыль",
 };
 
 const clockEl = document.querySelector("#clock");
@@ -241,7 +242,46 @@ function when(value) {
   return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
 }
 
-function applySnapshot(next) {
+function throttle(fn, ms = 1000) {
+  let last = -Infinity;
+  let timer = null;
+  let running = false;
+  let again = false;
+  async function fire() {
+    timer = null;
+    running = true;
+    last = performance.now();
+    try {
+      await fn();
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        run();
+      }
+    }
+  }
+  function run(now = false) {
+    if (now) {
+      last = -Infinity;
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (running) {
+      again = true;
+      return;
+    }
+    if (timer === null) timer = setTimeout(fire, Math.max(0, last + ms - performance.now()));
+  }
+  return run;
+}
+
+const eventsSoon = throttle(loadEvents);
+const dialogsSoon = throttle(loadDialogs);
+const threadSoon = throttle(() => openThreadId && threadDialog.open && loadThread(openThreadId));
+const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
+
+function applySnapshot(next, live = false) {
   const previousNow = state ? state.clock.sim_now : null;
   state = next;
   if (previousNow !== next.clock.sim_now) anchorPerf = performance.now();
@@ -256,20 +296,20 @@ function applySnapshot(next) {
   renderTrips();
   renderCargos();
   fillCompanyFilter();
-  if (next.journal_seq !== journalSeq) {
+  if (next.journal_seq !== journalSeq || !live) {
     journalSeq = next.journal_seq;
-    loadEvents();
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+    eventsSoon(!live);
+    if (openCargoId && cargoDialog.open) cargoSoon(!live);
   } else if (journalRows.length === 0 && next.journal_seq > 0) {
-    loadEvents();
+    eventsSoon(!live);
   }
-  if (next.dialogs_seq !== dialogsSeq) {
+  if (next.dialogs_seq !== dialogsSeq || !live) {
     dialogsSeq = next.dialogs_seq;
-    loadDialogs();
-    if (openThreadId && threadDialog.open) loadThread(openThreadId);
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+    dialogsSoon(!live);
+    if (openThreadId && threadDialog.open) threadSoon(!live);
+    if (openCargoId && cargoDialog.open) cargoSoon(!live);
   } else if (dialogRows.length === 0 && next.dialogs_seq > 0) {
-    loadDialogs();
+    dialogsSoon(!live);
   }
 }
 
@@ -761,6 +801,11 @@ function openEvent(row) {
   eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
+    if (key === "conversation_id") continue;
+    if (key === "profit" && Array.isArray(value)) {
+      eventDetail.append(...value.map(profitRow));
+      continue;
+    }
     const wrap = document.createElement("div");
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
@@ -774,7 +819,21 @@ function openEvent(row) {
   const cargoId = row.detail && row.detail.cargo_id;
   cargoButton.hidden = !cargoId;
   cargoButton.onclick = () => openCargo(cargoId);
+  const threadButton = document.querySelector("#event-thread");
+  const conversationId = row.detail && row.detail.conversation_id;
+  threadButton.hidden = !conversationId;
+  threadButton.onclick = () => openThread(conversationId);
   if (!dialog.open) dialog.showModal();
+}
+
+function profitRow(part) {
+  const wrap = document.createElement("div");
+  const term = document.createElement("dt");
+  term.textContent = `${DETAIL_RU.profit} ${part.company_id}`;
+  const desc = document.createElement("dd");
+  desc.textContent = `${part.role_label}: выручка ${money(part.revenue_rub)} ₽, ${part.cost_label} ${money(part.cost_rub)} ₽, прибыль ${money(part.profit_rub)} ₽`;
+  wrap.append(term, desc);
+  return wrap;
 }
 
 function cargoLink(cargoId) {
@@ -868,17 +927,41 @@ async function openThread(conversationId) {
   if (!threadDialog.open) threadDialog.showModal();
 }
 
+function pollsBlock(card, open) {
+  const block = document.createElement("details");
+  block.className = "cargo-polls";
+  block.open = open;
+  const head = document.createElement("summary");
+  head.textContent = `Опросы: ${card.dialogs.length}`;
+  const list = document.createElement("ul");
+  list.replaceChildren(...card.dialogs.map((row) => {
+    const offers = card.offers.filter((offer) => offer.conversation_id === row.id);
+    const last = offers[offers.length - 1];
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "linkish";
+    button.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${last ? `${label(last.state)}${last.reason ? ` (${label(last.reason)})` : ""}` : row.status}${offers.length > 1 ? ` · раундов: ${offers.length}` : ""}`;
+    button.addEventListener("click", () => openThread(row.id));
+    item.append(button);
+    return item;
+  }));
+  block.append(head, list);
+  return block;
+}
+
 async function loadCargo(cargoId) {
   const response = await fetch(`/api/cargos/${cargoId}`);
   if (!response.ok) return;
   const card = await response.json();
+  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
   document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
   const life = document.querySelector("#cargo-life");
   const lines = [
     `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
-    `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`).join("; ") || "нет"}.`,
+    pollsBlock(card, pollsOpen),
     `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
     ...(card.deal && card.deal.money && card.deal.money.length
@@ -893,7 +976,8 @@ async function loadCargo(cargoId) {
   ];
   life.replaceChildren(...lines.map((line) => {
     const item = document.createElement("li");
-    item.textContent = line;
+    if (typeof line === "string") item.textContent = line;
+    else item.append(line);
     return item;
   }));
   const eventLinks = document.querySelector("#cargo-events");
@@ -902,7 +986,7 @@ async function loadCargo(cargoId) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "linkish";
-    button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
+    button.textContent = `${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}`;
     button.addEventListener("click", () => openEvent(row));
     item.append(button);
     return item;
@@ -998,9 +1082,9 @@ if (typeof ResizeObserver !== "undefined") {
   }
 }
 
-filterCompany.addEventListener("change", loadEvents);
-filterType.addEventListener("change", loadEvents);
-dialogCompany.addEventListener("change", loadDialogs);
+filterCompany.addEventListener("change", () => eventsSoon(true));
+filterType.addEventListener("change", () => eventsSoon(true));
+dialogCompany.addEventListener("change", () => dialogsSoon(true));
 document.querySelector("#event-close").addEventListener("click", () => dialog.close());
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => {
@@ -1020,5 +1104,5 @@ fetch("/api/state")
   .then((payload) => {
     applySnapshot(payload);
     const source = new EventSource("/api/stream");
-    source.onmessage = (event) => applySnapshot(JSON.parse(event.data));
+    source.onmessage = (event) => applySnapshot(JSON.parse(event.data), true);
   });
