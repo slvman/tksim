@@ -52,7 +52,8 @@ class FixtureRateProvider(RateProvider):
             raise ValueError("ladder fixture source must be average_prices")
         if document.get("vat_basis") != "without_vat":
             raise ValueError("rate fixture must be without_vat")
-        self._demo = True
+        self.demo = True
+        self.captured_on = None
         self._body = str(document.get("body_type") or "tent")
         self._rows: dict[tuple[int, int], dict] = {}
         for row in document["lanes"]:

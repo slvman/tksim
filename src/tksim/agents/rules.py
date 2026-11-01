@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from tksim.money import rubles
 
-def offer_rate(price_rub: float, margin_pct: float) -> float:
-    return price_rub * (1 - margin_pct / 100)
+
+def offer_rate(price_rub: float, margin_pct: float) -> int:
+    return rubles(price_rub * (1 - margin_pct / 100))
 
 
 def starting_margin_pct(
@@ -37,8 +39,8 @@ def deadline_seconds(accel: int, sim_minutes: int, real_floor_seconds: int) -> i
     return max(sim_minutes * 60, real_floor_seconds * accel)
 
 
-def cost_rub(average_rub: float, factor: float) -> float:
-    return average_rub * factor
+def cost_rub(average_rub: float, factor: float) -> int:
+    return rubles(average_rub * factor)
 
 
 def _reaches(value: float, threshold: float) -> bool:
