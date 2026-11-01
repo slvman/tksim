@@ -1,0 +1,823 @@
+{
+  "demo": false,
+  "source": "average_prices",
+  "vat_basis": "without_vat",
+  "body_type": "tent",
+  "tonnage_t": 20,
+  "volume_m3": 82,
+  "captured_on": "2026-11-01",
+  "note": "POST /priceline/license/v1/average_prices, 20 т, тент, без НДС. 82 м³ — объём машины сценария, в запрос API не входит.",
+  "lanes": [
+    {
+      "from_city_id": 3611,
+      "to_city_id": 1,
+      "average_rub_per_km": 112.8,
+      "upper_rub_per_km": 134.0,
+      "bottom_rub_per_km": 82.4,
+      "average_rub": 79750,
+      "distance_km": 707.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 135,
+      "average_rub_per_km": 139.2,
+      "upper_rub_per_km": 160.3,
+      "bottom_rub_per_km": 118.3,
+      "average_rub": 60550,
+      "distance_km": 435.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 80,
+      "average_rub_per_km": 124.0,
+      "upper_rub_per_km": 136.5,
+      "bottom_rub_per_km": 104.9,
+      "average_rub": 102920,
+      "distance_km": 830.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 220,
+      "average_rub_per_km": 109.1,
+      "upper_rub_per_km": 119.0,
+      "bottom_rub_per_km": 92.3,
+      "average_rub": 118810,
+      "distance_km": 1089.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 40,
+      "average_rub_per_km": 121.2,
+      "upper_rub_per_km": 135.9,
+      "bottom_rub_per_km": 102.6,
+      "average_rub": 62900,
+      "distance_km": 519.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 200,
+      "average_rub_per_km": 121.8,
+      "upper_rub_per_km": 138.3,
+      "bottom_rub_per_km": 104.1,
+      "average_rub": 131540,
+      "distance_km": 1080.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 120,
+      "average_rub_per_km": 120.0,
+      "upper_rub_per_km": 136.4,
+      "bottom_rub_per_km": 96.7,
+      "average_rub": 162000,
+      "distance_km": 1350.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 36,
+      "average_rub_per_km": 110.6,
+      "upper_rub_per_km": 124.8,
+      "bottom_rub_per_km": 94.1,
+      "average_rub": 107610,
+      "distance_km": 973.0
+    },
+    {
+      "from_city_id": 3611,
+      "to_city_id": 290,
+      "average_rub_per_km": 160.5,
+      "upper_rub_per_km": 201.3,
+      "bottom_rub_per_km": 123.1,
+      "average_rub": 42850,
+      "distance_km": 267.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 3611,
+      "average_rub_per_km": 81.7,
+      "upper_rub_per_km": 99.9,
+      "bottom_rub_per_km": 68.2,
+      "average_rub": 57840,
+      "distance_km": 708.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 135,
+      "average_rub_per_km": 83.1,
+      "upper_rub_per_km": 93.6,
+      "bottom_rub_per_km": 60.8,
+      "average_rub": 94240,
+      "distance_km": 1134.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 80,
+      "average_rub_per_km": 95.7,
+      "upper_rub_per_km": 103.6,
+      "bottom_rub_per_km": 72.1,
+      "average_rub": 146330,
+      "distance_km": 1529.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 220,
+      "average_rub_per_km": 85.6,
+      "upper_rub_per_km": 95.3,
+      "bottom_rub_per_km": 72.9,
+      "average_rub": 153050,
+      "distance_km": 1788.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 40,
+      "average_rub_per_km": 72.6,
+      "upper_rub_per_km": 80.4,
+      "bottom_rub_per_km": 61.1,
+      "average_rub": 89300,
+      "distance_km": 1230.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 200,
+      "average_rub_per_km": 101.2,
+      "upper_rub_per_km": 110.1,
+      "bottom_rub_per_km": 81.5,
+      "average_rub": 181250,
+      "distance_km": 1791.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 120,
+      "average_rub_per_km": 99.5,
+      "upper_rub_per_km": 112.1,
+      "bottom_rub_per_km": 82.5,
+      "average_rub": 204970,
+      "distance_km": 2060.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 36,
+      "average_rub_per_km": 84.5,
+      "upper_rub_per_km": 92.6,
+      "bottom_rub_per_km": 70.8,
+      "average_rub": 142300,
+      "distance_km": 1684.0
+    },
+    {
+      "from_city_id": 1,
+      "to_city_id": 290,
+      "average_rub_per_km": 73.7,
+      "upper_rub_per_km": 82.3,
+      "bottom_rub_per_km": 60.2,
+      "average_rub": 62420,
+      "distance_km": 847.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 3611,
+      "average_rub_per_km": 98.2,
+      "upper_rub_per_km": 113.3,
+      "bottom_rub_per_km": 80.5,
+      "average_rub": 42720,
+      "distance_km": 435.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 1,
+      "average_rub_per_km": 74.8,
+      "upper_rub_per_km": 87.1,
+      "bottom_rub_per_km": 61.8,
+      "average_rub": 84820,
+      "distance_km": 1134.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 80,
+      "average_rub_per_km": 130.7,
+      "upper_rub_per_km": 147.8,
+      "bottom_rub_per_km": 110.6,
+      "average_rub": 57510,
+      "distance_km": 440.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 220,
+      "average_rub_per_km": 115.5,
+      "upper_rub_per_km": 132.3,
+      "bottom_rub_per_km": 98.7,
+      "average_rub": 80730,
+      "distance_km": 699.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 40,
+      "average_rub_per_km": 95.5,
+      "upper_rub_per_km": 105.9,
+      "bottom_rub_per_km": 79.8,
+      "average_rub": 69910,
+      "distance_km": 732.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 200,
+      "average_rub_per_km": 97.8,
+      "upper_rub_per_km": 106.4,
+      "bottom_rub_per_km": 88.2,
+      "average_rub": 126460,
+      "distance_km": 1293.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 120,
+      "average_rub_per_km": 103.0,
+      "upper_rub_per_km": 113.5,
+      "bottom_rub_per_km": 88.1,
+      "average_rub": 160890,
+      "distance_km": 1562.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 36,
+      "average_rub_per_km": 100.4,
+      "upper_rub_per_km": 105.0,
+      "bottom_rub_per_km": 93.6,
+      "average_rub": 99200,
+      "distance_km": 988.0
+    },
+    {
+      "from_city_id": 135,
+      "to_city_id": 290,
+      "average_rub_per_km": 118.9,
+      "upper_rub_per_km": 140.1,
+      "bottom_rub_per_km": 70.7,
+      "average_rub": 44830,
+      "distance_km": 377.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 3611,
+      "average_rub_per_km": 61.3,
+      "upper_rub_per_km": 66.5,
+      "bottom_rub_per_km": 49.9,
+      "average_rub": 50880,
+      "distance_km": 830.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 1,
+      "average_rub_per_km": 70.1,
+      "upper_rub_per_km": 80.3,
+      "bottom_rub_per_km": 56.0,
+      "average_rub": 107110,
+      "distance_km": 1528.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 135,
+      "average_rub_per_km": 83.4,
+      "upper_rub_per_km": 96.1,
+      "bottom_rub_per_km": 60.1,
+      "average_rub": 36610,
+      "distance_km": 439.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 220,
+      "average_rub_per_km": 127.0,
+      "upper_rub_per_km": 143.4,
+      "bottom_rub_per_km": 93.4,
+      "average_rub": 45970,
+      "distance_km": 362.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 40,
+      "average_rub_per_km": 62.7,
+      "upper_rub_per_km": 67.8,
+      "bottom_rub_per_km": 49.8,
+      "average_rub": 67970,
+      "distance_km": 1084.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 200,
+      "average_rub_per_km": 95.1,
+      "upper_rub_per_km": 103.9,
+      "bottom_rub_per_km": 71.8,
+      "average_rub": 146260,
+      "distance_km": 1538.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 120,
+      "average_rub_per_km": 78.3,
+      "upper_rub_per_km": 88.6,
+      "bottom_rub_per_km": 67.5,
+      "average_rub": 141490,
+      "distance_km": 1807.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 36,
+      "average_rub_per_km": 84.0,
+      "upper_rub_per_km": 96.4,
+      "bottom_rub_per_km": 66.0,
+      "average_rub": 88120,
+      "distance_km": 1049.0
+    },
+    {
+      "from_city_id": 80,
+      "to_city_id": 290,
+      "average_rub_per_km": 74.3,
+      "upper_rub_per_km": 84.5,
+      "bottom_rub_per_km": 42.6,
+      "average_rub": 66350,
+      "distance_km": 893.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 3611,
+      "average_rub_per_km": 66.0,
+      "upper_rub_per_km": 72.7,
+      "bottom_rub_per_km": 41.2,
+      "average_rub": 71940,
+      "distance_km": 1090.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 1,
+      "average_rub_per_km": 62.8,
+      "upper_rub_per_km": 66.9,
+      "bottom_rub_per_km": 54.1,
+      "average_rub": 112350,
+      "distance_km": 1789.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 135,
+      "average_rub_per_km": 62.7,
+      "upper_rub_per_km": 71.5,
+      "bottom_rub_per_km": 49.8,
+      "average_rub": 43890,
+      "distance_km": 700.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 80,
+      "average_rub_per_km": 106.8,
+      "upper_rub_per_km": 127.5,
+      "bottom_rub_per_km": 85.5,
+      "average_rub": 38660,
+      "distance_km": 362.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 40,
+      "average_rub_per_km": 59.1,
+      "upper_rub_per_km": 66.7,
+      "bottom_rub_per_km": 34.4,
+      "average_rub": 55790,
+      "distance_km": 944.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 200,
+      "average_rub_per_km": 77.0,
+      "upper_rub_per_km": 86.5,
+      "bottom_rub_per_km": 67.8,
+      "average_rub": 98100,
+      "distance_km": 1274.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 120,
+      "average_rub_per_km": 76.0,
+      "upper_rub_per_km": 86.0,
+      "bottom_rub_per_km": 60.5,
+      "average_rub": 117270,
+      "distance_km": 1543.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 36,
+      "average_rub_per_km": 75.4,
+      "upper_rub_per_km": 96.7,
+      "bottom_rub_per_km": 62.0,
+      "average_rub": 60770,
+      "distance_km": 806.0
+    },
+    {
+      "from_city_id": 220,
+      "to_city_id": 290,
+      "average_rub_per_km": 60.9,
+      "upper_rub_per_km": 64.5,
+      "bottom_rub_per_km": 54.5,
+      "average_rub": 70280,
+      "distance_km": 1154.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 3611,
+      "average_rub_per_km": 97.7,
+      "upper_rub_per_km": 105.6,
+      "bottom_rub_per_km": 70.3,
+      "average_rub": 50710,
+      "distance_km": 519.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 1,
+      "average_rub_per_km": 80.5,
+      "upper_rub_per_km": 96.5,
+      "bottom_rub_per_km": 54.1,
+      "average_rub": 99020,
+      "distance_km": 1230.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 135,
+      "average_rub_per_km": 90.1,
+      "upper_rub_per_km": 97.0,
+      "bottom_rub_per_km": 82.5,
+      "average_rub": 65860,
+      "distance_km": 731.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 80,
+      "average_rub_per_km": 71.8,
+      "upper_rub_per_km": 86.9,
+      "bottom_rub_per_km": 56.0,
+      "average_rub": 77830,
+      "distance_km": 1084.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 220,
+      "average_rub_per_km": 94.3,
+      "upper_rub_per_km": 104.8,
+      "bottom_rub_per_km": 75.8,
+      "average_rub": 90150,
+      "distance_km": 956.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 200,
+      "average_rub_per_km": 133.0,
+      "upper_rub_per_km": 152.9,
+      "bottom_rub_per_km": 107.7,
+      "average_rub": 75280,
+      "distance_km": 566.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 120,
+      "average_rub_per_km": 118.8,
+      "upper_rub_per_km": 130.3,
+      "bottom_rub_per_km": 101.2,
+      "average_rub": 99200,
+      "distance_km": 835.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 36,
+      "average_rub_per_km": 100.6,
+      "upper_rub_per_km": 114.3,
+      "bottom_rub_per_km": 85.3,
+      "average_rub": 59150,
+      "distance_km": 588.0
+    },
+    {
+      "from_city_id": 40,
+      "to_city_id": 290,
+      "average_rub_per_km": 85.0,
+      "upper_rub_per_km": 97.1,
+      "bottom_rub_per_km": 48.9,
+      "average_rub": 66470,
+      "distance_km": 782.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 3611,
+      "average_rub_per_km": 45.1,
+      "upper_rub_per_km": 52.1,
+      "bottom_rub_per_km": 29.2,
+      "average_rub": 48710,
+      "distance_km": 1080.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 1,
+      "average_rub_per_km": 68.7,
+      "upper_rub_per_km": 74.3,
+      "bottom_rub_per_km": 48.1,
+      "average_rub": 123040,
+      "distance_km": 1791.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 135,
+      "average_rub_per_km": 62.7,
+      "upper_rub_per_km": 66.0,
+      "bottom_rub_per_km": 50.9,
+      "average_rub": 81070,
+      "distance_km": 1293.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 80,
+      "average_rub_per_km": 49.5,
+      "upper_rub_per_km": 57.1,
+      "bottom_rub_per_km": 41.0,
+      "average_rub": 76080,
+      "distance_km": 1537.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 220,
+      "average_rub_per_km": 63.5,
+      "upper_rub_per_km": 72.3,
+      "bottom_rub_per_km": 47.8,
+      "average_rub": 80900,
+      "distance_km": 1274.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 40,
+      "average_rub_per_km": 43.7,
+      "upper_rub_per_km": 51.8,
+      "bottom_rub_per_km": 32.0,
+      "average_rub": 24780,
+      "distance_km": 567.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 120,
+      "average_rub_per_km": 144.8,
+      "upper_rub_per_km": 165.0,
+      "bottom_rub_per_km": 100.6,
+      "average_rub": 39680,
+      "distance_km": 274.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 36,
+      "average_rub_per_km": 73.1,
+      "upper_rub_per_km": 87.2,
+      "bottom_rub_per_km": 57.5,
+      "average_rub": 34650,
+      "distance_km": 474.0
+    },
+    {
+      "from_city_id": 200,
+      "to_city_id": 290,
+      "average_rub_per_km": 49.4,
+      "upper_rub_per_km": 53.1,
+      "bottom_rub_per_km": 40.8,
+      "average_rub": 66340,
+      "distance_km": 1343.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 3611,
+      "average_rub_per_km": 44.9,
+      "upper_rub_per_km": 72.7,
+      "bottom_rub_per_km": 30.4,
+      "average_rub": 60620,
+      "distance_km": 1350.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 1,
+      "average_rub_per_km": 59.6,
+      "upper_rub_per_km": 71.5,
+      "bottom_rub_per_km": 44.2,
+      "average_rub": 122840,
+      "distance_km": 2061.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 135,
+      "average_rub_per_km": 43.8,
+      "upper_rub_per_km": 46.1,
+      "bottom_rub_per_km": 41.3,
+      "average_rub": 68420,
+      "distance_km": 1562.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 80,
+      "average_rub_per_km": 47.3,
+      "upper_rub_per_km": 54.8,
+      "bottom_rub_per_km": 35.4,
+      "average_rub": 85470,
+      "distance_km": 1807.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 220,
+      "average_rub_per_km": 53.1,
+      "upper_rub_per_km": 59.7,
+      "bottom_rub_per_km": 46.9,
+      "average_rub": 81990,
+      "distance_km": 1544.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 40,
+      "average_rub_per_km": 40.6,
+      "upper_rub_per_km": 49.0,
+      "bottom_rub_per_km": 29.2,
+      "average_rub": 33980,
+      "distance_km": 837.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 200,
+      "average_rub_per_km": 106.6,
+      "upper_rub_per_km": 122.5,
+      "bottom_rub_per_km": 88.7,
+      "average_rub": 29320,
+      "distance_km": 275.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 36,
+      "average_rub_per_km": 66.7,
+      "upper_rub_per_km": 81.7,
+      "bottom_rub_per_km": 42.8,
+      "average_rub": 47490,
+      "distance_km": 712.0
+    },
+    {
+      "from_city_id": 120,
+      "to_city_id": 290,
+      "average_rub_per_km": 40.5,
+      "upper_rub_per_km": 44.4,
+      "bottom_rub_per_km": 38.6,
+      "average_rub": 65330,
+      "distance_km": 1613.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 3611,
+      "average_rub_per_km": 59.4,
+      "upper_rub_per_km": 85.0,
+      "bottom_rub_per_km": 40.4,
+      "average_rub": 57800,
+      "distance_km": 973.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 1,
+      "average_rub_per_km": 80.1,
+      "upper_rub_per_km": 84.8,
+      "bottom_rub_per_km": 62.9,
+      "average_rub": 134810,
+      "distance_km": 1683.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 135,
+      "average_rub_per_km": 67.5,
+      "upper_rub_per_km": 71.8,
+      "bottom_rub_per_km": 59.6,
+      "average_rub": 66690,
+      "distance_km": 988.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 80,
+      "average_rub_per_km": 89.8,
+      "upper_rub_per_km": 98.7,
+      "bottom_rub_per_km": 72.8,
+      "average_rub": 94200,
+      "distance_km": 1049.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 220,
+      "average_rub_per_km": 89.3,
+      "upper_rub_per_km": 99.5,
+      "bottom_rub_per_km": 75.0,
+      "average_rub": 72070,
+      "distance_km": 807.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 40,
+      "average_rub_per_km": 74.2,
+      "upper_rub_per_km": 87.8,
+      "bottom_rub_per_km": 55.2,
+      "average_rub": 42810,
+      "distance_km": 577.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 200,
+      "average_rub_per_km": 114.6,
+      "upper_rub_per_km": 134.5,
+      "bottom_rub_per_km": 97.0,
+      "average_rub": 54210,
+      "distance_km": 473.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 120,
+      "average_rub_per_km": 110.1,
+      "upper_rub_per_km": 123.4,
+      "bottom_rub_per_km": 81.7,
+      "average_rub": 81690,
+      "distance_km": 742.0
+    },
+    {
+      "from_city_id": 36,
+      "to_city_id": 290,
+      "average_rub_per_km": 54.9,
+      "upper_rub_per_km": 63.5,
+      "bottom_rub_per_km": 49.6,
+      "average_rub": 67860,
+      "distance_km": 1236.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 3611,
+      "average_rub_per_km": 122.8,
+      "upper_rub_per_km": 142.4,
+      "bottom_rub_per_km": 105.4,
+      "average_rub": 32910,
+      "distance_km": 268.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 1,
+      "average_rub_per_km": 90.9,
+      "upper_rub_per_km": 106.4,
+      "bottom_rub_per_km": 76.3,
+      "average_rub": 76990,
+      "distance_km": 847.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 135,
+      "average_rub_per_km": 115.6,
+      "upper_rub_per_km": 128.1,
+      "bottom_rub_per_km": 78.8,
+      "average_rub": 43470,
+      "distance_km": 376.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 80,
+      "average_rub_per_km": 97.8,
+      "upper_rub_per_km": 110.1,
+      "bottom_rub_per_km": 77.3,
+      "average_rub": 87340,
+      "distance_km": 893.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 220,
+      "average_rub_per_km": 96.0,
+      "upper_rub_per_km": 100.5,
+      "bottom_rub_per_km": 88.8,
+      "average_rub": 110690,
+      "distance_km": 1153.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 40,
+      "average_rub_per_km": 95.4,
+      "upper_rub_per_km": 104.7,
+      "bottom_rub_per_km": 82.1,
+      "average_rub": 74700,
+      "distance_km": 783.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 200,
+      "average_rub_per_km": 97.4,
+      "upper_rub_per_km": 109.8,
+      "bottom_rub_per_km": 84.2,
+      "average_rub": 130910,
+      "distance_km": 1344.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 120,
+      "average_rub_per_km": 107.0,
+      "upper_rub_per_km": 112.8,
+      "bottom_rub_per_km": 98.9,
+      "average_rub": 172700,
+      "distance_km": 1614.0
+    },
+    {
+      "from_city_id": 290,
+      "to_city_id": 36,
+      "average_rub_per_km": 122.9,
+      "upper_rub_per_km": 126.0,
+      "bottom_rub_per_km": 119.9,
+      "average_rub": 152030,
+      "distance_km": 1237.0
+    }
+  ],
+  "missing": []
+}

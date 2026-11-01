@@ -52,9 +52,16 @@ def test_second_launch_starts_clean(tmp_path, monkeypatch):
         assert client.get("/api/state").json()["clock"]["sim_now"] == START
 
 
+<<<<<<< HEAD
 def test_state_lists_world(tmp_path, monkeypatch):
     # Пустой каталог → демо-ставки; не зависит от data/average_prices_*.json в репо.
     _force_rates_dir(monkeypatch, tmp_path / "empty-rates")
+=======
+def test_state_lists_world(tmp_path):
+    from tksim.rates.snapshot import open_default_provider, rates_status
+
+    expected = rates_status(open_default_provider())
+>>>>>>> origin/main
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         health = client.get("/health")
@@ -65,9 +72,9 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert 'id="map"' in page.text
         state = client.get("/api/state").json()
         assert state["bus_mode"] == "local"
-        assert state["rates"] == "demo"
-        assert state["rates_label"] == "демо-ставки"
-        assert state["rates_captured_on"] is None
+        assert state["rates"] == expected["kind"]
+        assert state["rates_label"] == expected["label"]
+        assert state["rates_captured_on"] == expected["captured_on"]
         assert 'id="bus-label"' in page.text
         assert "rates_label" in client.get("/static/app.js").text
         assert state["clock"]["accel"] == 600

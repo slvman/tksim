@@ -5,6 +5,7 @@ description = "Эмулятор транспортных компаний"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "certifi>=2024.8.30",
     "fastapi>=0.162.0",
     "uvicorn>=0.54.0",
 ]
