@@ -182,3 +182,62 @@ def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: Wo
     assert deal.carrier_id == "ТК3" and deal.carrier_rate_rub == 10_500
     assert sim.negotiations[cargo.cargo_id].margin_pct == 15
     assert max(offer.round for offer in sim.offers.values()) == 2
+
+
+def _rising(engine: WorldEngine, *, created_at, price: float) -> tuple[WorldSim, object]:
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim._targets = lambda forwarder_id, cargo: ["ТК1"]
+    cargo = _cargo(
+        engine.clock.now,
+        cargo_id="C-CNT",
+        created_at=created_at,
+        price_rub=price,
+        ladder=Ladder(average_rub=10_000, step_pct=5, start_rub=price, ceiling_rub=20_000),
+    )
+    sim.add_cargo(cargo)
+    return sim, cargo
+
+
+def _cargo_offers(sim: WorldSim) -> list[tuple[object, int]]:
+    return [
+        (message.sim_at, message.envelope["rate_rub"])
+        for message in sim.bus.messages.values()
+        if message.envelope and message.envelope.get("type") == "offer" and message.envelope["cargo_id"] == "C-CNT"
+    ]
+
+
+def test_counter_rate_goes_out_once_the_cargo_price_makes_it_acceptable(engine: WorldEngine) -> None:
+    start = engine.clock.now
+    sim, cargo = _rising(engine, created_at=start, price=10_000)
+    sim._settle()
+    assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_000
+
+    sim.run_until(start + timedelta(hours=8))
+    assert [rate for _at, rate in _cargo_offers(sim)] == [8_500, 9_000, 9_900, 10_800, 11_000]
+    assert _cargo_offers(sim)[-1][0] == start + timedelta(hours=5)
+    assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_000
+
+
+def test_round_rate_does_not_jump_over_a_known_counter_rate(engine: WorldEngine) -> None:
+    start = engine.clock.now
+    sim, cargo = _rising(engine, created_at=start - timedelta(minutes=30), price=11_000)
+    sim._settle()
+    assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_000
+
+    sim.run_until(start + timedelta(hours=4))
+    assert [rate for _at, rate in _cargo_offers(sim)] == [9_350, 10_350, 11_000]
+    assert _cargo_offers(sim)[-1][0] == start + timedelta(minutes=150)
+    assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_000
+
+
+def test_counter_rate_is_remembered_after_a_no_truck_answer(engine: WorldEngine) -> None:
+    sim, cargo = _sim(engine, price=12_500)
+    sim._settle()
+    negotiation = sim.negotiations[cargo.cargo_id]
+    counter = next(offer for offer in sim.offers.values() if offer.round == 2)
+    assert counter.rate_rub == 11_000
+    sim._decline(counter, "no_truck")
+
+    cargo.price_rub = 13_000
+    sim._send_round("Эксп1", cargo, negotiation)
+    assert [rate for _at, rate in _cargo_offers(sim)][-1] == 11_000
