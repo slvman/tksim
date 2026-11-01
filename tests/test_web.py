@@ -279,6 +279,28 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
 
 
+def test_cargo_card_polls_collapsed(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        head = client.get("/api/dialogs").json()[0]
+        card = client.get(f"/api/cargos/{head['cargo_id']}").json()
+        assert len(card["dialogs"]) >= 1
+        assert all(offer["conversation_id"] for offer in card["offers"])
+        for name, caption in (("app.js", "Опросы: "), ("company.js", "опросы: ")):
+            js = client.get(f"/static/{name}").text
+            block = js[js.index("function pollsBlock(") : js.index("\n}\n", js.index("function pollsBlock("))]
+            assert 'createElement("details")' in block
+            assert "block.open = open;" in block
+            assert f"`{caption}${{card.dialogs.length}}`" in block
+            assert "pollsBlock(card, pollsOpen)" in js
+            assert "cargoDialog.open && openCargoId === cargoId" in js
+            assert "Предложения: ${card.offers" not in js
+        css = client.get("/static/app.css").text
+        assert ".cargo-polls summary" in css
+
+
 def test_company_page_and_api(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:

@@ -399,7 +399,34 @@ async function openThread(id) {
   renderChat(document.querySelector("#thread-messages"), id, detail.messages, companyId);
 }
 
+function pollsBlock(card, open) {
+  const block = document.createElement("details");
+  block.className = "cargo-polls";
+  block.open = open;
+  const head = document.createElement("summary");
+  head.textContent = `опросы: ${card.dialogs.length}`;
+  const list = document.createElement("ul");
+  list.replaceChildren(
+    ...card.dialogs.map((row) => {
+      const offers = card.offers
+        .filter((offer) => offer.conversation_id === row.id)
+        .map((offer) => `${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`);
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      button.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${offers.join(", ") || row.status}`;
+      button.addEventListener("click", () => openThread(row.id));
+      item.append(button);
+      return item;
+    }),
+  );
+  block.append(head, list);
+  return block;
+}
+
 async function openCargo(cargoId) {
+  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
   const response = await fetch(`/api/cargos/${encodeURIComponent(cargoId)}`);
   if (!response.ok) return;
@@ -419,12 +446,13 @@ async function openCargo(cargoId) {
           return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark})`;
         })
       : []),
-    `опросы: ${card.dialogs.length}`,
+    pollsBlock(card, pollsOpen),
     card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}` : null,
   ]) {
     if (!bit) continue;
     const item = document.createElement("li");
-    item.textContent = bit;
+    if (typeof bit === "string") item.textContent = bit;
+    else item.append(bit);
     life.append(item);
   }
   const events = document.querySelector("#cargo-events");
