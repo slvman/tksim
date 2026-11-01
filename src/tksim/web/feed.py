@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from tksim.bus.envelope import PREFIX
-from tksim.sim.runner import WorldSim
+from tksim.sim.runner import LIVE_STATES, WorldSim
 
 
 def dialogs_seq(sim: WorldSim) -> int:
@@ -99,14 +99,17 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
         for offer in sim.offers.values()
         if offer.cargo_id == cargo_id
     ]
-    holds = [
+    # Машины-кандидаты готовых ТК: до подтверждения перевозки это не бронь.
+    ready = [
         {
-            "offer_id": offer_id,
-            "truck_id": plan.truck_id,
-            "load_start": plan.load_start.isoformat(),
+            "offer_id": offer.offer_id,
+            "carrier_id": offer.carrier_id,
+            "truck_id": offer.truck_id,
+            "state": offer.state,
+            "eta_pickup": None if offer.eta is None else offer.eta.isoformat(),
         }
-        for offer_id, plan in sim.reservations.items()
-        if plan.cargo_id == cargo_id
+        for offer in sim.offers.values()
+        if offer.cargo_id == cargo_id and offer.state in LIVE_STATES
     ]
     deal = sim.deals.get(cargo_id)
     plan = sim.plans.get(cargo_id)
@@ -127,7 +130,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
         "load_to": cargo.load_to.isoformat(),
         "deliver_by": cargo.deliver_by.isoformat(),
         "offers": offers,
-        "holds": holds,
+        "ready": ready,
         "claims": [
             {
                 "company_id": claim.company_id,

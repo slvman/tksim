@@ -13,7 +13,9 @@ STATUS_RU = {
     "delivered": "доставлен",
     "expired": "снят",
     "sent": "отправлено",
-    "accepted": "принято",
+    "ready": "готов",
+    "proposed": "предложение сделки",
+    "agreed": "подтверждение перевозки",
     "declined": "отказ",
     "confirmed": "подтверждено",
     "released": "снято",
@@ -39,13 +41,14 @@ REASON_RU = {
     "late": "не успеть",
     "low_rate": "низкая ставка",
     "reserved_own": "оставлена под свой груз",
-    "hold_expired": "истекла бронь",
+    "truck_busy": "машина занята",
     "expired": "срок вышел",
 }
 
 ENVELOPE_RU = {
     "offer": "предложение",
-    "accept": "принятие",
+    "propose_deal": "предложение сделки",
+    "deal_confirm": "подтверждение перевозки",
     "decline": "отказ",
     "scheduled": "назначение",
     "release": "снятие",
