@@ -459,3 +459,56 @@ def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
         assert rows[0]["id"] == mine[0]["id"]
         client.post("/api/sim/reset")
         assert client.get("/api/events", params={"type": "offer"}).json() == []
+
+
+def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
+    from test_phase1_sim import _cargo
+    from tksim.sim.runner import _money
+
+    app = create_app(db_path=tmp_path / "booking.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        sim = session.sim
+        sim._targets = lambda forwarder_id, cargo: ["ТК1"]
+
+        def counts(company_id):
+            row = next(r for r in client.get("/api/state").json()["companies"] if r["id"] == company_id)
+            return row["counts"]["open_cargos"], row["counts"]["active_trips"]
+
+        def offer_rows():
+            rows = client.get("/api/events", params={"type": "offer", "limit": 500}).json()
+            return [row for row in rows if row["detail"]["cargo_id"] == "C-WEB"]
+
+        base_open, base_trips = counts("Эксп1")
+        carrier_trips = counts("ТК1")[1]
+        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-WEB", price_rub=20_000.0))
+        sim._forwarders()
+        titles = []
+        for step in (sim._carriers, sim._forwarders, sim._carriers, sim._forwarders):
+            step()
+            session._capture()
+            rows = offer_rows()
+            assert len(rows) == 1
+            titles.append(rows[0]["title"])
+            if step is sim._carriers and titles[-1].endswith(": готов"):
+                assert counts("Эксп1") == (base_open + 1, base_trips)
+                card = client.get("/api/cargos/C-WEB").json()
+                assert [row["carrier_id"] for row in card["ready"]] == ["ТК1"]
+                assert card["ready"][0]["truck_id"] and card["deal"] is None
+                assert "holds" not in card
+        prefix = "Предложение Эксп1 → ТК1 · C-WEB: "
+        assert titles == [prefix + "готов", prefix + "предложение сделки", prefix + "подтверждение перевозки", prefix + "подтверждено"]
+        assert counts("Эксп1") == (base_open, base_trips + 1)
+        assert counts("ТК1")[1] == carrier_trips + 1
+        card = client.get("/api/cargos/C-WEB").json()
+        assert card["ready"] == [] and card["deal"]["carrier_id"] == "ТК1"
+        dialog = next(row for row in client.get("/api/dialogs", params={"cargo": "C-WEB"}).json())
+        assert dialog["last_type"] == "scheduled"
+        texts = [m["text"] for m in client.get(f"/api/dialogs/{dialog['id']}").json()["messages"]]
+        assert texts[0].startswith("Груз C-WEB ")
+        assert texts[1].startswith("Готов, машина ТК1-")
+        assert texts[2:] == [
+            f"Предлагаю заключить сделку по ставке {_money(card['deal']['rate_rub'])} ₽.",
+            "Подтверждаю перевозку.",
+            f"Рейс назначен, сделка {card['deal']['id']}.",
+        ]
