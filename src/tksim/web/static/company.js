@@ -346,6 +346,7 @@ function openEvent(row) {
   const detail = document.querySelector("#event-detail");
   detail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
+    if (key === "conversation_id") continue;
     const wrap = document.createElement("div");
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;

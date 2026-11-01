@@ -724,6 +724,7 @@ function openEvent(row) {
   eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
+    if (key === "conversation_id") continue;
     const wrap = document.createElement("div");
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
