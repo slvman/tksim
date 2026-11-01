@@ -72,6 +72,8 @@ def test_delivered_row_carries_profit_for_both_deal_kinds(tmp_path):
         card = client.get(f"/api/cargos/{cargo_id}").json()
         assert not any(row["type"] == "profit" for row in card["events"])
         assert any(". Прибыль: " in row["title"] for row in card["events"])
+        tail = delivered[cargo_id]["title"].split(": доставлен", 1)[1]
+        assert any(row.get("card_title") == f"Доставлен{tail}" for row in card["events"])
         carrier_events = client.get("/api/events", params={"company": sim.deals[cargo_id].carrier_id, "limit": 2000}).json()
         assert any(row["id"] == delivered[cargo_id]["id"] for row in carrier_events)
 

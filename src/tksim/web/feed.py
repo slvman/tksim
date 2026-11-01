@@ -258,8 +258,6 @@ def _card_title(row: dict) -> str:
         if detail["state"] == "free" and detail.get("city"):
             text += f" · {detail['city']}"
         return text
-    if row["type"] == "profit":
-        return f"Прибыль {detail['company_id']}: {detail['profit_rub']} ₽"
     return row["title"]
 
 
