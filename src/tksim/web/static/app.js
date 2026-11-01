@@ -829,17 +829,6 @@ async function loadCargo(cargoId) {
     item.textContent = line;
     return item;
   }));
-  const dialogLinks = document.querySelector("#cargo-dialogs");
-  dialogLinks.replaceChildren(...card.dialogs.map((row) => {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "linkish";
-    button.textContent = `${row.id} ${row.forwarder_id}–${row.carrier_id} · ${row.status}`;
-    button.addEventListener("click", () => openThread(row.id));
-    item.append(button);
-    return item;
-  }));
   const eventLinks = document.querySelector("#cargo-events");
   eventLinks.replaceChildren(...card.events.slice(0, 12).map((row) => {
     const item = document.createElement("li");

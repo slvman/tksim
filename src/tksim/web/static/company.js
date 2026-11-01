@@ -401,6 +401,7 @@ async function openCargo(cargoId) {
           return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark})`;
         })
       : []),
+    `опросы: ${card.dialogs.length}`,
     card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}` : null,
   ]) {
     if (!bit) continue;
@@ -408,19 +409,6 @@ async function openCargo(cargoId) {
     item.textContent = bit;
     life.append(item);
   }
-  const dialogs = document.querySelector("#cargo-dialogs");
-  dialogs.replaceChildren(
-    ...card.dialogs.map((row) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "linkish";
-      button.textContent = `${row.id} ${row.forwarder_id}–${row.carrier_id} · ${row.status}`;
-      button.addEventListener("click", () => openThread(row.id));
-      item.append(button);
-      return item;
-    }),
-  );
   const events = document.querySelector("#cargo-events");
   events.replaceChildren(
     ...card.events.map((row) => {
