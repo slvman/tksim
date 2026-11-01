@@ -11,7 +11,7 @@ from tksim.world.engine import WorldEngine
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
 
 
-def test_no_trip_notices_and_deal_dialog_closes_on_delivery(scenario: Scenario, tmp_path) -> None:
+def test_no_trip_notices_and_deal_dialog_is_closed_once_scheduled(scenario: Scenario, tmp_path) -> None:
     engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "status.sqlite")
     try:
         sim = WorldSim(engine, FixtureRateProvider.from_path(FIXTURE), seed=4)
@@ -31,6 +31,13 @@ def test_no_trip_notices_and_deal_dialog_closes_on_delivery(scenario: Scenario, 
     ]
     assert delivered
     for deal in delivered:
-        offer = sim.offers[deal.offer_id]
-        assert not sim.bus.conversations[offer.conversation_id].open
         assert any(entry.cargo_id == deal.cargo_id and entry.recognized for entry in sim.ledger)
+    in_work = [
+        deal
+        for deal in sim.deals.values()
+        if deal.kind == "carriage" and sim.cargos[deal.cargo_id].state != "delivered"
+    ]
+    assert in_work
+    for deal in sim.deals.values():
+        if deal.kind == "carriage":
+            assert not sim.bus.conversations[sim.offers[deal.offer_id].conversation_id].open
