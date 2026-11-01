@@ -20,9 +20,8 @@ const STATE_RU = {
   picked_up: "погрузка",
   status: "статус",
   no_truck: "нет машины",
-  late: "не успеть",
+  late: "не успеть к погрузке",
   low_rate: "низкая ставка",
-  reserved_own: "оставлена под свой груз",
   truck_busy: "машина занята",
   offer: "предложение",
   propose_deal: "предложение сделки",
@@ -412,7 +411,6 @@ async function openCargo(cargoId) {
   for (const bit of [
     `создан ${when(card.created_at)}`,
     `погрузка ${when(card.load_from)}–${when(card.load_to)}`,
-    `доставить до ${when(card.deliver_by)}`,
     card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}` : "сделки нет",
     ...(card.deal && card.deal.money
       ? card.deal.money.map((row) => {

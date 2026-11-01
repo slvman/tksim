@@ -9,7 +9,7 @@ from pathlib import Path
 from tksim.labels import label
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
-from tksim.sim.runner import WorldSim
+from tksim.sim.runner import WorldSim, _money
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
@@ -205,7 +205,7 @@ class LiveSession:
             self._append(
                 "cargo",
                 companies,
-                f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: ставка {round(raise_.previous_rub)} → {round(raise_.price_rub)} ₽",
+                f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {_money(raise_.previous_rub)} → {_money(raise_.price_rub)} ₽",
                 {
                     "cargo_id": cargo.cargo_id,
                     "origin": cargo.origin,

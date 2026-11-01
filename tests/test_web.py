@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tksim.rates.snapshot import open_default_provider
+from tksim.sim.runner import _money
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
 from tksim.world.movement import movement_elapsed_seconds
@@ -84,9 +85,9 @@ def test_state_lists_world(tmp_path, monkeypatch):
             "yar",
         }
         assert "spb" not in {city["code"] for city in state["cities"]}
-        assert len(state["companies"]) == 10
-        assert len(state["trucks"]) == 25
-        assert sum(company["counts"]["trucks"] for company in state["companies"]) == 25
+        assert len(state["companies"]) == 6
+        assert len(state["trucks"]) == 15
+        assert sum(company["counts"]["trucks"] for company in state["companies"]) == 15
         for row in state["companies"]:
             assert row["counts"]["open_cargos"] >= 0 and row["counts"]["active_trips"] >= 0
         open_ids = {
@@ -267,7 +268,13 @@ def test_dialogs_and_cargo_card(tmp_path):
         ]
         assert bumps
         assert bumps[0]["detail"]["price_rub"] > bumps[0]["detail"]["previous_price_rub"]
-        assert "ставка" in bumps[0]["title"] and "→" in bumps[0]["title"]
+        head = bumps[0]
+        detail = head["detail"]
+        assert "ставка" not in head["title"]
+        assert head["title"] == (
+            f"Груз {detail['cargo_id']} {detail['origin']}→{detail['dest']}: "
+            f"{_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+        )
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
 
@@ -282,7 +289,7 @@ def test_company_page_and_api(tmp_path):
         assert "company.js" in page.text
         assert "company.css" in page.text
         listing = client.get("/api/companies").json()
-        assert len(listing) == 10
+        assert len(listing) == 6
         assert all(
             "earned_rub" in row and "expected_rub" in row and "dialogs_in" in row and "dialogs_out" in row
             for row in listing

@@ -69,11 +69,10 @@ volume_m3 = 82
 load_window_days_min = 1
 load_window_days_max = 3
 shared_min = 2
-shared_max = 5
+shared_max = 4
 expire_days = 2
 shared_per_day = 2.0
 home_origin_bias = 3.0
-delivery_buffer_hours = 12
 
 [[city]]
 sim_code = "msk"
@@ -149,8 +148,7 @@ lon = 39.8845
 demand_weight = 2
 
 # Дома: Эксп1 и ТК1 — Москва, Эксп2 — Ярославль, ТК2 — Волгоград,
-# Эксп3 — Нижний Новгород, ТК3 — Казань, Эксп4 — Самара,
-# ТК4 — Воронеж, Эксп5 — Ростов-на-Дону, ТК5 — Краснодар.
+# Эксп3 — Нижний Новгород, ТК3 — Казань.
 # Машины ТК порождаются из [fleet]: по 5 тент 20 т в домашнем городе. У экспедиторов флота нет.
 
 [[company]]
@@ -194,34 +192,6 @@ kind = "carrier"
 name = "ТК3"
 color = "#B279A2"
 home = "kzn"
-
-[[company]]
-id = "Эксп4"
-kind = "forwarder"
-name = "Эксп4"
-color = "#FF9DA6"
-home = "sam"
-
-[[company]]
-id = "ТК4"
-kind = "carrier"
-name = "ТК4"
-color = "#9D755D"
-home = "vrn"
-
-[[company]]
-id = "Эксп5"
-kind = "forwarder"
-name = "Эксп5"
-color = "#EECA3B"
-home = "rnd"
-
-[[company]]
-id = "ТК5"
-kind = "carrier"
-name = "ТК5"
-color = "#1F4E79"
-home = "krd"
 
 # Матрица симметричная: в файле каждое направление один раз, загрузчик зеркалит.
 # source = scenario. Две пары поправлены вручную и помечены комментарием (msk–kzn, msk–krd).

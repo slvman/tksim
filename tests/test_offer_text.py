@@ -12,7 +12,7 @@ from tksim.world.engine import WorldEngine
 
 ENVELOPE_FIELDS = {
     "run", "type", "offer_id", "cargo_id", "forwarder_id", "from", "to",
-    "weight_t", "load_from", "load_to", "deliver_by", "rate_rub", "round",
+    "weight_t", "load_from", "load_to", "rate_rub", "round",
 }
 
 

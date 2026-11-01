@@ -15,7 +15,6 @@ from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import RateProvider
 from tksim.scenario import Company, Scenario
-from tksim.world.routing import arrive_at
 
 
 def window_days(roll: float) -> float:
@@ -99,8 +98,6 @@ class CargoGenerator:
         length = timedelta(days=window_days(rng.random()))
         load_from = created
         load_to = created + length
-        travel_done = arrive_at(self.scenario, load_to, origin, dest)
-        deliver_by = travel_done + timedelta(hours=self.scenario.cargo.delivery_buffer_hours)
         origin_city = self.scenario.city(origin)
         dest_city = self.scenario.city(dest)
         quote = self.provider.quote(
@@ -135,7 +132,6 @@ class CargoGenerator:
             volume_m3=volume,
             load_from=load_from,
             load_to=load_to,
-            deliver_by=deliver_by,
             created_at=created,
             price_rub=price,
             source=source,
