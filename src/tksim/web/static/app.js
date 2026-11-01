@@ -19,6 +19,18 @@ const STATE_RU = {
   released: "снято",
   own_fleet: "свой парк",
   carriage: "перевозка",
+  paused: "пауза",
+  running: "идёт",
+  no_truck: "нет машины",
+  late: "не успеть",
+  low_rate: "низкая ставка",
+  reserved_own: "оставлена под свой груз",
+  hold_expired: "истекла бронь",
+  offer: "предложение",
+  accept: "принятие",
+  decline: "отказ",
+  scheduled: "назначение",
+  release: "снятие",
 };
 
 const DETAIL_RU = {
@@ -624,14 +636,14 @@ async function loadThread(conversationId) {
       if (message.envelope) {
         const extra = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = `ETK/1 · ${message.envelope.type || "конверт"}`;
+        summary.textContent = `ETK/1 · ${label(message.envelope.type) || "конверт"}`;
         const fields = document.createElement("dl");
         for (const [key, value] of Object.entries(message.envelope)) {
           const wrap = document.createElement("div");
           const term = document.createElement("dt");
           term.textContent = key;
           const desc = document.createElement("dd");
-          desc.textContent = value == null ? "—" : (isStamp(value) ? when(value) : String(value));
+          desc.textContent = value == null ? "—" : (isStamp(value) ? when(value) : label(value));
           wrap.append(term, desc);
           fields.append(wrap);
         }
@@ -664,11 +676,11 @@ async function loadCargo(cargoId) {
   const lines = [
     `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Старт лестницы ${card.ladder ? money(card.ladder.start_rub) + " ₽" : "—"}.`,
     `Лестница: шаг ${card.ladder ? card.ladder.step_pct : "—"}% в час, потолок ${card.ladder ? money(card.ladder.ceiling_rub) : "—"} ₽. ${steps}`,
-    `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${offer.state}`).join("; ") || "нет"}.`,
+    `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`).join("; ") || "нет"}.`,
     `Бронь: ${card.holds.map((hold) => `${hold.truck_id}`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
     card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}.` : "Рейса нет.",
-    card.close_reason ? `Снят: ${card.close_reason}.` : `Сейчас: ${label(card.state)}.`,
+    card.close_reason ? `Снят: ${label(card.close_reason)}.` : `Сейчас: ${label(card.state)}.`,
   ];
   life.replaceChildren(...lines.map((line) => {
     const item = document.createElement("li");
