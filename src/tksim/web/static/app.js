@@ -358,6 +358,53 @@ function freeCount(code) {
   return Object.values(row).reduce((sum, value) => sum + value, 0);
 }
 
+function cityBoundsOf(cities) {
+  return L.latLngBounds(cities.map((city) => [city.lat, city.lon]));
+}
+
+/** Ширина/высота географического кадра с учётом сжатия долготы. */
+function geoAspect(bounds) {
+  const sw = bounds.getSouthWest();
+  const ne = bounds.getNorthEast();
+  const mid = ((sw.lat + ne.lat) / 2) * (Math.PI / 180);
+  const width = Math.max(1e-6, (ne.lng - sw.lng) * Math.cos(mid));
+  const height = Math.max(1e-6, ne.lat - sw.lat);
+  return width / height;
+}
+
+/** ~¼ площади board, aspect под кадр городов (чтобы fitBounds не обрезал). */
+function sizeMapForCities(cities) {
+  const board = document.querySelector(".board");
+  const mapEl = document.querySelector("#map");
+  if (!board || !mapEl || !cities.length) return null;
+  const rect = board.getBoundingClientRect();
+  const targetArea = Math.max(1, rect.width * rect.height * 0.25);
+  const frame = cityBoundsOf(cities).pad(0.1);
+  const aspect = geoAspect(frame);
+  let height = Math.sqrt(targetArea / aspect);
+  let width = aspect * height;
+  const maxW = rect.width * 0.92;
+  const maxH = rect.height * 0.9;
+  if (width > maxW) {
+    width = maxW;
+    height = width / aspect;
+  }
+  if (height > maxH) {
+    height = maxH;
+    width = height * aspect;
+  }
+  mapEl.style.width = `${Math.round(width)}px`;
+  mapEl.style.height = `${Math.round(height)}px`;
+  return frame;
+}
+
+function fitCities(cities) {
+  const frame = sizeMapForCities(cities);
+  if (!frame) return;
+  map.invalidateSize();
+  map.fitBounds(frame, { padding: [18, 18], maxZoom: 8, animate: false });
+}
+
 function pinIcon(city) {
   return L.divIcon({
     className: "",
@@ -384,12 +431,7 @@ function renderMapStructure() {
     }
   }
   if (!fitted && state.cities.length) {
-    map.invalidateSize();
-    const cityBounds = L.latLngBounds(state.cities.map((city) => [city.lat, city.lon]));
-    map.fitBounds(cityBounds.pad(0.08), { padding: [28, 28], maxZoom: 7 });
-    if (!MAP_BOUNDS.contains(map.getBounds())) {
-      map.fitBounds(MAP_BOUNDS, { padding: [12, 12], maxZoom: 6 });
-    }
+    fitCities(state.cities);
     fitted = true;
   }
   const expanded = document.body.dataset.map === "expanded";
@@ -803,9 +845,24 @@ for (const button of document.querySelectorAll("[data-map-mode]")) {
       renderMapStructure();
       renderMapDetails();
     }
-    setTimeout(() => map.invalidateSize(), 50);
+    setTimeout(() => {
+      if (state && state.cities.length) {
+        sizeMapForCities(state.cities);
+        map.invalidateSize();
+        if (fitted) map.fitBounds(cityBoundsOf(state.cities).pad(0.1), { padding: [18, 18], maxZoom: 8, animate: false });
+      } else {
+        map.invalidateSize();
+      }
+    }, 50);
   });
 }
+
+window.addEventListener("resize", () => {
+  if (!state || !state.cities.length || !fitted) return;
+  sizeMapForCities(state.cities);
+  map.invalidateSize();
+  map.fitBounds(cityBoundsOf(state.cities).pad(0.1), { padding: [18, 18], maxZoom: 8, animate: false });
+});
 
 for (const button of document.querySelectorAll("[data-company-mode]")) {
   button.addEventListener("click", () => {

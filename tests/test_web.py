@@ -182,8 +182,14 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         js = client.get("/static/app.js").text
         assert "MAP_BOUNDS" in js
         assert "maxBounds" in js
+        assert "sizeMapForCities" in js
+        assert "fitCities" in js
+        assert "geoAspect" in js
         assert "/api/sim/step" in js
         assert "/api/sim/reset" in js
+        css = client.get("/static/app.css").text
+        assert "border-radius: 0" in css
+        assert "max-content" in css
         reset = client.post("/api/sim/reset").json()
         assert reset["clock"]["sim_now"] == START
         assert reset["clock"]["paused"] is False

@@ -61,8 +61,8 @@ button.is-on, button.pause.is-paused {
 
 .board {
   display: grid;
-  /* Карта ≈ четверть площади: ≈½ ширины × ≈½ высоты рабочей зоны. */
-  grid-template-columns: minmax(280px, 1fr) minmax(420px, 1fr);
+  /* Левая колонка по ширине карты (~¼ площади при geo aspect); справа остальное. */
+  grid-template-columns: max-content minmax(420px, 1fr);
   gap: 10px;
   height: calc(100vh - 52px);
   padding: 10px;
@@ -75,8 +75,14 @@ button.is-on, button.pause.is-paused {
   align-content: start;
 }
 
-.map-column { grid-template-rows: auto minmax(160px, 46vh); }
-body[data-map="expanded"] .map-column { grid-template-rows: auto minmax(120px, 34vh) minmax(100px, 24vh); }
+.map-column {
+  grid-template-rows: auto auto;
+  width: max-content;
+  max-width: 100%;
+}
+body[data-map="expanded"] .map-column {
+  grid-template-rows: auto auto auto;
+}
 
 .side { grid-template-rows: auto minmax(0, 1.15fr) minmax(168px, 0.7fr); height: 100%; }
 
@@ -89,19 +95,15 @@ body[data-map="expanded"] .map-column { grid-template-rows: auto minmax(120px, 3
 
 #map {
   background: var(--map);
-  border: 0;
-  border-radius: 0;
-  outline: none;
-  box-shadow: none;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
   min-height: 0;
-  height: 100%;
-  max-height: 46vh;
-  width: 100%;
+  /* Размер выставляет JS: ~¼ площади board и aspect географического кадра городов. */
+  width: 420px;
+  height: 480px;
   overflow: hidden;
-}
-
-body[data-map="expanded"] #map {
-  max-height: 34vh;
 }
 
 #map-details {
@@ -282,8 +284,8 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
 .leaflet-container {
   background: var(--map);
   font: inherit;
-  border: 0;
-  border-radius: 0;
-  outline: none;
-  box-shadow: none;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
 }
