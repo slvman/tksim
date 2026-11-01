@@ -61,7 +61,8 @@ button.is-on, button.pause.is-paused {
 
 .board {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(360px, 0.95fr);
+  /* Карта ≈ четверть площади: ≈½ ширины × ≈½ высоты рабочей зоны. */
+  grid-template-columns: minmax(280px, 1fr) minmax(420px, 1fr);
   gap: 10px;
   height: calc(100vh - 52px);
   padding: 10px;
@@ -71,12 +72,13 @@ button.is-on, button.pause.is-paused {
   min-height: 0;
   display: grid;
   gap: 8px;
+  align-content: start;
 }
 
-.map-column { grid-template-rows: auto minmax(0, 1fr); }
-body[data-map="expanded"] .map-column { grid-template-rows: auto minmax(180px, 1fr) 210px; }
+.map-column { grid-template-rows: auto minmax(160px, 46vh); }
+body[data-map="expanded"] .map-column { grid-template-rows: auto minmax(120px, 34vh) minmax(100px, 24vh); }
 
-.side { grid-template-rows: auto minmax(0, 1.15fr) minmax(168px, 0.7fr); }
+.side { grid-template-rows: auto minmax(0, 1.15fr) minmax(168px, 0.7fr); height: 100%; }
 
 .toolbar {
   display: flex;
@@ -87,10 +89,19 @@ body[data-map="expanded"] .map-column { grid-template-rows: auto minmax(180px, 1
 
 #map {
   background: var(--map);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
   min-height: 0;
   height: 100%;
+  max-height: 46vh;
   width: 100%;
+  overflow: hidden;
+}
+
+body[data-map="expanded"] #map {
+  max-height: 34vh;
 }
 
 #map-details {
@@ -268,4 +279,11 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
 #event-detail div { display: grid; grid-template-columns: 140px 1fr; gap: 6px; padding: 3px 0; }
 #event-detail dt { color: var(--muted); }
 
-.leaflet-container { background: var(--map); font: inherit; }
+.leaflet-container {
+  background: var(--map);
+  font: inherit;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+}
