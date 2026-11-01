@@ -138,7 +138,16 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert message["envelope"]["type"]
         card = client.get(f"/api/cargos/{head['cargo_id']}").json()
         assert card["visibility"]
-        assert card["ladder"]["start_rub"] > 0
-        assert card["ladder"]["steps"]
+        assert "ladder" not in card
         assert any(row["id"] == head["id"] for row in card["dialogs"])
         assert card["events"]
+        bumps = [
+            row
+            for row in client.get("/api/events", params={"type": "cargo", "limit": 500}).json()
+            if "previous_price_rub" in row["detail"]
+        ]
+        assert bumps
+        assert bumps[0]["detail"]["price_rub"] > bumps[0]["detail"]["previous_price_rub"]
+        assert "ставка" in bumps[0]["title"] and "→" in bumps[0]["title"]
+        raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
+        assert any("previous_price_rub" in event["detail"] for event in raised["events"])

@@ -140,6 +140,27 @@ class LiveSession:
                 },
             )
             self._cargo_state[cargo.cargo_id] = cargo.state
+        for raise_ in self.sim.price_raises:
+            cargo = self.sim.cargos.get(raise_.cargo_id)
+            if cargo is None:
+                continue
+            companies = list(cargo.visibility)
+            if cargo.owner_company_id and cargo.owner_company_id not in companies:
+                companies.append(cargo.owner_company_id)
+            self._append(
+                "cargo",
+                companies,
+                f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: ставка {round(raise_.previous_rub)} → {round(raise_.price_rub)} ₽",
+                {
+                    "cargo_id": cargo.cargo_id,
+                    "origin": cargo.origin,
+                    "dest": cargo.dest,
+                    "previous_price_rub": raise_.previous_rub,
+                    "price_rub": raise_.price_rub,
+                },
+                sim_at=raise_.sim_at,
+            )
+        self.sim.price_raises.clear()
         for offer in self.sim.offers.values():
             if self._offer_state.get(offer.offer_id) == offer.state:
                 continue
@@ -194,12 +215,13 @@ class LiveSession:
             )
             self._truck_state[truck.truck_id] = truck.state
 
-    def _append(self, kind: str, companies: list[str], title: str, detail: dict) -> None:
+    def _append(self, kind: str, companies: list[str], title: str, detail: dict, sim_at=None) -> None:
         self._seq += 1
+        moment = self.engine.clock.now if sim_at is None else sim_at
         self.journal.append(
             {
                 "id": self._seq,
-                "sim_at": self.engine.clock.now.isoformat(),
+                "sim_at": moment.isoformat(),
                 "type": kind,
                 "companies": companies,
                 "title": title,

@@ -40,6 +40,7 @@ const DETAIL_RU = {
   origin: "откуда",
   dest: "куда",
   price_rub: "ставка, ₽",
+  previous_price_rub: "была ставка, ₽",
   shared: "общий лот",
   owner: "владелец",
   offer_id: "предложение",
@@ -670,12 +671,8 @@ async function loadCargo(cargoId) {
   document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
   const life = document.querySelector("#cargo-life");
-  const steps = card.ladder
-    ? card.ladder.steps.map((step) => `${step.hour} ч → ${money(step.price_rub)} ₽`).join(", ")
-    : "ставки нет";
   const lines = [
-    `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Старт лестницы ${card.ladder ? money(card.ladder.start_rub) + " ₽" : "—"}.`,
-    `Лестница: шаг ${card.ladder ? card.ladder.step_pct : "—"}% в час, потолок ${card.ladder ? money(card.ladder.ceiling_rub) : "—"} ₽. ${steps}`,
+    `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
     `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`).join("; ") || "нет"}.`,
     `Бронь: ${card.holds.map((hold) => `${hold.truck_id}`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
