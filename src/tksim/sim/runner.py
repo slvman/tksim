@@ -25,6 +25,7 @@ from tksim.bus.local import LocalBus
 from tksim.cargo.generator import CargoGenerator, stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
 from tksim.labels import label
+from tksim.ledger import LedgerEntry, deal_profit_lines
 from tksim.rates.provider import RateProvider
 from tksim.rates.quote import LADDER_TONNAGE_T, mean_spread
 from tksim.sim.planner import TripPlan, idle_since, plan_trip
@@ -38,6 +39,14 @@ def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
         return f"Отказ по {offer.offer_id}: {label(fields.get('reason'))}."
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
+    if kind == "status":
+        phase = fields.get("status")
+        deal_id = fields.get("deal_id")
+        if phase == "picked_up":
+            return f"Погрузка по сделке {deal_id}."
+        if phase == "delivered":
+            return f"Доставка по сделке {deal_id}."
+        return f"Статус {label(phase)} по сделке {deal_id}."
     return kind
 
 
@@ -148,7 +157,20 @@ class WorldSim:
         self._offer_seq = 0
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
-        self._mean_spread = mean_spread(provider.lane_quotes())
+        self.ledger: list[LedgerEntry] = []
+        self._ledger_seq = 0
+        self._status_sent: set[tuple[str, str]] = set()
+        city_ids = {company.home_city_id for company in engine.scenario.companies} | {
+            city.city_id for city in engine.scenario.cities
+        }
+        # Старый снимок может держать лишние направления (напр. СПб) — в среднее не входят.
+        self._mean_spread = mean_spread(
+            [
+                quote
+                for quote in provider.lane_quotes()
+                if quote.from_city_id in city_ids and quote.to_city_id in city_ids
+            ]
+        )
 
     def add_cargo(self, cargo: Cargo) -> None:
         self.cargos[cargo.cargo_id] = cargo
@@ -181,6 +203,18 @@ class WorldSim:
         self._refresh()
         self._fire_agenda()
         self._settle()
+
+    def step(self) -> bool:
+        """До следующего события симуляции: генератор, повестка агентов, движок."""
+        nxt = self._next_time()
+        if nxt is None:
+            return False
+        if nxt > self.engine.clock.now:
+            self.engine.advance_to(nxt)
+        self._refresh()
+        self._fire_agenda()
+        self._settle()
+        return True
 
     def summary(self) -> Summary:
         created = len(self.cargos)
@@ -265,8 +299,11 @@ class WorldSim:
                 cargo.price_rub = cargo.ladder.price_after(hours)
             plan = self.plans.get(cargo.cargo_id)
             if plan is not None:
+                if now >= plan.load_start:
+                    self._emit_status(cargo, "picked_up")
                 if now >= plan.unload_end:
                     self._deliver(cargo, plan)
+                    self._emit_status(cargo, "delivered")
                 elif now >= plan.load_end:
                     cargo.state = "in_transit"
                 elif now >= plan.load_start:
@@ -755,6 +792,41 @@ class WorldSim:
             envelope=envelope,
         )
 
+    def _emit_status(self, cargo: Cargo, phase: str) -> None:
+        """Погрузка и доставка A2A-сделки — сообщение status в LocalBus, не только журнал."""
+        key = (cargo.cargo_id, phase)
+        if key in self._status_sent:
+            return
+        deal = self.deals.get(cargo.cargo_id)
+        if deal is None or deal.kind != "carriage" or not deal.offer_id:
+            return
+        offer = self.offers.get(deal.offer_id)
+        if offer is None or not offer.conversation_id:
+            return
+        conversation = self.bus.conversations.get(offer.conversation_id)
+        if conversation is None:
+            return
+        if not conversation.open:
+            conversation.open = True
+        fields = {"deal_id": deal.deal_id, "status": phase}
+        envelope = {
+            "run": self.engine.run_id,
+            "type": "status",
+            "deal_id": deal.deal_id,
+            "status": phase,
+            "offer_id": offer.offer_id,
+        }
+        self._post_message(
+            conversation_id=offer.conversation_id,
+            sender=offer.carrier_id,
+            recipient=offer.forwarder_id,
+            text=render(_reply_text(offer, "status", fields), envelope),
+            envelope=envelope,
+        )
+        self._status_sent.add(key)
+        if phase == "delivered":
+            self.bus.close(offer.conversation_id)
+
     def _post_message(self, **kwargs):
         message = self.bus.send(**kwargs)
         if message.sim_at is None:
@@ -924,6 +996,107 @@ class WorldSim:
             self.ratings[carrier_id].deliveries += 1
             if plan.unload_end <= cargo.deliver_by:
                 self.ratings[carrier_id].on_time += 1
+        self._recognize_profit(cargo)
+
+    def _recognize_profit(self, cargo: Cargo) -> None:
+        deal = self.deals.get(cargo.cargo_id)
+        if deal is None:
+            return
+        if any(entry.cargo_id == cargo.cargo_id and entry.recognized for entry in self.ledger):
+            return
+        average = None if cargo.ladder is None else cargo.ladder.average_rub
+        lines = deal_profit_lines(
+            kind=deal.kind,
+            customer_id=deal.customer_id,
+            carrier_id=deal.carrier_id,
+            customer_price_rub=deal.customer_price_rub,
+            carrier_rate_rub=deal.carrier_rate_rub,
+            average_rub=average,
+            cost_factor=self.engine.scenario.policy.cost_factor,
+        )
+        now = self.engine.clock.now
+        for line in lines:
+            self._ledger_seq += 1
+            entry = LedgerEntry(
+                entry_id=f"L-{self._ledger_seq:04d}",
+                company_id=line.company_id,
+                deal_id=deal.deal_id,
+                cargo_id=cargo.cargo_id,
+                role=line.role,
+                revenue_rub=line.revenue_rub,
+                cost_rub=line.cost_rub,
+                profit_rub=line.profit_rub,
+                cost_kind=line.cost_kind,
+                recognized=True,
+                sim_at=now,
+            )
+            self.ledger.append(entry)
+            self.engine.store.append_ledger(
+                self.engine.run_id,
+                entry_id=entry.entry_id,
+                company_id=entry.company_id,
+                deal_id=entry.deal_id,
+                cargo_id=entry.cargo_id,
+                role=entry.role,
+                revenue_rub=entry.revenue_rub,
+                cost_rub=entry.cost_rub,
+                profit_rub=entry.profit_rub,
+                cost_kind=entry.cost_kind,
+                sim_at=now,
+            )
+
+    def expected_profit(self, company_id: str) -> int:
+        total = 0
+        for cargo_id, deal in self.deals.items():
+            cargo = self.cargos.get(cargo_id)
+            if cargo is None or cargo.state in {"delivered", "expired"}:
+                continue
+            average = None if cargo.ladder is None else cargo.ladder.average_rub
+            for line in deal_profit_lines(
+                kind=deal.kind,
+                customer_id=deal.customer_id,
+                carrier_id=deal.carrier_id,
+                customer_price_rub=deal.customer_price_rub,
+                carrier_rate_rub=deal.carrier_rate_rub,
+                average_rub=average,
+                cost_factor=self.engine.scenario.policy.cost_factor,
+            ):
+                if line.company_id == company_id:
+                    total += line.profit_rub
+        return total
+
+    def earned_profit(self, company_id: str) -> int:
+        return sum(entry.profit_rub for entry in self.ledger if entry.company_id == company_id and entry.recognized)
+
+    def deal_money(self, cargo_id: str) -> list[dict]:
+        deal = self.deals.get(cargo_id)
+        cargo = self.cargos.get(cargo_id)
+        if deal is None or cargo is None:
+            return []
+        if cargo.state == "expired":
+            return []
+        average = None if cargo.ladder is None else cargo.ladder.average_rub
+        recognized = cargo.state == "delivered"
+        return [
+            {
+                "company_id": line.company_id,
+                "role": line.role,
+                "revenue_rub": line.revenue_rub,
+                "cost_rub": line.cost_rub,
+                "profit_rub": line.profit_rub,
+                "cost_kind": line.cost_kind,
+                "recognized": recognized,
+            }
+            for line in deal_profit_lines(
+                kind=deal.kind,
+                customer_id=deal.customer_id,
+                carrier_id=deal.carrier_id,
+                customer_price_rub=deal.customer_price_rub,
+                carrier_rate_rub=deal.carrier_rate_rub,
+                average_rub=average,
+                cost_factor=self.engine.scenario.policy.cost_factor,
+            )
+        ]
 
     def _upsert_claim(self, cargo: Cargo, company_id: str, ready_at: datetime, truck_id: str) -> Claim:
         for index, current in enumerate(cargo.claims):

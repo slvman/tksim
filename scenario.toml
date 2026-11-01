@@ -78,13 +78,6 @@ lat = 55.7558
 lon = 37.6176
 demand_weight = 8
 
-[[city]]
-sim_code = "spb"
-city_id = 1
-name = "Санкт-Петербург"
-lat = 59.9343
-lon = 30.3351
-demand_weight = 5
 
 [[city]]
 sim_code = "nnov"
@@ -150,10 +143,9 @@ lat = 57.6261
 lon = 39.8845
 demand_weight = 2
 
-# Дома: Эксп1 и ТК1 — Москва, Эксп2 и ТК2 — Санкт-Петербург,
+# Дома: Эксп1 и ТК1 — Москва, Эксп2 — Ярославль, ТК2 — Волгоград,
 # Эксп3 — Нижний Новгород, ТК3 — Казань, Эксп4 — Самара,
 # ТК4 — Воронеж, Эксп5 — Ростов-на-Дону, ТК5 — Краснодар.
-# Волгоград и Ярославль домашних фирм не имеют.
 # Машины ТК порождаются из [fleet]: по 5 тент 20 т в домашнем городе. У экспедиторов флота нет.
 
 [[company]]
@@ -175,14 +167,14 @@ id = "Эксп2"
 kind = "forwarder"
 name = "Эксп2"
 color = "#54A24B"
-home = "spb"
+home = "yar"
 
 [[company]]
 id = "ТК2"
 kind = "carrier"
 name = "ТК2"
 color = "#E45756"
-home = "spb"
+home = "vlg"
 
 [[company]]
 id = "Эксп3"
@@ -227,13 +219,8 @@ color = "#1F4E79"
 home = "krd"
 
 # Матрица симметричная: в файле каждое направление один раз, загрузчик зеркалит.
-# source = scenario. Три пары поправлены вручную и помечены комментарием.
+# source = scenario. Две пары поправлены вручную и помечены комментарием (msk–kzn, msk–krd).
 
-[[lane]]
-from = "msk"
-to = "spb"
-km = 710
-source = "scenario" # ручная правка, формула давала 791
 
 [[lane]]
 from = "msk"
@@ -283,53 +270,13 @@ to = "yar"
 km = 312
 source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "nnov"
-km = 1114
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "kzn"
-km = 1496
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "sam"
-km = 1770
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "vrn"
-km = 1340
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "rnd"
-km = 1922
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "krd"
-km = 2192
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "vlg"
-km = 1929
-source = "scenario"
 
-[[lane]]
-from = "spb"
-to = "yar"
-km = 758
-source = "scenario"
 
 [[lane]]
 from = "nnov"

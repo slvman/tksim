@@ -23,9 +23,9 @@ def _cargo(now, **overrides) -> Cargo:
         shared=False,
         channel="private",
         origin="msk",
-        dest="spb",
+        dest="kzn",
         origin_city_id=3611,
-        dest_city_id=1,
+        dest_city_id=80,
         weight_t=20.0,
         body_type="tent",
         load_from=now,
@@ -65,7 +65,7 @@ def test_night_collapse_skips_the_closed_hours(scenario: Scenario) -> None:
     )
     assert arrival == scenario.clock_start + timedelta(hours=16)
     evening = scenario.clock_start.replace(hour=21)
-    later = arrive_at(scenario, evening, "msk", "spb")
+    later = arrive_at(scenario, evening, "msk", "kzn")
     assert later >= evening + timedelta(hours=8)
     assert is_night(later, scenario.night_start, scenario.night_end) is False
 
@@ -77,17 +77,17 @@ def test_future_booking_while_the_truck_is_still_on_a_trip(engine: WorldEngine) 
         truck,
         "C-NOW",
         origin="msk",
-        dest="spb",
+        dest="kzn",
         window_from=now,
         window_to=now + timedelta(hours=4),
     ).ok
     cargo = _cargo(
         now,
         cargo_id="C-LATER",
-        origin="spb",
-        dest="kzn",
-        origin_city_id=1,
-        dest_city_id=80,
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
         load_from=now + timedelta(hours=4),
         load_to=now + timedelta(days=3),
     )
@@ -187,7 +187,7 @@ def test_reserved_own_blocks_the_last_truck_in_the_city(engine: WorldEngine) -> 
             truck_id,
             f"busy-{index}",
             origin="msk",
-            dest="spb",
+            dest="kzn",
             window_from=now,
             window_to=now + timedelta(days=5),
         ).ok
@@ -207,9 +207,9 @@ def test_earliest_eta_wins_and_the_other_hold_is_released(engine: WorldEngine) -
     cargo = _cargo(
         now,
         cargo_id="C-ETA",
-        origin="spb",
+        origin="vlg",
         dest="msk",
-        origin_city_id=1,
+        origin_city_id=36,
         dest_city_id=3611,
     )
     sim.add_cargo(cargo)

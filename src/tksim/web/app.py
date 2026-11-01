@@ -49,6 +49,12 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/company/{company_id}")
+    def company_page(company_id: str) -> FileResponse:
+        if session.company(company_id) is None:
+            raise HTTPException(status_code=404, detail="company not found")
+        return FileResponse(STATIC / "company.html")
+
     @app.get("/health")
     def health() -> dict:
         return {"ok": True}
@@ -57,13 +63,32 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
     def state() -> dict:
         return session.snapshot()
 
+    @app.get("/api/companies")
+    def companies() -> list[dict]:
+        return session.snapshot()["companies"]
+
+    @app.get("/api/companies/{company_id}")
+    def company(company_id: str) -> dict:
+        payload = session.company(company_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="company not found")
+        return payload
+
     @app.get("/api/events")
     def events(company: str | None = None, type: str | None = None, limit: int = 100) -> list[dict]:
         return session.events(company=company or None, kind=type or None, limit=max(1, min(limit, 500)))
 
     @app.get("/api/dialogs")
-    def dialogs(company: str | None = None, cargo: str | None = None) -> list[dict]:
-        return session.dialogs(company=company or None, cargo=cargo or None)
+    def dialogs(
+        company: str | None = None,
+        cargo: str | None = None,
+        with_deal: bool = False,
+    ) -> list[dict]:
+        return session.dialogs(
+            company=company or None,
+            cargo=cargo or None,
+            with_deal=with_deal,
+        )
 
     @app.get("/api/dialogs/{conversation_id}")
     def dialog(conversation_id: str) -> dict:
@@ -119,6 +144,20 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
     def resume() -> dict:
         session.resume()
         return session.snapshot()["clock"]
+
+    @app.post("/api/sim/step")
+    def step() -> dict:
+        session.step()
+        payload = session.snapshot()
+        session.publish(payload)
+        return payload
+
+    @app.post("/api/sim/reset")
+    def reset() -> dict:
+        session.reset()
+        payload = session.snapshot()
+        session.publish(payload)
+        return payload
 
     return app
 

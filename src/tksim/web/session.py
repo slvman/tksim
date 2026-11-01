@@ -10,25 +10,36 @@ from tksim.labels import label
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
 from tksim.sim.runner import WorldSim
+from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
+from tksim.web.pulse import DialogPulse
 from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import WorldEngine
 
 class LiveSession:
-    def __init__(self, db_path: Path, *, seed: int) -> None:
-        scenario = load_scenario()
-        self.engine = WorldEngine(scenario, seed=seed, db_path=db_path, bus_mode="local")
-        provider = open_default_provider()
-        self.sim = WorldSim(self.engine, provider, seed=seed)
+    def __init__(self, db_path: Path, *, seed: int, pulse: DialogPulse | None = None) -> None:
+        self.db_path = Path(db_path)
+        self.seed = seed
         self._lock = threading.Lock()
+        self.subscribers: list[asyncio.Queue] = []
+        self.pulse = pulse or DialogPulse()
+        self._boot()
+
+    def _boot(self) -> None:
+        scenario = load_scenario()
+        self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
+        provider = open_default_provider()
+        self.sim = WorldSim(self.engine, provider, seed=self.seed)
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict] = []
-        self.subscribers: list[asyncio.Queue] = []
         self._seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
         self._deals: set[str] = set()
+        self._ledger_seen: set[str] = set()
         self._truck_state: dict[str, str] = {}
+        self._bus_seen: set[str] = set()
+        self.pulse.reset()
         self._remember()
 
     def close(self) -> None:
@@ -40,16 +51,35 @@ class LiveSession:
             self.sim.tick(real_seconds)
             self._capture()
 
+    def step(self) -> bool:
+        with self._lock:
+            was_paused = self.engine.clock.paused
+            self.engine.pause()
+            moved = self.sim.step()
+            self._capture()
+            if not was_paused:
+                self._append("clock", [], "Пауза", {"paused": True})
+            return moved
+
+    def reset(self) -> None:
+        with self._lock:
+            self.engine.close()
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
+            self._boot()
+            self._append("clock", [], "Сброс прогона", {"seed": self.seed})
+
     def snapshot(self) -> dict:
         with self._lock:
-            payload = build_snapshot(self.sim)
+            self._note_dialogs()
+            payload = build_snapshot(self.sim, pulse=self.pulse)
             payload["journal_seq"] = self._seq
             payload["dialogs_seq"] = dialogs_seq(self.sim)
             return payload
 
-    def dialogs(self, *, company: str | None, cargo: str | None) -> list[dict]:
+    def dialogs(self, *, company: str | None, cargo: str | None, with_deal: bool = False) -> list[dict]:
         with self._lock:
-            return list_dialogs(self.sim, company=company, cargo=cargo)
+            return list_dialogs(self.sim, company=company, cargo=cargo, with_deal=with_deal)
 
     def dialog(self, conversation_id: str) -> dict | None:
         with self._lock:
@@ -59,6 +89,19 @@ class LiveSession:
         with self._lock:
             events = [item for item in self.journal if item["detail"].get("cargo_id") == cargo_id]
             return cargo_card(self.sim, cargo_id, events)
+
+    def company(self, company_id: str) -> dict | None:
+        with self._lock:
+            events = [
+                item
+                for item in self.journal
+                if not item["companies"] or company_id in item["companies"]
+            ]
+            return build_company(
+                self.sim,
+                company_id,
+                events=list(reversed(events[-200:])),
+            )
 
     def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict]:
         with self._lock:
@@ -113,9 +156,20 @@ class LiveSession:
         self._cargo_state = {cargo.cargo_id: cargo.state for cargo in self.sim.cargos.values()}
         self._offer_state = {offer.offer_id: offer.state for offer in self.sim.offers.values()}
         self._deals = set(self.sim.deals)
+        self._ledger_seen = {entry.entry_id for entry in self.sim.ledger}
         self._truck_state = {truck.truck_id: truck.state for truck in self.engine.trucks.values()}
+        self._bus_seen = set(self.sim.bus.messages)
+
+    def _note_dialogs(self) -> None:
+        for conversation in self.sim.bus.conversations.values():
+            self.pulse.note_start(
+                conversation.conversation_id,
+                forwarder_id=conversation.forwarder_id,
+                carrier_id=conversation.carrier_id,
+            )
 
     def _capture(self) -> None:
+        self._note_dialogs()
         for cargo in self.sim.cargos.values():
             previous = self._cargo_state.get(cargo.cargo_id)
             if previous == cargo.state:
@@ -198,6 +252,28 @@ class LiveSession:
                 },
             )
             self._deals.add(cargo_id)
+        for entry in self.sim.ledger:
+            if entry.entry_id in self._ledger_seen:
+                continue
+            cost_label = "себестоимость" if entry.cost_kind == "run_cost" else "ставка перевозчика"
+            self._append(
+                "profit",
+                [entry.company_id],
+                f"Прибыль {entry.company_id}: {entry.profit_rub} ₽ · {entry.cargo_id}",
+                {
+                    "cargo_id": entry.cargo_id,
+                    "deal_id": entry.deal_id,
+                    "company_id": entry.company_id,
+                    "role": entry.role,
+                    "revenue_rub": entry.revenue_rub,
+                    "cost_rub": entry.cost_rub,
+                    "profit_rub": entry.profit_rub,
+                    "cost_kind": entry.cost_kind,
+                    "cost_label": cost_label,
+                },
+                sim_at=entry.sim_at,
+            )
+            self._ledger_seen.add(entry.entry_id)
         for truck in self.engine.trucks.values():
             if self._truck_state.get(truck.truck_id) == truck.state:
                 continue
@@ -214,6 +290,37 @@ class LiveSession:
                 },
             )
             self._truck_state[truck.truck_id] = truck.state
+        for message in self.sim.bus.messages.values():
+            if message.message_id in self._bus_seen:
+                continue
+            self._bus_seen.add(message.message_id)
+            envelope = message.envelope or {}
+            if envelope.get("type") != "status":
+                continue
+            phase = envelope.get("status")
+            deal_id = envelope.get("deal_id")
+            cargo_id = None
+            offer_id = envelope.get("offer_id")
+            if offer_id:
+                offer = self.sim.offers.get(str(offer_id))
+                if offer is not None:
+                    cargo_id = offer.cargo_id
+            title = f"A2A {label(phase)} · {deal_id}"
+            self._append(
+                "status",
+                [message.sender, message.recipient],
+                title,
+                {
+                    "cargo_id": cargo_id,
+                    "deal_id": deal_id,
+                    "status": phase,
+                    "offer_id": offer_id,
+                    "conversation_id": message.conversation_id,
+                    "sender": message.sender,
+                    "recipient": message.recipient,
+                },
+                sim_at=message.sim_at,
+            )
 
     def _append(self, kind: str, companies: list[str], title: str, detail: dict, sim_at=None) -> None:
         self._seq += 1

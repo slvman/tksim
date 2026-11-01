@@ -91,14 +91,14 @@ def test_carrier_thresholds_allow_a_negative_leg_inside_a_profitable_round() -> 
 
 def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     provider = FixtureRateProvider.from_path(FIXTURE)
-    quote = provider.quote(from_city_id=3611, to_city_id=1, body_type="tent", weight_t=20)
-    per_km = 40 + (3611 + 1) % 15
+    quote = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
+    per_km = 40 + (3611 + 80) % 15
     assert quote.demo is True
     assert quote.source == "average_prices"
     assert quote.vat_basis == "without_vat"
     assert quote.average_rub_per_km == per_km
     assert quote.usable_average() == per_km * quote.distance_km
-    lighter = provider.quote(from_city_id=3611, to_city_id=1, body_type="tent", weight_t=12)
+    lighter = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=12)
     assert lighter.source == "gap"
     assert lighter.usable_average() is None
     gap = GapRateProvider().quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
@@ -112,7 +112,7 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
             "WithNDS": False,
         },
         from_city_id=3611,
-        to_city_id=1,
+        to_city_id=80,
         body_type="tent",
         weight_t=20,
         demo=True,
@@ -122,7 +122,7 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     with_vat = parse_average_prices(
         {"PricesInRub": {"AveragePrice": 1000}, "WithNDS": True},
         from_city_id=3611,
-        to_city_id=1,
+        to_city_id=80,
         body_type="tent",
         weight_t=20,
         demo=True,

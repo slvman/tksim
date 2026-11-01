@@ -7,62 +7,63 @@
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
-<body data-map="compact" data-companies="compact">
+<body>
   <header class="top">
     <div class="brand">tksim</div>
     <time id="clock">—</time>
     <div id="speeds" class="speeds"></div>
     <button type="button" id="pause" class="pause">Пауза</button>
+    <button type="button" id="step" title="До следующего события">Шаг</button>
+    <button type="button" id="reset" title="Новый прогон с тем же зерном">Сброс</button>
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
   <main class="board">
     <section class="map-column">
       <div class="toolbar">
         <span>Карта</span>
-        <button type="button" data-map-mode="compact" class="is-on">Компактно</button>
-        <button type="button" data-map-mode="expanded">Подробно</button>
       </div>
       <div id="map"></div>
-      <section id="map-details">
-        <div>
-          <h2>Свободные по городам</h2>
-          <div id="free-matrix"></div>
-        </div>
-        <div>
-          <h2>Грузы</h2>
-          <ul id="cargo-list"></ul>
-        </div>
-        <div>
-          <h2>Рейсы</h2>
-          <ul id="trip-list"></ul>
-        </div>
-      </section>
-    </section>
-    <section class="side">
       <div class="toolbar">
         <span>Компании</span>
-        <button type="button" data-company-mode="compact" class="is-on">Компактно</button>
-        <button type="button" data-company-mode="expanded">Подробно</button>
       </div>
       <div id="companies"></div>
-      <section class="journal-wrap">
+    </section>
+    <section class="side-grid">
+      <section class="panel" id="panel-trips">
+        <h2>Рейсы</h2>
+        <ul id="trip-list"></ul>
+      </section>
+      <section class="panel" id="panel-cargos">
+        <h2>Грузы</h2>
+        <ul id="cargo-list"></ul>
+      </section>
+      <section class="panel" id="panel-journal">
         <div class="toolbar">
-          <button type="button" id="tab-journal" class="is-on">Журнал</button>
-          <button type="button" id="tab-dialogs">Диалоги</button>
-          <select id="filter-company" aria-label="Компания"></select>
+          <h2>Журнал</h2>
+          <select id="filter-company" aria-label="Компания">
+            <option value="">Все компании</option>
+          </select>
           <select id="filter-type" aria-label="Тип события">
             <option value="">Все типы</option>
             <option value="cargo">Грузы</option>
             <option value="deal">Сделки</option>
+            <option value="profit">Прибыль</option>
             <option value="offer">Предложения</option>
             <option value="truck">Машины</option>
+            <option value="status">Статусы A2A</option>
             <option value="clock">Часы</option>
           </select>
-          <select id="dialog-company" aria-label="Компания диалога" hidden></select>
-          <select id="dialog-cargo" aria-label="Груз" hidden></select>
         </div>
         <ul id="journal"></ul>
-        <ul id="dialogs" hidden></ul>
+      </section>
+      <section class="panel" id="panel-dialogs">
+        <div class="toolbar">
+          <h2>Диалоги</h2>
+          <select id="dialog-company" aria-label="Компания диалога">
+            <option value="">Все компании</option>
+          </select>
+        </div>
+        <ul id="dialogs"></ul>
       </section>
     </section>
   </main>

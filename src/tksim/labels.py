@@ -21,6 +21,17 @@ STATUS_RU = {
     "carriage": "перевозка",
     "paused": "пауза",
     "running": "идёт",
+    "picked_up": "погрузка",
+    "status": "статус",
+    "profit": "прибыль",
+    "carrier": "ТК",
+    "forwarder": "экспедитор",
+    "run_cost": "себестоимость",
+    "carrier_rate": "ставка перевозчика",
+    "earned": "заработано",
+    "expected": "ожидается",
+    "to_pickup": "подгон",
+    "unloading": "выгрузка",
 }
 
 REASON_RU = {
@@ -38,6 +49,9 @@ ENVELOPE_RU = {
     "decline": "отказ",
     "scheduled": "назначение",
     "release": "снятие",
+    "status": "статус",
+    "picked_up": "погрузка",
+    "delivered": "доставка",
 }
 
 

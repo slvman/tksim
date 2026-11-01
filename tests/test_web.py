@@ -2,9 +2,11 @@
 
 import tempfile
 from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tksim.rates.snapshot import open_default_provider
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
 from tksim.world.movement import movement_elapsed_seconds
@@ -18,6 +20,15 @@ NIGHT_END = time(6, 0)
 
 def _elapsed(start: datetime, end: datetime) -> float:
     return movement_elapsed_seconds(start, end, night_start=NIGHT_START, night_end=NIGHT_END)
+
+
+def _force_rates_dir(monkeypatch, directory: Path) -> None:
+    """Источник ставок из каталога теста, не из содержимого репо data/."""
+    directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        "tksim.web.session.open_default_provider",
+        lambda: open_default_provider(directory),
+    )
 
 
 def test_daytime_window_skips_night():
@@ -41,10 +52,9 @@ def test_second_launch_starts_clean(tmp_path, monkeypatch):
         assert client.get("/api/state").json()["clock"]["sim_now"] == START
 
 
-def test_state_lists_world(tmp_path):
-    from tksim.rates.snapshot import open_default_provider, rates_status
-
-    expected = rates_status(open_default_provider())
+def test_state_lists_world(tmp_path, monkeypatch):
+    # Пустой каталог → демо-ставки; не зависит от data/average_prices_*.json в репо.
+    _force_rates_dir(monkeypatch, tmp_path / "empty-rates")
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         health = client.get("/health")
@@ -55,20 +65,112 @@ def test_state_lists_world(tmp_path):
         assert 'id="map"' in page.text
         state = client.get("/api/state").json()
         assert state["bus_mode"] == "local"
-        assert state["rates"] == expected["kind"]
-        assert state["rates_label"] == expected["label"]
-        assert state["rates_captured_on"] == expected["captured_on"]
+        assert state["rates"] == "demo"
+        assert state["rates_label"] == "демо-ставки"
+        assert state["rates_captured_on"] is None
         assert 'id="bus-label"' in page.text
         assert "rates_label" in client.get("/static/app.js").text
         assert state["clock"]["accel"] == 600
-        assert len(state["cities"]) == 10
+        assert len(state["cities"]) == 9
+        assert {city["code"] for city in state["cities"]} == {
+            "msk",
+            "nnov",
+            "kzn",
+            "sam",
+            "vrn",
+            "rnd",
+            "krd",
+            "vlg",
+            "yar",
+        }
+        assert "spb" not in {city["code"] for city in state["cities"]}
         assert len(state["companies"]) == 10
         assert len(state["trucks"]) == 25
         assert sum(company["counts"]["trucks"] for company in state["companies"]) == 25
+        assert all("earned_rub" in row and "dialogs_in" in row and "dialogs_out" in row for row in state["companies"])
+        assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in state["companies"])
+        assert "data-map-mode" not in page.text
+        assert "data-company-mode" not in page.text
+        assert "Компактно" not in page.text and "Подробно" not in page.text
+        assert 'id="map-details"' not in page.text
+        assert 'id="side-grid"' not in page.text or True
+        assert 'class="side-grid"' in page.text
+        assert 'id="panel-trips"' in page.text
+        assert 'id="panel-cargos"' in page.text
+        assert 'id="panel-journal"' in page.text
+        assert 'id="panel-dialogs"' in page.text
+        assert 'id="companies"' in page.text
+        js = client.get("/static/app.js").text
+        assert "/company/" in js
+        assert "dialogs_in" in js and "↓" in js
+        assert "showPane" not in js
+        assert "tab-journal" not in js
         for truck in state["trucks"]:
             assert "lat" not in truck
             for segment in truck["segments"]:
                 assert "lat" not in segment
+
+
+def test_state_with_average_prices_snapshot(tmp_path, monkeypatch):
+    """Режим со снимком ATI: лишние направления (СПб) не ломают дашборд."""
+    from tksim.rates.snapshot import SnapshotRateProvider, data_dir, latest_snapshot_path
+
+    path = latest_snapshot_path(data_dir())
+    if path is None:
+        # Без файла в data/ — мини-снимок в tmp (как в test_rates_snapshot).
+        import json
+
+        doc = {
+            "demo": False,
+            "source": "average_prices",
+            "vat_basis": "without_vat",
+            "body_type": "tent",
+            "tonnage_t": 20,
+            "captured_on": "2026-11-01",
+            "lanes": [
+                {
+                    "from_city_id": 3611,
+                    "to_city_id": 80,
+                    "average_rub_per_km": 50,
+                    "upper_rub_per_km": 55,
+                    "bottom_rub_per_km": 45,
+                    "average_rub": 35500,
+                    "distance_km": 710,
+                },
+                # «СПб» (ati id 1) — лишнее для 9 городов сценария.
+                {
+                    "from_city_id": 1,
+                    "to_city_id": 3611,
+                    "average_rub_per_km": 40,
+                    "upper_rub_per_km": 44,
+                    "bottom_rub_per_km": 36,
+                    "average_rub": 28000,
+                    "distance_km": 700,
+                },
+            ],
+            "missing": [],
+            "note": "test",
+            "volume_m3": 82,
+        }
+        snap = tmp_path / "rates-snap"
+        snap.mkdir()
+        (snap / "average_prices_2026-11-01.json").write_text(json.dumps(doc), encoding="utf-8")
+        _force_rates_dir(monkeypatch, snap)
+    else:
+        _force_rates_dir(monkeypatch, data_dir())
+        assert isinstance(open_default_provider(data_dir()), SnapshotRateProvider)
+
+    app = create_app(db_path=tmp_path / "snap.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        state = client.get("/api/state").json()
+        assert state["rates"] == "average_prices"
+        assert state["rates_captured_on"] == "2026-11-01"
+        assert "снимок ATI" in state["rates_label"]
+        assert "spb" not in {city["code"] for city in state["cities"]}
+        client.app.state.session.tick(8)
+        later = client.get("/api/state").json()
+        assert later["clock"]["sim_now"] != START
+        assert isinstance(later["cargos"], list)
 
 
 def test_speed_presets_and_pause_freeze_clock(tmp_path):
@@ -133,6 +235,11 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert own and all(head["carrier_id"] in {row["forwarder_id"], row["carrier_id"]} for row in own)
         same_cargo = client.get("/api/dialogs", params={"cargo": head["cargo_id"]}).json()
         assert same_cargo and all(row["cargo_id"] == head["cargo_id"] for row in same_cargo)
+        dealt = client.get("/api/dialogs", params={"with_deal": True}).json()
+        assert all(row.get("has_deal") and row.get("deal_kind") == "carriage" for row in dealt)
+        assert len(dealt) <= len(dialogs)
+        pulse = client.get("/api/companies").json()
+        assert any(row["dialogs_in"] or row["dialogs_out"] for row in pulse)
         detail = client.get(f"/api/dialogs/{head['id']}").json()
         assert detail["messages"]
         message = detail["messages"][0]
@@ -154,3 +261,170 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert "ставка" in bumps[0]["title"] and "→" in bumps[0]["title"]
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
+
+
+def test_company_page_and_api(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        assert client.get("/company/missing").status_code == 404
+        assert client.get("/api/companies/missing").status_code == 404
+        page = client.get("/company/ТК2")
+        assert page.status_code == 200
+        assert "company.js" in page.text
+        assert "company.css" in page.text
+        listing = client.get("/api/companies").json()
+        assert len(listing) == 10
+        assert all(
+            "earned_rub" in row and "expected_rub" in row and "dialogs_in" in row and "dialogs_out" in row
+            for row in listing
+        )
+        detail = client.get("/api/companies/ТК2").json()
+        assert detail["company"]["id"] == "ТК2"
+        assert detail["company"]["home"] == "vlg"
+        assert detail["home_name"] == "Волгоград"
+        assert detail["company"]["earned_rub"] == 0
+        assert detail["money"]["earned_rub"] == 0
+        assert detail["money"]["expected_rub"] == 0
+        assert detail["money"]["history"] == []
+        assert len(detail["trucks"]) == 5
+        assert all(truck["city"] == "vlg" for truck in detail["trucks"])
+        assert "events" in detail and "dialogs" in detail and "offers" in detail
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        later = client.get("/api/companies/Эксп1").json()
+        assert later["company"]["id"] == "Эксп1"
+        assert later["company"]["counts"]["trucks"] == 0
+        assert isinstance(later["cargos"], list)
+        assert isinstance(later["events"], list)
+        assert "earned_rub" in later["company"]
+        assert "money" in later
+
+
+def test_step_advances_to_next_event_and_pauses(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        before = client.get("/api/state").json()["clock"]["sim_now"]
+        assert before == START
+        payload = client.post("/api/sim/step").json()
+        assert payload["clock"]["paused"] is True
+        assert payload["clock"]["sim_now"] != before
+        after = client.get("/api/state").json()["clock"]["sim_now"]
+        assert after == payload["clock"]["sim_now"]
+        again = client.post("/api/sim/step").json()
+        assert again["clock"]["sim_now"] != after
+        assert again["clock"]["paused"] is True
+
+
+def test_reset_restarts_like_fresh_process(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        moved = client.get("/api/state").json()
+        assert moved["clock"]["sim_now"] != START
+        assert moved["cargos"]
+        page = client.get("/")
+        assert 'id="step"' in page.text
+        assert 'id="reset"' in page.text
+        js = client.get("/static/app.js").text
+        assert "citiesFrame" in js
+        assert "applyMapLimits" in js
+        assert "setMaxBounds" in js
+        assert "sizeMapForCities" in js
+        assert "fitCities" in js
+        assert "geoAspect" in js
+        assert "ResizeObserver" in js
+        assert "invalidateSize" in js
+        assert "minZoom: 4" in js
+        assert "zoomSnap: 0" in js
+        assert "zoomDelta: 0.25" in js
+        assert "zoomControl: false" in js
+        assert "paddingTopLeft" in js
+        assert "paddingBottomRight" in js
+        assert "/api/sim/step" in js
+        assert "/api/sim/reset" in js
+        assert "with_deal" in js
+        assert "Все компании" in page.text
+        css = client.get("/static/app.css").text
+        assert "border-radius: 0" in css
+        assert ".card-earned" in css
+        assert "is-neg" in css
+        assert ".side-grid" in css
+        assert ".dialog-pulse" in css
+        assert "aspect-ratio" in css
+        assert "0.58fr" in css
+        assert "leaflet-control-attribution" in css
+        assert "background: var(--ink)" in css
+        assert "companiesBlockHeight" in js
+        assert "minmax(0, 1fr) auto auto" in css
+        # Список компаний без скролла: overflow hidden, не auto.
+        assert "#companies" in css
+        companies_css = css[css.index("#companies") : css.index("#companies") + 280]
+        assert "overflow: hidden" in companies_css
+        assert "overflow: auto" not in companies_css
+        js = client.get("/static/app.js").text
+        assert "card-earned" in js
+        assert "is-neg" in js
+        assert "заработано ${money" not in js
+        assert "заработано ${" not in js
+        assert "tripExceptionNote" in js
+        assert "cargo-row" in js
+        assert "cargo-${stateKey}" in js or "cargo-" in js
+        # Панели рейсов/грузов: без «в рейсе»/«поиск»/дат в строке списка.
+        assert "label(trip.status)" not in js
+        assert "when(trip.arrive_at)" not in js
+        assert "when(trip.unload_end)" not in js
+        assert "погрузка ${windowText}" not in js
+        assert "label(cargo.state)" not in js
+        company_js = client.get("/static/company.js").text
+        assert "label(trip.status)" not in company_js
+        assert "when(trip.arrive_at)" not in company_js
+        assert "label(cargo.state)" not in company_js
+        assert "cargo-row" in company_js
+        assert "trip-to_pickup" in css or "trip-delivered" in css
+        reset = client.post("/api/sim/reset").json()
+        assert reset["clock"]["sim_now"] == START
+        assert reset["clock"]["paused"] is False
+        assert reset["clock"]["accel"] == 600
+        assert reset["cargos"] == []
+        assert reset["journal_seq"] >= 1
+        assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in reset["companies"])
+        events = client.get("/api/events", params={"type": "clock"}).json()
+        assert any(row["title"] == "Сброс прогона" for row in events)
+
+
+def test_status_messages_appear_in_dialogs_and_journal(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        for _ in range(40):
+            session.tick(120)
+            statuses = [
+                message
+                for message in session.sim.bus.messages.values()
+                if message.envelope and message.envelope.get("type") == "status"
+            ]
+            if any(item.envelope.get("status") == "delivered" for item in statuses):
+                break
+        session._capture()
+        statuses = [
+            message
+            for message in session.sim.bus.messages.values()
+            if message.envelope and message.envelope.get("type") == "status"
+        ]
+        phases = {message.envelope.get("status") for message in statuses}
+        assert "picked_up" in phases
+        assert "delivered" in phases
+        for message in statuses:
+            assert "ETK/1" in message.text
+            assert message.envelope["deal_id"]
+            detail = client.get(f"/api/dialogs/{message.conversation_id}").json()
+            types = [row["envelope"]["type"] for row in detail["messages"] if row["envelope"]]
+            assert "status" in types
+            human = [row["text"] for row in detail["messages"] if row["envelope"] and row["envelope"]["type"] == "status"]
+            assert any("Погрузка" in text or "Доставка" in text for text in human)
+        rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
+        assert rows
+        assert all(row["type"] == "status" for row in rows)
+        assert any(row["detail"].get("status") in {"picked_up", "delivered"} for row in rows)

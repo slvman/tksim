@@ -15,6 +15,7 @@
 html, body {
   margin: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--ink);
   color: var(--text);
   font: 13px/1.35 "Segoe UI", "Helvetica Neue", sans-serif;
@@ -61,137 +62,206 @@ button.is-on, button.pause.is-paused {
 
 .board {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(360px, 0.95fr);
+  /* Левее колонка уже — ширина правым 4 панелям; aspect карты ~0.62 (9 городов). */
+  grid-template-columns: minmax(260px, 0.58fr) minmax(560px, 1.55fr);
   gap: 10px;
   height: calc(100vh - 52px);
   padding: 10px;
+  overflow: hidden;
 }
 
-.map-column, .side {
+.map-column, .side-grid {
   min-height: 0;
-  display: grid;
-  gap: 8px;
+  height: 100%;
 }
 
-.map-column { grid-template-rows: auto minmax(0, 1fr); }
-body[data-map="expanded"] .map-column { grid-template-rows: auto minmax(180px, 1fr) 210px; }
+.map-column {
+  display: grid;
+  /* Карта забирает остаток; компании — натуральная высота всех 10 карточек, без скролла. */
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-content: stretch;
+  overflow: hidden;
+}
 
-.side { grid-template-rows: auto minmax(0, 1.15fr) minmax(168px, 0.7fr); }
+.side-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 8px;
+  overflow: hidden;
+}
 
 .toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--muted);
+  flex-wrap: wrap;
+}
+
+.toolbar h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
 }
 
 #map {
-  background: var(--map);
-  border-radius: 10px;
-  min-height: 0;
-  height: 100%;
+  /* Без «рамки»: тот же фон, что дашборд; ни border/padding/radius/shadow. */
+  background: var(--ink);
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0;
+  min-height: 160px;
   width: 100%;
-}
-
-#map-details {
-  display: none;
-  grid-template-columns: 1.1fr 1fr 0.9fr;
-  gap: 8px;
-  min-height: 0;
+  /* Регион 9 городов вытянут по широте→высоте: geoAspect ≈ 0.62 (Ярославль–Краснодар). */
+  aspect-ratio: 0.62;
+  max-height: 100%;
   overflow: hidden;
+  /* При сужении ширины (нехватка высоты) — по центру; фон колонки = ink, без светлой плашки. */
+  justify-self: center;
+  align-self: stretch;
 }
 
-body[data-map="expanded"] #map-details { display: grid; }
-
-#map-details > div, .journal-wrap, .card {
+.side-grid .panel {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 10px;
+  padding: 8px;
   min-height: 0;
-}
-
-#map-details > div { padding: 8px; overflow: auto; }
-#map-details h2, .card h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
-
-#companies { min-height: 0; }
-
-body[data-companies="compact"] #companies {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
-body[data-companies="expanded"] #companies {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow: auto;
+.side-grid .panel > h2 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 650;
 }
 
-.card { padding: 6px 8px; overflow: hidden; }
+.side-grid .panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.side-grid .panel li {
+  padding: 4px 2px;
+  border-top: 1px solid var(--line);
+}
+
+/* Рейсы / грузы: одна строка, статусы цветом (без «в рейсе» / «поиск» / дат). */
+#trip-list .linkish,
+#cargo-list .linkish {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.trip-to_pickup, .trip-loading, .trip-ex { color: var(--amber); }
+.trip-unloading { color: #9ec5e8; }
+.trip-delivered { color: var(--muted); }
+.cargo-searching, .cargo-new { color: var(--text); }
+.cargo-assigned, .cargo-loading { color: var(--amber); }
+.cargo-in_transit { color: #9ec5e8; }
+.cargo-delivered { color: var(--muted); }
+.cargo-expired { color: var(--danger); }
+
+#companies {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: min-content;
+  gap: 3px;
+  /* Все 10 карточек всегда на экране — высоту резервирует JS, скролла нет. */
+  min-height: 0;
+  overflow: hidden;
+  align-content: start;
+  flex: none;
+}
+
+.card {
+  padding: 2px 5px;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  line-height: 1.1;
+  font-size: 12px;
+}
+.card .counts {
+  font-size: 11px;
+  gap: 6px;
+}
+.card:hover { background: var(--panel-2); border-color: var(--amber); }
 .card header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
   font-weight: 650;
+  min-width: 0;
 }
+.card-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-earned {
+  margin-left: auto;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.card-earned.is-neg { color: var(--danger); }
 .swatch {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex: none;
 }
 .counts {
   display: flex;
-  gap: 8px;
-  margin-top: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 1px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  font-size: 11px;
 }
 .counts b { color: var(--text); font-weight: 650; }
-.detail-list {
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-  max-height: 140px;
-  overflow: auto;
-  color: var(--muted);
+.dialog-pulse {
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
 }
-.detail-list li { padding: 1px 0; }
 
-.journal-wrap {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 8px;
-}
-#journal {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  overflow: auto;
-  min-height: 0;
-}
 #journal li {
-  padding: 4px 2px;
-  border-top: 1px solid var(--line);
   cursor: pointer;
 }
-#journal li:hover { background: var(--panel-2); }
+#journal li:hover, #dialogs li:hover { background: var(--panel-2); }
 #journal time { color: var(--muted); margin-right: 6px; }
-
-#free-matrix { font-variant-numeric: tabular-nums; }
-.free-row { display: flex; gap: 8px; padding: 2px 0; }
-.free-row span { color: var(--muted); }
-
-#cargo-list, #trip-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-#cargo-list li, #trip-list li { padding: 2px 0; }
 
 .leaflet-div-icon {
   background: transparent;
@@ -245,13 +315,12 @@ dialog.sheet {
   overflow: auto;
 }
 
-#dialogs { list-style: none; margin: 8px 0 0; padding: 0; overflow: auto; min-height: 0; }
 #dialogs li, #cargo-dialogs li, #cargo-events li, #thread-messages li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #dialogs li { cursor: pointer; }
-#dialogs li:hover, #cargo-events li:hover { background: var(--panel-2); }
+#cargo-events li:hover { background: var(--panel-2); }
 .msg-text { margin: 4px 0; }
 details { color: var(--muted); }
-.linkish, #cargo-list button, #cargo-dialogs button, #cargo-events button {
+.linkish, #cargo-list button, #trip-list button, #cargo-dialogs button, #cargo-events button {
   background: transparent;
   border: 0;
   color: var(--amber);
@@ -268,4 +337,30 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
 #event-detail div { display: grid; grid-template-columns: 140px 1fr; gap: 6px; padding: 3px 0; }
 #event-detail dt { color: var(--muted); }
 
-.leaflet-container { background: var(--map); font: inherit; }
+.leaflet-container {
+  background: var(--ink) !important;
+  font: inherit;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+/* OSM требует attribution; без белой плашки/рамки. Zoom-кнопки отключены в JS. */
+.leaflet-control-attribution {
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 0 4px 2px 0 !important;
+  margin: 0 !important;
+  opacity: 0.75;
+}
+.leaflet-control-attribution a {
+  color: var(--muted);
+}

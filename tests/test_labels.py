@@ -14,6 +14,8 @@ def test_status_and_reason_labels() -> None:
     assert label("low_rate") == "низкая ставка"
     assert label("hold_expired") == "истекла бронь"
     assert label("offer") == "предложение"
+    assert label("picked_up") == "погрузка"
+    assert label("status") == "статус"
     assert label(None) == "—"
     assert label("C-0001") == "C-0001"
 

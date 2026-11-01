@@ -1,0 +1,156 @@
+"""Детальный снимок одной компании для отдельной страницы дашборда."""
+
+from __future__ import annotations
+
+from tksim.labels import label
+from tksim.sim.runner import WorldSim
+from tksim.web.feed import list_dialogs
+from tksim.web.snapshot import _active_segments, build_snapshot
+
+
+def build_company(sim: WorldSim, company_id: str, *, events: list[dict]) -> dict | None:
+    scenario = sim.engine.scenario
+    company = next((item for item in scenario.companies if item.company_id == company_id), None)
+    if company is None:
+        return None
+    snap = build_snapshot(sim, pulse=None)
+    head = next((row for row in snap["companies"] if row["id"] == company_id), None)
+    if head is None:
+        return None
+    now = sim.engine.clock.now
+    trucks = []
+    for truck in sim.engine.trucks.values():
+        if truck.company_id != company_id:
+            continue
+        trucks.append(
+            {
+                "id": truck.truck_id,
+                "state": truck.state,
+                "state_label": label(truck.state),
+                "city": truck.city,
+                "parked": truck.parked,
+                "cargo_id": truck.cargo_id,
+                "segments": _active_segments(sim, truck.truck_id, now),
+            }
+        )
+    cargos = [
+        row
+        for row in snap["cargos"]
+        if company_id in row["visibility"] or row["owner"] == company_id
+    ]
+    deals = []
+    for deal in sim.deals.values():
+        if company_id not in {deal.customer_id, deal.carrier_id}:
+            continue
+        cargo = sim.cargos.get(deal.cargo_id)
+        money = sim.deal_money(deal.cargo_id)
+        mine = next((row for row in money if row["company_id"] == company_id), None)
+        status = "expired"
+        if cargo is not None:
+            if cargo.state == "delivered":
+                status = "earned"
+            elif cargo.state != "expired":
+                status = "expected"
+        deals.append(
+            {
+                "id": deal.deal_id,
+                "kind": deal.kind,
+                "kind_label": label(deal.kind),
+                "cargo_id": deal.cargo_id,
+                "customer_id": deal.customer_id,
+                "carrier_id": deal.carrier_id,
+                "truck_id": deal.truck_id,
+                "price_rub": deal.customer_price_rub,
+                "rate_rub": deal.carrier_rate_rub,
+                "status": status,
+                "revenue_rub": None if mine is None else mine["revenue_rub"],
+                "cost_rub": None if mine is None else mine["cost_rub"],
+                "profit_rub": None if mine is None else mine["profit_rub"],
+                "cost_kind": None if mine is None else mine["cost_kind"],
+                "recognized": False if mine is None else mine["recognized"],
+            }
+        )
+    offers = [
+        {
+            "id": offer.offer_id,
+            "cargo_id": offer.cargo_id,
+            "forwarder_id": offer.forwarder_id,
+            "carrier_id": offer.carrier_id,
+            "state": offer.state,
+            "state_label": label(offer.state),
+            "reason": offer.reason,
+            "reason_label": label(offer.reason),
+            "rate_rub": offer.rate_rub,
+            "truck_id": offer.truck_id,
+            "round": offer.round,
+            "conversation_id": offer.conversation_id,
+        }
+        for offer in sim.offers.values()
+        if company_id in {offer.forwarder_id, offer.carrier_id}
+    ]
+    earned = head["earned_rub"]
+    expected = head["expected_rub"]
+    history = _profit_history(sim, company_id)
+    return {
+        "company": head,
+        "home_name": next(
+            (city.name for city in scenario.cities if city.sim_code == company.home_city),
+            company.home_city,
+        ),
+        "clock": snap["clock"],
+        "cities": snap["cities"],
+        "trucks": trucks,
+        "cargos": cargos,
+        "deals": deals,
+        "offers": offers,
+        "money": {
+            "earned_rub": earned,
+            "expected_rub": expected,
+            "total_rub": earned + expected,
+            "history": history,
+        },
+        "trips": _company_trips(sim, snap["trips"], company_id),
+        "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
+        "events": events,
+        "bus_mode": snap["bus_mode"],
+        "rates_label": snap["rates_label"],
+    }
+
+
+def _company_trips(sim: WorldSim, trips: list[dict], company_id: str) -> list[dict]:
+    rows = []
+    for row in trips:
+        if row.get("company_id") == company_id:
+            rows.append(row)
+            continue
+        deal = sim.deals.get(row["cargo_id"])
+        if deal is not None and company_id in {deal.customer_id, deal.carrier_id}:
+            rows.append(row)
+            continue
+        cargo = sim.cargos.get(row["cargo_id"])
+        if cargo is not None and company_id in cargo.visibility:
+            rows.append(row)
+    return rows
+
+
+def _profit_history(sim: WorldSim, company_id: str) -> list[dict]:
+    rows = [
+        entry
+        for entry in sim.ledger
+        if entry.company_id == company_id and entry.recognized and entry.sim_at is not None
+    ]
+    rows.sort(key=lambda entry: (entry.sim_at, entry.entry_id))
+    cumulative = 0
+    history = []
+    for entry in rows:
+        cumulative += entry.profit_rub
+        history.append(
+            {
+                "sim_at": entry.sim_at.isoformat(),
+                "cargo_id": entry.cargo_id,
+                "deal_id": entry.deal_id,
+                "profit_rub": entry.profit_rub,
+                "cumulative_rub": cumulative,
+            }
+        )
+    return history

@@ -4,17 +4,8 @@
   "vat_basis": "without_vat",
   "body_type": "tent",
   "tonnage_t": 20,
-  "note": "Синтетическая фикстура для тестов без токена. Это не снимок ATI.",
+  "note": "Синтетическая фикстура для тестов без токена. 72 направления между 9 городами. Это не снимок ATI.",
   "lanes": [
-    {
-      "from_city_id": 3611,
-      "to_city_id": 1,
-      "average_rub_per_km": 52,
-      "upper_rub_per_km": 56,
-      "bottom_rub_per_km": 48,
-      "average_rub": 36920,
-      "distance_km": 710
-    },
     {
       "from_city_id": 3611,
       "to_city_id": 135,
@@ -88,87 +79,6 @@
       "distance_km": 312
     },
     {
-      "from_city_id": 1,
-      "to_city_id": 3611,
-      "average_rub_per_km": 52,
-      "upper_rub_per_km": 56,
-      "bottom_rub_per_km": 48,
-      "average_rub": 36920,
-      "distance_km": 710
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 135,
-      "average_rub_per_km": 41,
-      "upper_rub_per_km": 45,
-      "bottom_rub_per_km": 37,
-      "average_rub": 45674,
-      "distance_km": 1114
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 80,
-      "average_rub_per_km": 46,
-      "upper_rub_per_km": 50,
-      "bottom_rub_per_km": 42,
-      "average_rub": 68816,
-      "distance_km": 1496
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 220,
-      "average_rub_per_km": 51,
-      "upper_rub_per_km": 55,
-      "bottom_rub_per_km": 47,
-      "average_rub": 90270,
-      "distance_km": 1770
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 40,
-      "average_rub_per_km": 51,
-      "upper_rub_per_km": 55,
-      "bottom_rub_per_km": 47,
-      "average_rub": 68340,
-      "distance_km": 1340
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 200,
-      "average_rub_per_km": 46,
-      "upper_rub_per_km": 50,
-      "bottom_rub_per_km": 42,
-      "average_rub": 88412,
-      "distance_km": 1922
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 120,
-      "average_rub_per_km": 41,
-      "upper_rub_per_km": 45,
-      "bottom_rub_per_km": 37,
-      "average_rub": 89872,
-      "distance_km": 2192
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 36,
-      "average_rub_per_km": 47,
-      "upper_rub_per_km": 51,
-      "bottom_rub_per_km": 43,
-      "average_rub": 90663,
-      "distance_km": 1929
-    },
-    {
-      "from_city_id": 1,
-      "to_city_id": 290,
-      "average_rub_per_km": 46,
-      "upper_rub_per_km": 50,
-      "bottom_rub_per_km": 42,
-      "average_rub": 34868,
-      "distance_km": 758
-    },
-    {
       "from_city_id": 135,
       "to_city_id": 3611,
       "average_rub_per_km": 51,
@@ -176,15 +86,6 @@
       "bottom_rub_per_km": 47,
       "average_rub": 25347,
       "distance_km": 497
-    },
-    {
-      "from_city_id": 135,
-      "to_city_id": 1,
-      "average_rub_per_km": 41,
-      "upper_rub_per_km": 45,
-      "bottom_rub_per_km": 37,
-      "average_rub": 45674,
-      "distance_km": 1114
     },
     {
       "from_city_id": 135,
@@ -260,15 +161,6 @@
     },
     {
       "from_city_id": 80,
-      "to_city_id": 1,
-      "average_rub_per_km": 46,
-      "upper_rub_per_km": 50,
-      "bottom_rub_per_km": 42,
-      "average_rub": 68816,
-      "distance_km": 1496
-    },
-    {
-      "from_city_id": 80,
       "to_city_id": 135,
       "average_rub_per_km": 45,
       "upper_rub_per_km": 49,
@@ -338,15 +230,6 @@
       "bottom_rub_per_km": 42,
       "average_rub": 49082,
       "distance_km": 1067
-    },
-    {
-      "from_city_id": 220,
-      "to_city_id": 1,
-      "average_rub_per_km": 51,
-      "upper_rub_per_km": 55,
-      "bottom_rub_per_km": 47,
-      "average_rub": 90270,
-      "distance_km": 1770
     },
     {
       "from_city_id": 220,
@@ -422,15 +305,6 @@
     },
     {
       "from_city_id": 40,
-      "to_city_id": 1,
-      "average_rub_per_km": 51,
-      "upper_rub_per_km": 55,
-      "bottom_rub_per_km": 47,
-      "average_rub": 68340,
-      "distance_km": 1340
-    },
-    {
-      "from_city_id": 40,
       "to_city_id": 135,
       "average_rub_per_km": 50,
       "upper_rub_per_km": 54,
@@ -500,15 +374,6 @@
       "bottom_rub_per_km": 37,
       "average_rub": 49118,
       "distance_km": 1198
-    },
-    {
-      "from_city_id": 200,
-      "to_city_id": 1,
-      "average_rub_per_km": 46,
-      "upper_rub_per_km": 50,
-      "bottom_rub_per_km": 42,
-      "average_rub": 88412,
-      "distance_km": 1922
     },
     {
       "from_city_id": 200,
@@ -584,15 +449,6 @@
     },
     {
       "from_city_id": 120,
-      "to_city_id": 1,
-      "average_rub_per_km": 41,
-      "upper_rub_per_km": 45,
-      "bottom_rub_per_km": 37,
-      "average_rub": 89872,
-      "distance_km": 2192
-    },
-    {
-      "from_city_id": 120,
       "to_city_id": 135,
       "average_rub_per_km": 40,
       "upper_rub_per_km": 44,
@@ -665,15 +521,6 @@
     },
     {
       "from_city_id": 36,
-      "to_city_id": 1,
-      "average_rub_per_km": 47,
-      "upper_rub_per_km": 51,
-      "bottom_rub_per_km": 43,
-      "average_rub": 90663,
-      "distance_km": 1929
-    },
-    {
-      "from_city_id": 36,
       "to_city_id": 135,
       "average_rub_per_km": 46,
       "upper_rub_per_km": 50,
@@ -743,15 +590,6 @@
       "bottom_rub_per_km": 37,
       "average_rub": 12792,
       "distance_km": 312
-    },
-    {
-      "from_city_id": 290,
-      "to_city_id": 1,
-      "average_rub_per_km": 46,
-      "upper_rub_per_km": 50,
-      "bottom_rub_per_km": 42,
-      "average_rub": 34868,
-      "distance_km": 758
     },
     {
       "from_city_id": 290,

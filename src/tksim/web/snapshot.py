@@ -10,6 +10,7 @@ from tksim.cargo.model import Cargo
 from tksim.rates.snapshot import rates_status
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
+from tksim.web.pulse import DialogPulse
 
 
 def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict]:
@@ -27,7 +28,7 @@ def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict]:
     return rows
 
 
-def build_snapshot(sim: WorldSim) -> dict:
+def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
     scenario = sim.engine.scenario
     clock = sim.engine.clock
     now = clock.now
@@ -40,6 +41,7 @@ def build_snapshot(sim: WorldSim) -> dict:
             for deal in sim.deals.values()
             if company.company_id in {deal.customer_id, deal.carrier_id}
         ]
+        incoming, outgoing = (0, 0) if pulse is None else pulse.counts(company.company_id)
         companies.append(
             {
                 "id": company.company_id,
@@ -47,6 +49,10 @@ def build_snapshot(sim: WorldSim) -> dict:
                 "kind": company.kind,
                 "color": company.color,
                 "home": company.home_city,
+                "earned_rub": sim.earned_profit(company.company_id),
+                "expected_rub": sim.expected_profit(company.company_id),
+                "dialogs_in": incoming,
+                "dialogs_out": outgoing,
                 "counts": {
                     "trucks": len(own_trucks),
                     "free": sum(1 for truck in own_trucks if truck.state == "free"),
@@ -56,7 +62,6 @@ def build_snapshot(sim: WorldSim) -> dict:
             }
         )
     trucks = []
-    trips = []
     for truck in sim.engine.trucks.values():
         segments = _active_segments(sim, truck.truck_id, now)
         trucks.append(
@@ -70,18 +75,6 @@ def build_snapshot(sim: WorldSim) -> dict:
                 "segments": segments,
             }
         )
-        moving = next((segment for segment in segments if segment["kind"] == "move"), None)
-        if moving is not None:
-            trips.append(
-                {
-                    "truck_id": truck.truck_id,
-                    "company_id": truck.company_id,
-                    "cargo_id": truck.cargo_id,
-                    "origin": moving["origin"],
-                    "dest": moving["dest"],
-                    "empty": moving["empty"],
-                }
-            )
     free: dict[str, dict[str, int]] = {}
     for truck in sim.engine.trucks.values():
         if truck.state == "free" and truck.parked:
@@ -124,6 +117,8 @@ def build_snapshot(sim: WorldSim) -> dict:
                 "shared": cargo.shared,
                 "weight_t": cargo.weight_t,
                 "volume_m3": cargo.volume_m3,
+                "load_from": cargo.load_from.isoformat(),
+                "load_to": cargo.load_to.isoformat(),
             }
             for cargo in sim.cargos.values()
         ],
@@ -136,12 +131,58 @@ def build_snapshot(sim: WorldSim) -> dict:
                 "carrier_id": deal.carrier_id,
                 "truck_id": deal.truck_id,
                 "price_rub": deal.customer_price_rub,
+                "rate_rub": deal.carrier_rate_rub,
+                "money": sim.deal_money(deal.cargo_id),
             }
             for deal in sim.deals.values()
         ],
         "free_by_city": free,
-        "trips": trips,
+        "trips": _trip_rows(sim, now),
     }
+
+
+def _trip_rows(sim: WorldSim, now) -> list[dict]:
+    """Активные рейсы и недавно завершённые (по unload_end)."""
+    active: list[dict] = []
+    done: list[dict] = []
+    for cargo_id, plan in sim.plans.items():
+        cargo = sim.cargos.get(cargo_id)
+        if cargo is None:
+            continue
+        truck = sim.engine.trucks.get(plan.truck_id)
+        company_id = None if truck is None else truck.company_id
+        if cargo.state == "delivered":
+            status = "delivered"
+            bucket = done
+        elif cargo.state == "expired":
+            continue
+        elif plan.depart_at <= now < plan.unload_end or cargo.state in {"assigned", "loading", "in_transit"}:
+            if now < plan.load_end:
+                status = "loading" if now >= plan.arrive_pickup else "to_pickup"
+            elif now < plan.arrive_dest:
+                status = "in_transit"
+            else:
+                status = "unloading"
+            bucket = active
+        else:
+            continue
+        bucket.append(
+            {
+                "truck_id": plan.truck_id,
+                "company_id": company_id,
+                "cargo_id": cargo_id,
+                "origin": cargo.origin,
+                "dest": cargo.dest,
+                "empty": plan.origin_city != cargo.origin and now < plan.arrive_pickup,
+                "status": status,
+                "depart_at": plan.depart_at.isoformat(),
+                "arrive_at": plan.arrive_dest.isoformat(),
+                "unload_end": plan.unload_end.isoformat(),
+            }
+        )
+    active.sort(key=lambda row: row["arrive_at"])
+    done.sort(key=lambda row: row["unload_end"], reverse=True)
+    return active + done[:20]
 
 
 def _active_segments(sim: WorldSim, truck_id: str, now) -> list[dict]:

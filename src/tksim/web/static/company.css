@@ -1,0 +1,116 @@
+.company-page .company-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+}
+.company-page .company-head .swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.company-page .brand {
+  color: var(--text);
+  text-decoration: none;
+}
+.company-page .brand:hover { color: var(--amber); }
+
+.company-board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  height: calc(100vh - 52px);
+  padding: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.company-board .panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.company-board .panel.wide {
+  min-height: 0;
+}
+
+.company-board h2 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.company-board ul,
+.company-board ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.company-board li {
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+#trip-list .linkish,
+#cargo-list .linkish {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.trip-to_pickup, .trip-loading, .trip-ex { color: var(--amber); }
+.trip-unloading { color: #9ec5e8; }
+.trip-delivered { color: var(--muted); }
+.cargo-searching, .cargo-new { color: var(--text); }
+.cargo-assigned, .cargo-loading { color: var(--amber); }
+.cargo-in_transit { color: #9ec5e8; }
+.cargo-delivered { color: var(--muted); }
+.cargo-expired { color: var(--danger); }
+
+.counts-inline {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.counts-inline b { color: var(--text); }
+
+.money-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.money-summary span {
+  color: var(--muted);
+}
+.money-summary b { color: var(--text); }
+
+.money-history {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  list-style: decimal;
+}
+.money-history li { padding: 2px 0; border-top: 0; }
+
+.deal-profit {
+  color: var(--muted);
+  font-size: 12px;
+}
