@@ -32,11 +32,15 @@ from tksim.sim.planner import TripPlan, idle_since, plan_trip
 from tksim.world.engine import WorldEngine
 
 
+def _money(value: float) -> str:
+    return f"{round(value):,}".replace(",", "\u00a0")
+
+
 def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
     if kind == "accept":
-        return f"Беру {offer.offer_id}, машина {fields.get('truck_id')}."
+        return f"Беру, машина {fields.get('truck_id')}."
     if kind == "decline":
-        return f"Отказ по {offer.offer_id}: {label(fields.get('reason'))}."
+        return f"Отказ: {label(fields.get('reason'))}."
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
     return kind
@@ -774,10 +778,7 @@ class WorldSim:
             "rate_rub": int(rate),
             "round": negotiation.round,
         }
-        text = render(
-            f"Груз {cargo.cargo_id} {cargo.origin} → {cargo.dest}, ставка {round(rate)} ₽.",
-            envelope,
-        )
+        text = render(self._offer_text(conversation.conversation_id, cargo, envelope), envelope)
         self._post_message(
             conversation_id=conversation.conversation_id,
             sender=forwarder_id,
@@ -787,6 +788,34 @@ class WorldSim:
         )
         negotiation.offered[carrier_id] = offer_id
 
+    def _city_name(self, code: str) -> str:
+        try:
+            return self.engine.scenario.city(code).name
+        except KeyError:
+            return code
+
+    def _previous_offer(self, conversation_id: str) -> dict | None:
+        previous = None
+        for message in self.bus.messages.values():
+            if message.conversation_id != conversation_id or message.envelope is None:
+                continue
+            if message.envelope.get("type") == "offer":
+                previous = message.envelope
+        return previous
+
+    def _offer_text(self, conversation_id: str, cargo: Cargo, envelope: dict) -> str:
+        """Первое предложение в диалоге описывает груз целиком, следующие — только изменившееся."""
+        rate = _money(envelope["rate_rub"])
+        previous = self._previous_offer(conversation_id)
+        if previous is not None:
+            static = ("from", "to", "weight_t", "load_from", "load_to", "deliver_by")
+            if all(previous.get(key) == envelope.get(key) for key in static):
+                if previous.get("rate_rub") == envelope["rate_rub"]:
+                    return f"Ставка прежняя: {rate} ₽."
+                return f"Новая ставка {rate} ₽ (было {_money(previous['rate_rub'])} ₽)."
+        route = f"{self._city_name(cargo.origin)} → {self._city_name(cargo.dest)}"
+        return f"Груз {cargo.cargo_id} {route}, ставка {rate} ₽."
+
     def _confirm(self, offer: Offer) -> None:
         if not self._conversation_open(offer.conversation_id):
             return
@@ -795,7 +824,7 @@ class WorldSim:
             conversation_id=offer.conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
-            text=render(f"Подтверждаю {offer.offer_id}.", envelope),
+            text=render("Подтверждаю.", envelope),
             envelope=envelope,
         )
 
@@ -807,7 +836,7 @@ class WorldSim:
             conversation_id=offer.conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
-            text=render(f"Снимаю {offer.offer_id}.", envelope),
+            text=render("Снимаю.", envelope),
             envelope=envelope,
         )
 
