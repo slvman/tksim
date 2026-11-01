@@ -22,7 +22,7 @@ const STATE_RU = {
   paused: "пауза",
   running: "идёт",
   no_truck: "нет машины",
-  late: "не успеть",
+  late: "не успеть к погрузке",
   low_rate: "низкая ставка",
   reserved_own: "оставлена под свой груз",
   hold_expired: "истекла бронь",

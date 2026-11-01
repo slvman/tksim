@@ -30,7 +30,6 @@ def _cargo(now, **overrides) -> Cargo:
         body_type="tent",
         load_from=now,
         load_to=now + timedelta(days=3),
-        deliver_by=now + timedelta(days=10),
         created_at=now,
         price_rub=10_000.0,
         source="average_prices",

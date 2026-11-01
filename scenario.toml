@@ -68,7 +68,6 @@ shared_max = 5
 expire_days = 2
 shared_per_day = 2.0
 home_origin_bias = 3.0
-delivery_buffer_hours = 12
 
 [[city]]
 sim_code = "msk"

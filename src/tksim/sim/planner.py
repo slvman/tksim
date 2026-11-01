@@ -42,8 +42,6 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
     load_end = load_start + load_delta
     arrive_dest = arrive_at(scenario, load_end, cargo.origin, cargo.dest)
     unload_end = arrive_dest + unload_delta
-    if unload_end > cargo.deliver_by:
-        return None
     if location == cargo.origin:
         depart_at = load_start
     else:

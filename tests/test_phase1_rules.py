@@ -230,7 +230,6 @@ def test_generator_windows_visibility_and_seed(scenario: Scenario) -> None:
         assert cargo.channel == "private"
         length_days = (cargo.load_to - cargo.load_from).total_seconds() / 86_400
         assert 1 <= length_days <= 3
-        assert cargo.deliver_by > cargo.load_to
         if cargo.shared:
             shared += 1
             assert cargo.owner_company_id is None

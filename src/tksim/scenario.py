@@ -96,7 +96,6 @@ class CargoParams:
     expire_days: int
     shared_per_day: float
     home_origin_bias: float
-    delivery_buffer_hours: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,7 +359,6 @@ def _cargo(raw: dict) -> CargoParams:
         expire_days=int(row["expire_days"]),
         shared_per_day=_positive_float(row["shared_per_day"], "cargo.shared_per_day"),
         home_origin_bias=_positive_float(row["home_origin_bias"], "cargo.home_origin_bias"),
-        delivery_buffer_hours=_positive_int(row["delivery_buffer_hours"], "cargo.delivery_buffer_hours"),
     )
 
 
