@@ -744,6 +744,9 @@ class WorldSim:
         offers = [self.offers[offer_id] for offer_id in negotiation.offered.values() if offer_id in self.offers]
         if not offers:
             return False
+        unread = any(offer_id not in self.offers for offer_id in negotiation.offered.values())
+        if unread and negotiation.collect_until is not None and now < negotiation.collect_until:
+            return False
         if self._send_counters(forwarder_id, cargo, negotiation):
             return True
         pending = [offer for offer in offers if offer.state == "sent"]

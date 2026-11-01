@@ -168,3 +168,17 @@ def test_each_declining_carrier_gets_only_its_own_acceptable_counter(engine: Wor
     assert first["ТК3"].counter_rate_rub == 10_500
     counters = {offer.carrier_id: offer.rate_rub for offer in sim.offers.values() if offer.round == 2}
     assert counters == {"ТК3": 10_500}
+
+
+def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: WorldEngine) -> None:
+    sim, cargo = _sim(engine, price=12_000, carriers=("ТК1", "ТК3"))
+    start = engine.clock.now
+    sim._settle()
+    negotiation = sim.negotiations[cargo.cargo_id]
+    assert negotiation.pending_cut is False and negotiation.next_round_at is None
+
+    sim.run_until(start + timedelta(minutes=29))
+    deal = sim.deals[cargo.cargo_id]
+    assert deal.carrier_id == "ТК3" and deal.carrier_rate_rub == 10_500
+    assert sim.negotiations[cargo.cargo_id].margin_pct == 15
+    assert max(offer.round for offer in sim.offers.values()) == 2
