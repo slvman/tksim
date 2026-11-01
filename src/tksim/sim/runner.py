@@ -5,6 +5,7 @@ Panda и UI сюда не входят. Субподряд ТК→ТК не со
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from heapq import heappop, heappush
@@ -32,21 +33,20 @@ from tksim.sim.planner import TripPlan, idle_since, plan_trip
 from tksim.world.engine import WorldEngine
 
 
+def _money(value: float) -> str:
+    return f"{round(value):,}".replace(",", "\u00a0")
+
+
 def _reply_text(offer: Offer, kind: str, fields: dict) -> str:
     if kind == "accept":
-        return f"Беру {offer.offer_id}, машина {fields.get('truck_id')}."
+        return f"Беру, машина {fields.get('truck_id')}."
     if kind == "decline":
-        return f"Отказ по {offer.offer_id}: {label(fields.get('reason'))}."
+        text = f"Отказ: {label(fields.get('reason'))}."
+        if fields.get("reason") == "low_rate" and fields.get("min_rate_rub") is not None:
+            text += f" Готов от {_money(fields['min_rate_rub'])} ₽."
+        return text
     if kind == "scheduled":
         return f"Рейс назначен, сделка {fields.get('deal_id')}."
-    if kind == "status":
-        phase = fields.get("status")
-        deal_id = fields.get("deal_id")
-        if phase == "picked_up":
-            return f"Погрузка по сделке {deal_id}."
-        if phase == "delivered":
-            return f"Доставка по сделке {deal_id}."
-        return f"Статус {label(phase)} по сделке {deal_id}."
     return kind
 
 
@@ -64,6 +64,7 @@ class Offer:
     eta: datetime | None = None
     hold_until: datetime | None = None
     conversation_id: str | None = None
+    counter_rate_rub: int | None = None
 
 
 @dataclass
@@ -76,6 +77,7 @@ class Negotiation:
     next_round_at: datetime | None = None
     chosen: str | None = None
     pending_cut: bool = False
+    countered: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -114,6 +116,20 @@ class PriceRaise:
     cargo_id: str
     previous_rub: float
     price_rub: float
+    sim_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class StatusEvent:
+    """Погрузка или доставка по A2A-сделке: идёт только в журнал, не в диалог."""
+
+    cargo_id: str
+    deal_id: str
+    status: str
+    offer_id: str
+    carrier_id: str
+    forwarder_id: str
+    conversation_id: str | None
     sim_at: datetime
 
 
@@ -157,6 +173,7 @@ class WorldSim:
         self._offer_seq = 0
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
+        self.status_events: list[StatusEvent] = []
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
         self._status_sent: set[tuple[str, str]] = set()
@@ -282,6 +299,7 @@ class WorldSim:
             changed |= self._forwarders()
             changed |= self._carriers()
             changed |= self._forwarders()
+            self._ack_forwarders()
             if not changed:
                 break
         self._refresh()
@@ -399,6 +417,14 @@ class WorldSim:
                 changed |= self._advance_negotiation(company.company_id, cargo, neg)
         return changed
 
+    def _ack_forwarders(self) -> None:
+        """Ответы ТК экспедитор разбирает по состоянию предложений; после прохода они считаются прочитанными."""
+        for company in self.engine.scenario.companies:
+            if company.kind != "forwarder":
+                continue
+            for message in list(self.bus.pending(company.company_id)):
+                self.bus.ack(message.message_id)
+
     def _carriers(self) -> bool:
         changed = False
         for company in self._carriers_companies():
@@ -508,6 +534,15 @@ class WorldSim:
             if not self._company_trucks(carrier_id):
                 return ("no_truck", None)
             return ("late", None)
+        if not self._rate_ok(carrier_id, cargo, rate, cost):
+            return ("low_rate", None)
+        for plan in plans:
+            if not self._blocks_own(carrier_id, plan):
+                return (None, plan)
+        return ("reserved_own", None)
+
+    def _rate_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+        company = self._company(carrier_id)
         home = company.home_city
         one = passes_one_way(
             rate,
@@ -517,12 +552,34 @@ class WorldSim:
             home_ratio=company.policy.home_min_profit_pct,
             return_ratio=company.policy.return_min_profit_pct,
         )
-        if not one and not self._round_ok(carrier_id, cargo, rate, cost):
-            return ("low_rate", None)
-        for plan in plans:
-            if not self._blocks_own(carrier_id, plan):
-                return (None, plan)
-        return ("reserved_own", None)
+        return one or self._round_ok(carrier_id, cargo, rate, cost)
+
+    def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
+        """Минимальная целая ставка, которую ТК принял бы для этого груза (та же проверка, что в _decide)."""
+        cost = self._cost(cargo)
+        if cost is None:
+            return None
+        company = self._company(carrier_id)
+        home = company.home_city
+        ratio = (
+            company.policy.return_min_profit_pct
+            if cargo.dest == home and cargo.origin != home
+            else company.policy.home_min_profit_pct
+        )
+        needs = [cost * (1 + ratio / 100)]
+        round_ratio = self.engine.scenario.policy.round_min_profit_pct
+        for other_rate, other_cost in self._round_legs(carrier_id, cargo):
+            needs.append((cost + other_cost) * (1 + round_ratio / 100) - other_rate)
+        candidate = max(0, math.ceil(min(needs) - 1e-6))
+        for _ in range(8):
+            if self._rate_ok(carrier_id, cargo, candidate, cost):
+                break
+            candidate += 1
+        else:
+            return None
+        while candidate > 0 and self._rate_ok(carrier_id, cargo, candidate - 1, cost):
+            candidate -= 1
+        return candidate
 
     def _accept(self, offer: Offer, plan: TripPlan) -> bool:
         if self._truck_held(plan.truck_id) or any(
@@ -561,7 +618,14 @@ class WorldSim:
         self.reservations.pop(offer.offer_id, None)
         offer.state = "declined"
         offer.reason = reason
-        self._reply(offer, "decline", {"reason": reason})
+        fields: dict = {"reason": reason}
+        if reason == "low_rate":
+            cargo = self.cargos.get(offer.cargo_id)
+            counter = self._min_rate(offer.carrier_id, cargo) if cargo is not None else None
+            if counter is not None:
+                offer.counter_rate_rub = counter
+                fields["min_rate_rub"] = counter
+        self._reply(offer, "decline", fields)
         if offer.conversation_id:
             self.bus.close(offer.conversation_id)
 
@@ -583,17 +647,32 @@ class WorldSim:
             self.reservations.pop(offer.offer_id, None)
             self._decline(offer, "no_truck")
             return True
-        if not self._commit(
+        truck = self.engine.trucks.get(plan.truck_id)
+        if truck is None:
+            self.reservations.pop(offer.offer_id, None)
+            self._decline(offer, "no_truck")
+            return True
+        fresh = plan_trip(self.engine, truck, cargo)
+        if fresh is None:
+            busy = sum(1 for binding in truck.bindings if binding.end > self.engine.clock.now) >= 2
+            self.reservations.pop(offer.offer_id, None)
+            self._decline(offer, "no_truck" if busy else "late")
+            return True
+        plan = fresh
+        self.reservations[offer.offer_id] = plan
+        reason = self._try_commit(
             plan,
             kind="carriage",
             customer=offer.forwarder_id,
             rate=offer.rate_rub,
             offer_id=offer.offer_id,
             ignore_offer=offer.offer_id,
-        ):
+        )
+        if reason is not None:
             self.reservations.pop(offer.offer_id, None)
-            self._decline(offer, "no_truck")
+            self._decline(offer, reason)
             return True
+        offer.eta = plan.load_start
         self.reservations.pop(offer.offer_id, None)
         offer.state = "confirmed"
         deal = self.deals[offer.cargo_id]
@@ -665,6 +744,11 @@ class WorldSim:
         offers = [self.offers[offer_id] for offer_id in negotiation.offered.values() if offer_id in self.offers]
         if not offers:
             return False
+        unread = any(offer_id not in self.offers for offer_id in negotiation.offered.values())
+        if unread and negotiation.collect_until is not None and now < negotiation.collect_until:
+            return False
+        if self._send_counters(forwarder_id, cargo, negotiation):
+            return True
         pending = [offer for offer in offers if offer.state == "sent"]
         if pending and negotiation.collect_until is not None and now < negotiation.collect_until:
             return False
@@ -692,6 +776,37 @@ class WorldSim:
         negotiation.next_round_at = now + timedelta(hours=policy.next_round_hours)
         return True
 
+    def _send_counters(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
+        """Отказавшему по ставке ТК сразу уходит его встречная ставка, если она не выше потолка экспедитора."""
+        policy = self._company(forwarder_id).policy
+        ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
+        batch: list[tuple[str, int]] = []
+        for carrier_id, offer_id in negotiation.offered.items():
+            offer = self.offers.get(offer_id)
+            if offer is None or offer.state != "declined" or offer.reason != "low_rate":
+                continue
+            if carrier_id in negotiation.countered or offer.counter_rate_rub is None:
+                continue
+            negotiation.countered.add(carrier_id)
+            if offer.counter_rate_rub <= ceiling:
+                batch.append((carrier_id, offer.counter_rate_rub))
+        if not batch:
+            return False
+        before = dict(negotiation.offered)
+        negotiation.round += 1
+        for carrier_id, rate in batch:
+            self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate)
+        if negotiation.offered == before:
+            negotiation.round -= 1
+            return False
+        seconds = deadline_seconds(
+            self.engine.clock.accel,
+            policy.forwarder_collect_min,
+            policy.forwarder_collect_floor_real_s,
+        )
+        negotiation.collect_until = self.engine.clock.now + timedelta(seconds=seconds)
+        return True
+
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         for offer_id in list(negotiation.offered.values()):
             offer = self.offers.get(offer_id)
@@ -699,6 +814,7 @@ class WorldSim:
                 self.bus.close(offer.conversation_id)
         negotiation.round += 1
         negotiation.offered = {}
+        negotiation.countered = set()
         rate = offer_rate(cargo.price_rub or 0, negotiation.margin_pct)
         now = self.engine.clock.now
         policy = self._company(forwarder_id).policy
@@ -743,10 +859,7 @@ class WorldSim:
             "rate_rub": int(rate),
             "round": negotiation.round,
         }
-        text = render(
-            f"Груз {cargo.cargo_id} {cargo.origin} → {cargo.dest}, ставка {round(rate)} ₽.",
-            envelope,
-        )
+        text = render(self._offer_text(conversation.conversation_id, cargo, envelope), envelope)
         self._post_message(
             conversation_id=conversation.conversation_id,
             sender=forwarder_id,
@@ -756,6 +869,34 @@ class WorldSim:
         )
         negotiation.offered[carrier_id] = offer_id
 
+    def _city_name(self, code: str) -> str:
+        try:
+            return self.engine.scenario.city(code).name
+        except KeyError:
+            return code
+
+    def _previous_offer(self, conversation_id: str) -> dict | None:
+        previous = None
+        for message in self.bus.messages.values():
+            if message.conversation_id != conversation_id or message.envelope is None:
+                continue
+            if message.envelope.get("type") == "offer":
+                previous = message.envelope
+        return previous
+
+    def _offer_text(self, conversation_id: str, cargo: Cargo, envelope: dict) -> str:
+        """Первое предложение в диалоге описывает груз целиком, следующие — только изменившееся."""
+        rate = _money(envelope["rate_rub"])
+        previous = self._previous_offer(conversation_id)
+        if previous is not None:
+            static = ("from", "to", "weight_t", "load_from", "load_to", "deliver_by")
+            if all(previous.get(key) == envelope.get(key) for key in static):
+                if previous.get("rate_rub") == envelope["rate_rub"]:
+                    return f"Ставка прежняя: {rate} ₽."
+                return f"Новая ставка {rate} ₽ (было {_money(previous['rate_rub'])} ₽)."
+        route = f"{self._city_name(cargo.origin)} → {self._city_name(cargo.dest)}"
+        return f"Груз {cargo.cargo_id} {route}, ставка {rate} ₽."
+
     def _confirm(self, offer: Offer) -> None:
         if not self._conversation_open(offer.conversation_id):
             return
@@ -764,7 +905,7 @@ class WorldSim:
             conversation_id=offer.conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
-            text=render(f"Подтверждаю {offer.offer_id}.", envelope),
+            text=render("Подтверждаю.", envelope),
             envelope=envelope,
         )
 
@@ -776,7 +917,7 @@ class WorldSim:
             conversation_id=offer.conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
-            text=render(f"Снимаю {offer.offer_id}.", envelope),
+            text=render("Снимаю.", envelope),
             envelope=envelope,
         )
 
@@ -793,7 +934,7 @@ class WorldSim:
         )
 
     def _emit_status(self, cargo: Cargo, phase: str) -> None:
-        """Погрузка и доставка A2A-сделки — сообщение status в LocalBus, не только журнал."""
+        """Погрузка и доставка A2A-сделки фиксируются для журнала; в диалог не пишутся и закрытый диалог не открывают."""
         key = (cargo.cargo_id, phase)
         if key in self._status_sent:
             return
@@ -803,25 +944,19 @@ class WorldSim:
         offer = self.offers.get(deal.offer_id)
         if offer is None or not offer.conversation_id:
             return
-        conversation = self.bus.conversations.get(offer.conversation_id)
-        if conversation is None:
+        if offer.conversation_id not in self.bus.conversations:
             return
-        if not conversation.open:
-            conversation.open = True
-        fields = {"deal_id": deal.deal_id, "status": phase}
-        envelope = {
-            "run": self.engine.run_id,
-            "type": "status",
-            "deal_id": deal.deal_id,
-            "status": phase,
-            "offer_id": offer.offer_id,
-        }
-        self._post_message(
-            conversation_id=offer.conversation_id,
-            sender=offer.carrier_id,
-            recipient=offer.forwarder_id,
-            text=render(_reply_text(offer, "status", fields), envelope),
-            envelope=envelope,
+        self.status_events.append(
+            StatusEvent(
+                cargo_id=cargo.cargo_id,
+                deal_id=deal.deal_id,
+                status=phase,
+                offer_id=offer.offer_id,
+                carrier_id=offer.carrier_id,
+                forwarder_id=offer.forwarder_id,
+                conversation_id=offer.conversation_id,
+                sim_at=self.engine.clock.now,
+            )
         )
         self._status_sent.add(key)
         if phase == "delivered":
@@ -905,7 +1040,9 @@ class WorldSim:
             and cargo.cargo_id not in self.deals
         ]
 
-    def _round_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+    def _round_legs(self, carrier_id: str, cargo: Cargo) -> list[tuple[float, float]]:
+        """Встречные рейсы ТК (ставка, себестоимость), с которыми груз замыкается в круг."""
+        legs: list[tuple[float, float]] = []
         for truck in self._company_trucks(carrier_id):
             for binding in truck.bindings:
                 other = self.cargos.get(binding.cargo_id)
@@ -913,9 +1050,14 @@ class WorldSim:
                     continue
                 other_cost = cost_rub(other.ladder.average_rub, self.engine.scenario.policy.cost_factor)
                 other_rate = other.price_rub if other.price_rub is not None else other_cost
-                if passes_round([other_rate, rate], [other_cost, cost], self.engine.scenario.policy.round_min_profit_pct):
-                    return True
-        return False
+                legs.append((other_rate, other_cost))
+        return legs
+
+    def _round_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+        return any(
+            passes_round([other_rate, rate], [other_cost, cost], self.engine.scenario.policy.round_min_profit_pct)
+            for other_rate, other_cost in self._round_legs(carrier_id, cargo)
+        )
 
     def _commit(
         self,
@@ -927,13 +1069,33 @@ class WorldSim:
         offer_id: str | None,
         ignore_offer: str | None = None,
     ) -> bool:
+        return self._try_commit(
+            plan,
+            kind=kind,
+            customer=customer,
+            rate=rate,
+            offer_id=offer_id,
+            ignore_offer=ignore_offer,
+        ) is None
+
+    def _try_commit(
+        self,
+        plan: TripPlan,
+        *,
+        kind: str,
+        customer: str,
+        rate: float | None,
+        offer_id: str | None,
+        ignore_offer: str | None = None,
+    ) -> str | None:
+        """Закрепляет рейс; возвращает None при успехе либо причину отказа."""
         if kind == "subcontract" or self.engine.scenario.flags.subcontract:
-            return False
+            return "no_truck"
         for key, reserved in self.reservations.items():
             if key == ignore_offer:
                 continue
             if reserved.truck_id == plan.truck_id:
-                return False
+                return "no_truck"
         result = self.engine.assign(
             plan.truck_id,
             plan.cargo_id,
@@ -943,7 +1105,7 @@ class WorldSim:
             window_to=plan.unload_end,
         )
         if not result.ok:
-            return False
+            return "late" if result.reason in {"bad_window", "late"} else "no_truck"
         self.plans[plan.cargo_id] = plan
         cargo = self.cargos[plan.cargo_id]
         cargo.state = "assigned"
@@ -956,7 +1118,7 @@ class WorldSim:
             rate=rate,
             offer_id=offer_id,
         )
-        return True
+        return None
 
     def _store_deal(
         self,

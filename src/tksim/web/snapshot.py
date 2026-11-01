@@ -41,6 +41,18 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
             for deal in sim.deals.values()
             if company.company_id in {deal.customer_id, deal.carrier_id}
         ]
+        running = {"assigned", "loading", "in_transit"}
+        open_cargos = sum(
+            1 for cargo in visible if cargo.state in {"new", "searching"} and cargo.cargo_id not in sim.deals
+        )
+        side = "customer_id" if company.kind == "forwarder" else "carrier_id"
+        active_trips = sum(
+            1
+            for deal in deals
+            if getattr(deal, side) == company.company_id
+            and sim.cargos.get(deal.cargo_id) is not None
+            and sim.cargos[deal.cargo_id].state in running
+        )
         incoming, outgoing = (0, 0) if pulse is None else pulse.counts(company.company_id)
         companies.append(
             {
@@ -58,6 +70,8 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
                     "free": sum(1 for truck in own_trucks if truck.state == "free"),
                     "cargos": sum(1 for cargo in visible if cargo.state not in {"delivered", "expired"}),
                     "deals": len(deals),
+                    "open_cargos": open_cargos,
+                    "active_trips": active_trips,
                 },
             }
         )

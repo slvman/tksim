@@ -118,6 +118,23 @@ function cityName(code) {
   return cityByCode.get(code)?.name || code;
 }
 
+function cityText(text) {
+  if (!text || !cityByCode.size) return text;
+  return String(text).replace(/[a-z]+/g, (word) => cityByCode.get(word)?.name || word);
+}
+
+function clockTime(value) {
+  if (value == null || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
 function isStamp(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
 }
@@ -298,7 +315,7 @@ function renderJournal() {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = `${when(row.sim_at)} ${row.title}`;
+      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;
@@ -322,7 +339,7 @@ function renderDialogs() {
 }
 
 function openEvent(row) {
-  document.querySelector("#event-title").textContent = row.title;
+  document.querySelector("#event-title").textContent = cityText(row.title);
   document.querySelector("#event-time").textContent = when(row.sim_at);
   const detail = document.querySelector("#event-detail");
   detail.replaceChildren();
@@ -331,7 +348,7 @@ function openEvent(row) {
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;
     const dd = document.createElement("dd");
-    dd.textContent = isStamp(value) ? when(value) : label(value);
+    dd.textContent = isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value));
     if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
     wrap.append(dt, dd);
     detail.append(wrap);
@@ -343,38 +360,41 @@ function openEvent(row) {
   if (!dialog.open) dialog.showModal();
 }
 
+function chatText(text) {
+  return String(text || "").replace(/ по O-[\w-]+/g, "");
+}
+
+function renderChat(list, conversationId, messages, me) {
+  const stick = list.dataset.id !== conversationId || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  list.dataset.id = conversationId;
+  list.replaceChildren(
+    ...messages.map((message) => {
+      const item = document.createElement("li");
+      item.className = message.sender === me ? "bubble out" : "bubble in";
+      const text = document.createElement("div");
+      text.className = "bubble-text";
+      text.textContent = chatText(message.text);
+      const meta = document.createElement("div");
+      meta.className = "bubble-meta";
+      meta.textContent = `${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`;
+      item.append(text, meta);
+      return item;
+    }),
+  );
+  if (stick) list.scrollTop = list.scrollHeight;
+}
+
 async function openThread(id) {
   openThreadId = id;
   const response = await fetch(`/api/dialogs/${encodeURIComponent(id)}`);
   if (!response.ok) return;
   const detail = await response.json();
   const head = detail.conversation;
-  document.querySelector("#thread-title").textContent = head.title;
-  document.querySelector("#thread-meta").textContent = `${head.forwarder_id} → ${head.carrier_id} · ${head.cargo_id} · ${head.status} · ${head.bus} · ${head.delivery}`;
+  document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
+  document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
   document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
-  const list = document.querySelector("#thread-messages");
-  list.replaceChildren(
-    ...detail.messages.map((message) => {
-      const item = document.createElement("li");
-      const meta = document.createElement("div");
-      meta.textContent = `${when(message.sim_at)} ${message.sender} → ${message.recipient} · ${message.delivery}`;
-      const text = document.createElement("p");
-      text.className = "msg-text";
-      text.textContent = message.text;
-      item.append(meta, text);
-      if (message.envelope) {
-        const env = document.createElement("details");
-        const summary = document.createElement("summary");
-        summary.textContent = label(message.envelope.type);
-        const pre = document.createElement("pre");
-        pre.textContent = JSON.stringify(message.envelope, null, 2);
-        env.append(summary, pre);
-        item.append(env);
-      }
-      return item;
-    }),
-  );
   if (!threadDialog.open) threadDialog.showModal();
+  renderChat(document.querySelector("#thread-messages"), id, detail.messages, companyId);
 }
 
 async function openCargo(cargoId) {
@@ -398,6 +418,7 @@ async function openCargo(cargoId) {
           return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark})`;
         })
       : []),
+    `опросы: ${card.dialogs.length}`,
     card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}` : null,
   ]) {
     if (!bit) continue;
@@ -405,19 +426,6 @@ async function openCargo(cargoId) {
     item.textContent = bit;
     life.append(item);
   }
-  const dialogs = document.querySelector("#cargo-dialogs");
-  dialogs.replaceChildren(
-    ...card.dialogs.map((row) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "linkish";
-      button.textContent = `${row.id} ${row.forwarder_id}–${row.carrier_id} · ${row.status}`;
-      button.addEventListener("click", () => openThread(row.id));
-      item.append(button);
-      return item;
-    }),
-  );
   const events = document.querySelector("#cargo-events");
   events.replaceChildren(
     ...card.events.map((row) => {
@@ -425,7 +433,7 @@ async function openCargo(cargoId) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = row.title;
+      button.textContent = cityText(row.title);
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;

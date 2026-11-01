@@ -49,7 +49,7 @@ def test_journal_and_decline_text_are_russian(tmp_path) -> None:
         for row in client.get("/api/dialogs").json()[:20]:
             detail = client.get(f"/api/dialogs/{row['id']}").json()
             texts.extend(message["text"] for message in detail["messages"])
-        declines = [text for text in texts if text.startswith("Отказ по ")]
+        declines = [text for text in texts if text.startswith("Отказ")]
         assert declines
         for text in declines:
             assert "no_truck" not in text

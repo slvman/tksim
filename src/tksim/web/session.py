@@ -35,6 +35,7 @@ class LiveSession:
         self._seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
+        self._thread_rows: dict[tuple[str, str, str], int] = {}
         self._deals: set[str] = set()
         self._ledger_seen: set[str] = set()
         self._truck_state: dict[str, str] = {}
@@ -218,10 +219,11 @@ class LiveSession:
         for offer in self.sim.offers.values():
             if self._offer_state.get(offer.offer_id) == offer.state:
                 continue
+            reason = f" ({label(offer.reason)})" if offer.reason else ""
             self._append(
                 "offer",
                 [offer.forwarder_id, offer.carrier_id],
-                f"Предложение {offer.offer_id}: {label(offer.state)}",
+                f"Предложение {offer.forwarder_id} → {offer.carrier_id} · {offer.cargo_id}: {label(offer.state)}{reason}",
                 {
                     "offer_id": offer.offer_id,
                     "state": offer.state,
@@ -232,6 +234,7 @@ class LiveSession:
                     "forwarder_id": offer.forwarder_id,
                     "carrier_id": offer.carrier_id,
                 },
+                thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
             )
             self._offer_state[offer.offer_id] = offer.state
         for cargo_id, deal in self.sim.deals.items():
@@ -290,40 +293,40 @@ class LiveSession:
                 },
             )
             self._truck_state[truck.truck_id] = truck.state
-        for message in self.sim.bus.messages.values():
-            if message.message_id in self._bus_seen:
-                continue
-            self._bus_seen.add(message.message_id)
-            envelope = message.envelope or {}
-            if envelope.get("type") != "status":
-                continue
-            phase = envelope.get("status")
-            deal_id = envelope.get("deal_id")
-            cargo_id = None
-            offer_id = envelope.get("offer_id")
-            if offer_id:
-                offer = self.sim.offers.get(str(offer_id))
-                if offer is not None:
-                    cargo_id = offer.cargo_id
-            title = f"A2A {label(phase)} · {deal_id}"
+        for event in self.sim.status_events:
             self._append(
                 "status",
-                [message.sender, message.recipient],
-                title,
+                [event.carrier_id, event.forwarder_id],
+                f"A2A {label(event.status)} · {event.deal_id}",
                 {
-                    "cargo_id": cargo_id,
-                    "deal_id": deal_id,
-                    "status": phase,
-                    "offer_id": offer_id,
-                    "conversation_id": message.conversation_id,
-                    "sender": message.sender,
-                    "recipient": message.recipient,
+                    "cargo_id": event.cargo_id,
+                    "deal_id": event.deal_id,
+                    "status": event.status,
+                    "offer_id": event.offer_id,
+                    "conversation_id": event.conversation_id,
+                    "sender": event.carrier_id,
+                    "recipient": event.forwarder_id,
                 },
-                sim_at=message.sim_at,
+                sim_at=event.sim_at,
             )
+        self.sim.status_events.clear()
 
-    def _append(self, kind: str, companies: list[str], title: str, detail: dict, sim_at=None) -> None:
+    def _append(
+        self,
+        kind: str,
+        companies: list[str],
+        title: str,
+        detail: dict,
+        sim_at=None,
+        *,
+        thread: tuple[str, str, str] | None = None,
+    ) -> None:
         self._seq += 1
+        if thread is not None:
+            previous = self._thread_rows.get(thread)
+            if previous is not None:
+                self.journal = [item for item in self.journal if item["id"] != previous]  # запись могла выпасть из лимита
+            self._thread_rows[thread] = self._seq
         moment = self.engine.clock.now if sim_at is None else sim_at
         self.journal.append(
             {

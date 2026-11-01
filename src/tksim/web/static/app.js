@@ -315,18 +315,27 @@ function renderCompanies() {
       left.append(swatch, document.createTextNode(company.name));
       const earned = document.createElement("span");
       const amount = Number(company.earned_rub) || 0;
-      earned.className = amount < 0 ? "card-earned is-neg" : "card-earned";
+      earned.className = "card-earned" + (amount < 0 ? " is-neg" : "") + (amount === 0 ? " is-zero" : "");
       earned.textContent = `${money(amount)} ₽`;
       head.append(left, earned);
       const counts = document.createElement("div");
       counts.className = "counts";
-      const bits = [
-        ["маш", company.counts.trucks],
-        ["св", company.counts.free],
-        ["гр", company.counts.cargos],
-      ];
-      for (const [name, value] of bits) {
+      const c = company.counts;
+      const bits =
+        company.kind === "forwarder"
+          ? [
+              ["нераспр.", c.open_cargos, "Нераспределённые грузы"],
+              ["перев.", c.active_trips, "Исполняемые перевозки"],
+            ]
+          : [
+              ["рейс.", c.active_trips, "Рейсы в исполнении"],
+              ["св.", c.free, "Свободные машины"],
+              ["предл.", c.open_cargos, "Предложенные актуальные грузы"],
+            ];
+      for (const [name, value, hint] of bits) {
         const item = document.createElement("span");
+        item.title = hint;
+        if (!value) item.className = "is-zero";
         const strong = document.createElement("b");
         strong.textContent = String(value);
         item.append(strong, ` ${name}`);
@@ -334,7 +343,12 @@ function renderCompanies() {
       }
       const pulse = document.createElement("span");
       pulse.className = "dialog-pulse";
-      pulse.textContent = `↓${company.dialogs_in ?? 0} ↑${company.dialogs_out ?? 0}`;
+      for (const [arrow, value] of [["↓", company.dialogs_in ?? 0], ["↑", company.dialogs_out ?? 0]]) {
+        const part = document.createElement("span");
+        if (!value) part.className = "is-zero";
+        part.textContent = `${arrow}${value}`;
+        pulse.append(part, " ");
+      }
       counts.append(pulse);
       card.append(head, counts);
       card.addEventListener("click", () => {
@@ -347,6 +361,23 @@ function renderCompanies() {
 
 function cityName(code) {
   return cityByCode.get(code)?.name || code;
+}
+
+function cityText(text) {
+  if (!text || !cityByCode.size) return text;
+  return String(text).replace(/[a-z]+/g, (word) => cityByCode.get(word)?.name || word);
+}
+
+function clockTime(value) {
+  if (value == null || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
 }
 
 function freeCount(code) {
@@ -677,8 +708,8 @@ function renderJournal() {
     ...journalRows.map((row) => {
       const item = document.createElement("li");
       const time = document.createElement("time");
-      time.textContent = when(row.sim_at);
-      item.append(time, document.createTextNode(row.title));
+      time.textContent = clockTime(row.sim_at);
+      item.append(time, document.createTextNode(cityText(row.title)));
       item.addEventListener("click", () => openEvent(row));
       return item;
     }),
@@ -686,7 +717,7 @@ function renderJournal() {
 }
 
 function openEvent(row) {
-  eventTitle.textContent = row.title;
+  eventTitle.textContent = cityText(row.title);
   eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
@@ -694,7 +725,7 @@ function openEvent(row) {
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
     const desc = document.createElement("dd");
-    desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : (isStamp(value) ? when(value) : label(value));
+    desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : (isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value)));
     wrap.append(term, desc);
     eventDetail.append(wrap);
   }
@@ -743,47 +774,41 @@ function renderDialogs() {
   }
 }
 
+function chatText(text) {
+  return String(text || "").replace(/ по O-[\w-]+/g, "");
+}
+
+function renderChat(list, conversationId, messages, me) {
+  const stick = list.dataset.id !== conversationId || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  list.dataset.id = conversationId;
+  list.replaceChildren(
+    ...messages.map((message) => {
+      const item = document.createElement("li");
+      item.className = message.sender === me ? "bubble out" : "bubble in";
+      const text = document.createElement("div");
+      text.className = "bubble-text";
+      text.textContent = chatText(message.text);
+      const meta = document.createElement("div");
+      meta.className = "bubble-meta";
+      meta.textContent = `${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`;
+      item.append(text, meta);
+      return item;
+    }),
+  );
+  if (stick) list.scrollTop = list.scrollHeight;
+}
+
 async function loadThread(conversationId) {
   const response = await fetch(`/api/dialogs/${conversationId}`);
   if (!response.ok) return;
   const payload = await response.json();
   const head = payload.conversation;
   openThreadId = conversationId;
-  document.querySelector("#thread-title").textContent = head.title;
-  document.querySelector("#thread-meta").textContent = `${head.forwarder_id} → ${head.carrier_id} · ${head.cargo_id} · ${head.status} · ${head.bus} · ${head.delivery}`;
+  document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
+  document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
   document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
-  const list = document.querySelector("#thread-messages");
-  list.replaceChildren(
-    ...payload.messages.map((message) => {
-      const item = document.createElement("li");
-      const time = document.createElement("time");
-      time.textContent = message.sim_at ? when(message.sim_at) : "";
-      const who = document.createElement("div");
-      who.textContent = `${message.sender} → ${message.recipient} · ${message.delivery}`;
-      const text = document.createElement("p");
-      text.className = "msg-text";
-      text.textContent = message.text;
-      item.append(time, who, text);
-      if (message.envelope) {
-        const extra = document.createElement("details");
-        const summary = document.createElement("summary");
-        summary.textContent = `ETK/1 · ${label(message.envelope.type) || "конверт"}`;
-        const fields = document.createElement("dl");
-        for (const [key, value] of Object.entries(message.envelope)) {
-          const wrap = document.createElement("div");
-          const term = document.createElement("dt");
-          term.textContent = key;
-          const desc = document.createElement("dd");
-          desc.textContent = value == null ? "—" : (isStamp(value) ? when(value) : label(value));
-          wrap.append(term, desc);
-          fields.append(wrap);
-        }
-        extra.append(summary, fields);
-        item.append(extra);
-      }
-      return item;
-    }),
-  );
+  const me = [head.forwarder_id, head.carrier_id].includes(dialogCompany.value) ? dialogCompany.value : head.forwarder_id;
+  renderChat(document.querySelector("#thread-messages"), conversationId, payload.messages, me);
 }
 
 async function openThread(conversationId) {
@@ -821,24 +846,13 @@ async function loadCargo(cargoId) {
     item.textContent = line;
     return item;
   }));
-  const dialogLinks = document.querySelector("#cargo-dialogs");
-  dialogLinks.replaceChildren(...card.dialogs.map((row) => {
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "linkish";
-    button.textContent = `${row.id} ${row.forwarder_id}–${row.carrier_id} · ${row.status}`;
-    button.addEventListener("click", () => openThread(row.id));
-    item.append(button);
-    return item;
-  }));
   const eventLinks = document.querySelector("#cargo-events");
   eventLinks.replaceChildren(...card.events.slice(0, 12).map((row) => {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "linkish";
-    button.textContent = row.title;
+    button.textContent = cityText(row.title);
     button.addEventListener("click", () => openEvent(row));
     item.append(button);
     return item;
