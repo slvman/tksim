@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import json
+import ssl
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import certifi
 
 from tksim.rates.provider import average_prices_payload
 from tksim.rates.quote import parse_average_prices
@@ -28,6 +31,7 @@ ATTEMPTS = 4
 
 Transport = Callable[[str, dict], tuple[int, dict | None]]
 Sleep = Callable[[float], None]
+Progress = Callable[[int, int, int, int], None]
 
 
 class AuthError(RuntimeError):
@@ -71,6 +75,9 @@ def flatten_average_prices(raw: dict) -> dict | None:
 
 
 def urllib_transport(token: str) -> Transport:
+    # Frameworks Python на macOS часто без корневых CA; certifi уже в зависимостях.
+    context = ssl.create_default_context(cafile=certifi.where())
+
     def post(path: str, body: dict) -> tuple[int, dict | None]:
         request = urllib.request.Request(
             API_HOST + path,
@@ -83,7 +90,7 @@ def urllib_transport(token: str) -> Transport:
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=30, context=context) as response:
                 return response.status, _json_object(response.read())
         except urllib.error.HTTPError as exc:
             return exc.code, _json_object(exc.read())
@@ -99,31 +106,43 @@ def capture(
     captured_on: str | None = None,
     sleep: Sleep = lambda _seconds: None,
     attempts: int = ATTEMPTS,
+    progress: Progress | None = None,
 ) -> tuple[dict, str]:
     when = captured_on or msk_today()
     lanes: list[dict] = []
     missing: list[dict] = []
     pairs = directions(scenario)
+    total = len(pairs)
     limit_reason: str | None = None
-    for origin, dest in pairs:
+    for index, (origin, dest) in enumerate(pairs, start=1):
         if limit_reason is not None:
             missing.append(_miss(origin, dest, limit_reason))
+            if progress is not None:
+                progress(index, total, len(lanes), len(missing))
             continue
         try:
             raw, reason = _fetch(transport, origin, dest, sleep=sleep, attempts=attempts, secret=secret)
         except LimitError as exc:
             limit_reason = redact(exc.reason, secret)
             missing.append(_miss(origin, dest, limit_reason))
+            if progress is not None:
+                progress(index, total, len(lanes), len(missing))
             continue
         if raw is None:
             missing.append(_miss(origin, dest, reason or "нет ответа"))
+            if progress is not None:
+                progress(index, total, len(lanes), len(missing))
             continue
         flat = flatten_average_prices(raw)
         if flat is None:
             missing.append(_miss(origin, dest, "нет данных по направлению"))
+            if progress is not None:
+                progress(index, total, len(lanes), len(missing))
             continue
         if flat.get("WithNDS") is True:
             missing.append(_miss(origin, dest, "ответ с НДС"))
+            if progress is not None:
+                progress(index, total, len(lanes), len(missing))
             continue
         quote = parse_average_prices(
             flat,
@@ -135,6 +154,8 @@ def capture(
         )
         if quote.average_rub is None:
             missing.append(_miss(origin, dest, "нет средней в рублях"))
+            if progress is not None:
+                progress(index, total, len(lanes), len(missing))
             continue
         lanes.append(
             {
@@ -147,6 +168,8 @@ def capture(
                 "distance_km": quote.distance_km,
             }
         )
+        if progress is not None:
+            progress(index, total, len(lanes), len(missing))
     document = {
         "demo": False,
         "source": "average_prices",
