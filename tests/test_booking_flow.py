@@ -166,7 +166,39 @@ def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(en
     assert _texts(sim, far.conversation_id)[-1] == "Снимаю."
     sim._carriers()
     assert not sim.bus.conversations[far.conversation_id].open
-    assert sim.bus.conversations[near.conversation_id].open
+    assert not sim.bus.conversations[near.conversation_id].open
+    engine.audit()
+
+
+def test_scheduled_closes_the_deal_dialog_and_frees_the_slot(engine: WorldEngine) -> None:
+    sim = _sim(engine, ("ТК1",))
+    sim.bus.dialog_limit = 1
+    cargo = _cargo(engine.clock.now, cargo_id="C-SLOT", price_rub=14_000.0)
+    sim.add_cargo(cargo)
+    sim._forwarders()
+    sim._carriers()
+    sim._forwarders()
+    sim._carriers()
+    offer = next(iter(sim.offers.values()))
+    conversation = sim.bus.conversations[offer.conversation_id]
+    assert offer.state == "agreed" and conversation.open
+    assert sim.bus.open_count("Эксп1") == sim.bus.open_count("ТК1") == 1
+    assert sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id="C-NEXT", title="ETK") is None
+
+    sim._forwarders()
+    deal = sim.deals[cargo.cargo_id]
+    assert offer.state == "confirmed"
+    assert _texts(sim, offer.conversation_id)[-1] == f"Рейс назначен, сделка {deal.deal_id}."
+    assert not conversation.open
+    assert sim.bus.open_count("Эксп1") == sim.bus.open_count("ТК1") == 0
+    assert sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id="C-NEXT", title="ETK") is not None
+    sim._carriers()
+    scheduled = [
+        message
+        for message in sim.bus.messages.values()
+        if message.conversation_id == offer.conversation_id and message.envelope["type"] == "scheduled"
+    ]
+    assert len(scheduled) == 1 and scheduled[0].acked
     engine.audit()
 
 
@@ -375,4 +407,4 @@ def test_week_books_only_after_carriage_confirm_and_keeps_invariants(scenario: S
         if not conversation.open:
             continue
         latest = [offer for offer in sim.offers.values() if offer.conversation_id == conversation.conversation_id][-1:]
-        assert not latest or latest[0].state in {"sent", "confirmed"} | LIVE_STATES
+        assert not latest or latest[0].state in {"sent"} | LIVE_STATES
