@@ -15,7 +15,7 @@ end = "06:00"
 
 [speed]
 presets = [1, 60, 300, 600, 3600]
-default_local = 600
+default_local = 60
 default_panda = 300
 local_only = [3600]
 

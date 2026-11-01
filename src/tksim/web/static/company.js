@@ -347,6 +347,7 @@ function openEvent(row) {
     const dd = document.createElement("dd");
     dd.textContent = isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value));
     if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
+    if (key === "cargo_id" && value) dd.replaceChildren(cargoLink(value));
     wrap.append(dt, dd);
     detail.append(wrap);
   }
@@ -355,6 +356,15 @@ function openEvent(row) {
   cargoBtn.hidden = !cargoId;
   cargoBtn.onclick = () => cargoId && openCargo(cargoId);
   if (!dialog.open) dialog.showModal();
+}
+
+function cargoLink(cargoId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish";
+  button.textContent = cargoId;
+  button.addEventListener("click", () => openCargo(cargoId));
+  return button;
 }
 
 function chatText(text) {
