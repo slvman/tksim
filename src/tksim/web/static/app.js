@@ -33,8 +33,6 @@ const STATE_RU = {
   decline: "отказ",
   scheduled: "назначение",
   release: "снятие",
-  status: "статус",
-  picked_up: "погрузка",
   to_pickup: "подгон",
   unloading: "выгрузка",
 };
@@ -65,9 +63,6 @@ const DETAIL_RU = {
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
-  sender: "от кого",
-  recipient: "кому",
-  status: "статус",
   role: "роль",
   revenue_rub: "выручка, ₽",
   cost_rub: "себестоимость / ставка ТК, ₽",
