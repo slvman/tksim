@@ -208,7 +208,7 @@ def test_low_rate_cuts_margin_by_ten_points_after_thirty_minutes(engine: WorldEn
     assert second[0].rate_rub == 9_000
 
 
-def test_reserved_own_blocks_the_last_truck_in_the_city(engine: WorldEngine) -> None:
+def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: WorldEngine) -> None:
     now = engine.clock.now
     for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
         assert engine.assign(
