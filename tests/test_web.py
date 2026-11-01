@@ -495,6 +495,41 @@ def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
         assert client.get("/api/events", params={"type": "offer"}).json() == []
 
 
+def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
+    from test_phase1_sim import _cargo
+
+    app = create_app(db_path=tmp_path / "search.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        sim = session.sim
+        sim._targets = lambda forwarder_id, cargo: ["ТК1"]
+        steps = (sim._forwarders, sim._carriers, sim._forwarders, sim._carriers, sim._forwarders)
+        # C-STEP: захват после каждого шага, строка диалога переписывается при том же sim-time.
+        # C-ONCE: поиск, предложения и сделка между двумя захватами.
+        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-STEP", price_rub=20_000.0))
+        for step in steps:
+            step()
+            session._capture()
+        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-ONCE", price_rub=20_000.0))
+        session._capture()
+        for step in steps:
+            step()
+        session._capture()
+        journal = list(reversed(client.get("/api/events", params={"limit": 500}).json()))
+        for cargo_id in ("C-STEP", "C-ONCE"):
+            assert sim.cargos[cargo_id].state == "assigned"
+            for rows in (
+                [row for row in journal if row["detail"].get("cargo_id") == cargo_id],
+                client.get(f"/api/cargos/{cargo_id}").json()["events"],
+            ):
+                search = [i for i, row in enumerate(rows) if row["type"] == "cargo" and row["detail"].get("state") == "searching"]
+                offers = [i for i, row in enumerate(rows) if row["type"] == "offer"]
+                assert len(search) == 1 and offers
+                assert search[0] < min(offers)
+                assert [row["id"] for row in rows] == sorted(row["id"] for row in rows)
+                assert len({row["sim_at"] for row in rows}) == 1
+
+
 def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
     from test_phase1_sim import _cargo
     from tksim.sim.runner import _money
