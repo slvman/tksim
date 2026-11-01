@@ -737,6 +737,10 @@ function openEvent(row) {
   const cargoId = row.detail && row.detail.cargo_id;
   cargoButton.hidden = !cargoId;
   cargoButton.onclick = () => openCargo(cargoId);
+  const threadButton = document.querySelector("#event-thread");
+  const conversationId = row.detail && row.detail.conversation_id;
+  threadButton.hidden = !conversationId;
+  threadButton.onclick = () => openThread(conversationId);
   if (!dialog.open) dialog.showModal();
 }
 

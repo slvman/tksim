@@ -361,6 +361,35 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
         assert app_js.count("row.card_title") == 1
 
 
+def test_offer_event_opens_its_dialog(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        offers = client.get("/api/events", params={"type": "offer", "limit": 500}).json()
+        assert offers and all(row["detail"]["conversation_id"] for row in offers)
+        dealt = {row["id"] for row in client.get("/api/dialogs", params={"with_deal": True}).json()}
+        without_deal = [row for row in offers if row["detail"]["conversation_id"] not in dealt]
+        assert without_deal
+        for row in offers:
+            detail = row["detail"]
+            response = client.get(f"/api/dialogs/{detail['conversation_id']}")
+            assert response.status_code == 200
+            head = response.json()["conversation"]
+            assert (head["cargo_id"], head["forwarder_id"], head["carrier_id"]) == (
+                detail["cargo_id"],
+                detail["forwarder_id"],
+                detail["carrier_id"],
+            )
+            assert response.json()["messages"]
+        for page in ("/", "/company/Эксп1"):
+            assert '<button type="button" id="event-thread" hidden>Диалог</button>' in client.get(page).text
+        app_js = client.get("/static/app.js").text
+        company_js = client.get("/static/company.js").text
+        assert "threadButton.onclick = () => openThread(conversationId);" in app_js
+        assert "threadBtn.onclick = () => conversationId && openThread(conversationId);" in company_js
+
+
 def test_company_page_and_api(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:

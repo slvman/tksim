@@ -360,6 +360,10 @@ function openEvent(row) {
   const cargoId = row.detail && row.detail.cargo_id;
   cargoBtn.hidden = !cargoId;
   cargoBtn.onclick = () => cargoId && openCargo(cargoId);
+  const threadBtn = document.querySelector("#event-thread");
+  const conversationId = row.detail && row.detail.conversation_id;
+  threadBtn.hidden = !conversationId;
+  threadBtn.onclick = () => conversationId && openThread(conversationId);
   if (!dialog.open) dialog.showModal();
 }
 

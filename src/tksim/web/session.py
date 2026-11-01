@@ -238,6 +238,7 @@ class LiveSession:
                     "truck_id": offer.truck_id,
                     "forwarder_id": offer.forwarder_id,
                     "carrier_id": offer.carrier_id,
+                    "conversation_id": offer.conversation_id,
                 },
                 thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
             )
