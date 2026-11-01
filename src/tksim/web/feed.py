@@ -260,6 +260,13 @@ def _card_title(row: dict) -> str:
         return text
     if row["type"] == "profit":
         return f"Прибыль {detail['company_id']}: {detail['profit_rub']} ₽"
+    if row["type"] == "deal" and detail.get("carrier_id"):
+        if detail.get("kind") == "own_fleet":
+            return f"Сделка {detail['deal_id']}: {detail['carrier_id']} своим парком, {_money(detail['customer_price_rub'])} ₽"
+        return (
+            f"Сделка {detail['deal_id']}: {detail['forwarder_id']} → {detail['carrier_id']}, "
+            f"{_money(detail['carrier_rate_rub'])} ₽"
+        )
     return row["title"]
 
 
