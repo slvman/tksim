@@ -21,7 +21,7 @@ def _run_until_deal(session) -> None:
 def _assert_fresh(client, payload: dict) -> None:
     assert payload["clock"]["sim_now"] == START
     assert payload["clock"]["paused"] is False
-    assert payload["clock"]["accel"] == 600
+    assert payload["clock"]["accel"] == 60
     assert payload["cargos"] == []
     assert payload["deals"] == []
     assert payload["trips"] == []
@@ -67,6 +67,23 @@ def test_tick_loop_keeps_running_after_reset(tmp_path):
             assert reset["clock"]["sim_now"] == START
             assert reset["cargos"] == []
             _wait_clock_moves(client, START)
+
+
+def test_default_speed_x60_on_start_and_after_reset(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        assert client.get("/api/state").json()["clock"]["accel"] == 60
+        for _ in range(600):
+            session.tick(1.0)
+            if session.sim.deals:
+                break
+        assert session.sim.deals, "при ×60 за 10 минут реального времени ни одной сделки"
+        session.set_speed(600)
+        assert client.post("/api/sim/reset").json()["clock"]["accel"] == 60
+        assert client.get("/api/state").json()["clock"]["accel"] == 60
+        js = client.get("/static/app.js").text
+        assert "accel === state.clock.accel" in js
 
 
 def test_reset_button_does_not_rely_on_native_confirm(tmp_path):
