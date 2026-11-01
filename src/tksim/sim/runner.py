@@ -397,7 +397,8 @@ class WorldSim:
                 proposals.setdefault(cargo.cargo_id, []).append((claim, plan))
         for cargo_id, rows in proposals.items():
             cargo = self.cargos[cargo_id]
-            winner = claim_winner(cargo.claims)
+            # Заявка из прошлого тика без плана сейчас (машину заняли) розыгрыш не выигрывает.
+            winner = claim_winner([claim for claim, _plan in rows])
             if winner is None:
                 continue
             plan = next(plan for claim, plan in rows if claim.company_id == winner.company_id)
