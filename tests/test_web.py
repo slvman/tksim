@@ -607,7 +607,10 @@ def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
         cargo_id = next(iter(carriage))
         states = {row["detail"].get("state") for row in rows if row["type"] == "cargo" and row["detail"].get("cargo_id") == cargo_id}
         assert "delivered" in states
-        assert any(row["type"] == "profit" and row["detail"]["cargo_id"] == cargo_id for row in rows)
+        assert any(
+            row["detail"].get("state") == "delivered" and row["detail"].get("cargo_id") == cargo_id and ". Прибыль: " in row["title"]
+            for row in rows
+        )
         assert all(dialog["last_type"] != "status" for dialog in client.get("/api/dialogs").json())
         html = client.get("/").text + client.get(f"/company/{session.sim.deals[cargo_id].carrier_id}").text
         assert 'value="status"' not in html

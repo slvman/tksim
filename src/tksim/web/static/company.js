@@ -60,12 +60,7 @@ const DETAIL_RU = {
   pickup_at: "подача",
   company_id: "компания",
   conversation_id: "диалог",
-  role: "роль",
-  revenue_rub: "выручка, ₽",
-  cost_rub: "себестоимость / ставка ТК, ₽",
-  profit_rub: "прибыль, ₽",
-  cost_kind: "вид затрат",
-  cost_label: "затраты",
+  profit: "прибыль",
 };
 
 const companyId = decodeURIComponent(location.pathname.replace(/^\/company\//, "").replace(/\/$/, ""));
@@ -383,6 +378,10 @@ function openEvent(row) {
   detail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
     if (key === "conversation_id") continue;
+    if (key === "profit" && Array.isArray(value)) {
+      detail.append(...value.map(profitRow));
+      continue;
+    }
     const wrap = document.createElement("div");
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;
@@ -402,6 +401,16 @@ function openEvent(row) {
   threadBtn.hidden = !conversationId;
   threadBtn.onclick = () => conversationId && openThread(conversationId);
   if (!dialog.open) dialog.showModal();
+}
+
+function profitRow(part) {
+  const wrap = document.createElement("div");
+  const dt = document.createElement("dt");
+  dt.textContent = `${DETAIL_RU.profit} ${part.company_id}`;
+  const dd = document.createElement("dd");
+  dd.textContent = `${part.role_label}: выручка ${money(part.revenue_rub)} ₽, ${part.cost_label} ${money(part.cost_rub)} ₽, прибыль ${money(part.profit_rub)} ₽`;
+  wrap.append(dt, dd);
+  return wrap;
 }
 
 function cargoLink(cargoId) {
