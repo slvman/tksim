@@ -49,6 +49,8 @@ const DETAIL_RU = {
   owner: "владелец",
   offer_id: "предложение",
   reason: "причина",
+  round: "раунд",
+  first_sent_at: "первая рассылка",
   rate_rub: "ставка ТК, ₽",
   truck_id: "машина",
   forwarder_id: "экспедитор",
@@ -986,7 +988,7 @@ async function loadCargo(cargoId) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "linkish";
-    button.textContent = `${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}`;
+    button.textContent = `${row.card_time} ${cityText(row.card_title || row.title)}`;
     button.addEventListener("click", () => openEvent(row));
     item.append(button);
     return item;
