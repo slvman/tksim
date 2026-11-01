@@ -136,6 +136,40 @@ function isStamp(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
 }
 
+function throttle(fn, ms = 1000) {
+  let last = -Infinity;
+  let timer = null;
+  let running = false;
+  let again = false;
+  async function fire() {
+    timer = null;
+    running = true;
+    last = performance.now();
+    try {
+      await fn();
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        run();
+      }
+    }
+  }
+  function run(now = false) {
+    if (now) {
+      last = -Infinity;
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (running) {
+      again = true;
+      return;
+    }
+    if (timer === null) timer = setTimeout(fire, Math.max(0, last + ms - performance.now()));
+  }
+  return run;
+}
+
 async function refresh() {
   const response = await fetch(`/api/companies/${encodeURIComponent(companyId)}`);
   if (!response.ok) {
@@ -461,12 +495,15 @@ document.querySelector("#cargo-close").addEventListener("click", () => {
   cargoDialog.close();
 });
 
+const refreshSoon = throttle(refresh);
+const threadSoon = throttle(() => openThreadId && threadDialog.open && openThread(openThreadId));
+const cargoSoon = throttle(() => openCargoId && cargoDialog.open && openCargo(openCargoId));
+
 const stream = new EventSource("/api/stream");
 stream.onmessage = () => {
-  refresh().then(() => {
-    if (openThreadId && threadDialog.open) openThread(openThreadId);
-    if (openCargoId && cargoDialog.open) openCargo(openCargoId);
-  });
+  refreshSoon();
+  if (openThreadId && threadDialog.open) threadSoon();
+  if (openCargoId && cargoDialog.open) cargoSoon();
 };
 
-refresh();
+refreshSoon();

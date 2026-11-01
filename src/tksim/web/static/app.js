@@ -249,7 +249,46 @@ function when(value) {
   return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
 }
 
-function applySnapshot(next) {
+function throttle(fn, ms = 1000) {
+  let last = -Infinity;
+  let timer = null;
+  let running = false;
+  let again = false;
+  async function fire() {
+    timer = null;
+    running = true;
+    last = performance.now();
+    try {
+      await fn();
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        run();
+      }
+    }
+  }
+  function run(now = false) {
+    if (now) {
+      last = -Infinity;
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (running) {
+      again = true;
+      return;
+    }
+    if (timer === null) timer = setTimeout(fire, Math.max(0, last + ms - performance.now()));
+  }
+  return run;
+}
+
+const eventsSoon = throttle(loadEvents);
+const dialogsSoon = throttle(loadDialogs);
+const threadSoon = throttle(() => openThreadId && threadDialog.open && loadThread(openThreadId));
+const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
+
+function applySnapshot(next, live = false) {
   const previousNow = state ? state.clock.sim_now : null;
   state = next;
   if (previousNow !== next.clock.sim_now) anchorPerf = performance.now();
@@ -264,20 +303,20 @@ function applySnapshot(next) {
   renderTrips();
   renderCargos();
   fillCompanyFilter();
-  if (next.journal_seq !== journalSeq) {
+  if (next.journal_seq !== journalSeq || !live) {
     journalSeq = next.journal_seq;
-    loadEvents();
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+    eventsSoon(!live);
+    if (openCargoId && cargoDialog.open) cargoSoon(!live);
   } else if (journalRows.length === 0 && next.journal_seq > 0) {
-    loadEvents();
+    eventsSoon(!live);
   }
-  if (next.dialogs_seq !== dialogsSeq) {
+  if (next.dialogs_seq !== dialogsSeq || !live) {
     dialogsSeq = next.dialogs_seq;
-    loadDialogs();
-    if (openThreadId && threadDialog.open) loadThread(openThreadId);
-    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
+    dialogsSoon(!live);
+    if (openThreadId && threadDialog.open) threadSoon(!live);
+    if (openCargoId && cargoDialog.open) cargoSoon(!live);
   } else if (dialogRows.length === 0 && next.dialogs_seq > 0) {
-    loadDialogs();
+    dialogsSoon(!live);
   }
 }
 
@@ -956,9 +995,9 @@ if (typeof ResizeObserver !== "undefined") {
   }
 }
 
-filterCompany.addEventListener("change", loadEvents);
-filterType.addEventListener("change", loadEvents);
-dialogCompany.addEventListener("change", loadDialogs);
+filterCompany.addEventListener("change", () => eventsSoon(true));
+filterType.addEventListener("change", () => eventsSoon(true));
+dialogCompany.addEventListener("change", () => dialogsSoon(true));
 document.querySelector("#event-close").addEventListener("click", () => dialog.close());
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => {
@@ -978,5 +1017,5 @@ fetch("/api/state")
   .then((payload) => {
     applySnapshot(payload);
     const source = new EventSource("/api/stream");
-    source.onmessage = (event) => applySnapshot(JSON.parse(event.data));
+    source.onmessage = (event) => applySnapshot(JSON.parse(event.data), true);
   });
