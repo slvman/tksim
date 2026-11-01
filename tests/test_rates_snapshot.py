@@ -55,10 +55,10 @@ class Script:
         self.pauses.append(seconds)
 
 
-def test_directions_are_the_ninety_ordered_pairs() -> None:
+def test_directions_are_the_seventy_two_ordered_pairs() -> None:
     pairs = directions(SCENARIO)
-    assert len(pairs) == 90
-    assert len(set(pairs)) == 90
+    assert len(pairs) == 72
+    assert len(set(pairs)) == 72
     assert all(origin != dest for origin, dest in pairs)
 
 
@@ -80,7 +80,7 @@ def test_capture_stores_spread_and_never_the_token(tmp_path: Path) -> None:
         captured_on="2026-11-01",
         sleep=script.sleep,
     )
-    assert len(script.calls) == 90
+    assert len(script.calls) == 72
     assert script.pauses == []
     path, body = script.calls[0]
     assert path == "/priceline/license/v1/average_prices"
@@ -89,7 +89,7 @@ def test_capture_stores_spread_and_never_the_token(tmp_path: Path) -> None:
     assert body["Tonnage"] == 20
     assert body["WithNds"] is False
     assert body["RoundTrip"] is False
-    assert len(document["lanes"]) == 90
+    assert len(document["lanes"]) == 72
     assert document["demo"] is False
     assert document["volume_m3"] == 82
     assert document["missing"] == []
@@ -131,11 +131,11 @@ def test_retry_then_skip_and_stop_on_monthly_limit() -> None:
     assert script.pauses == [2.0, 2.0, 4.0, 8.0]
     assert len(script.calls) == 7
     assert len(document["lanes"]) == 1
-    assert len(document["missing"]) == 89
+    assert len(document["missing"]) == 71
     assert document["missing"][0]["reason"] == "направление …"
     assert document["missing"][1]["reason"] == "лимит …"
     assert SECRET not in report
-    assert "пропущено 89" in report
+    assert "пропущено 71" in report
 
 
 def test_auth_failure_is_not_retried() -> None:
@@ -145,6 +145,34 @@ def test_auth_failure_is_not_retried() -> None:
     assert SECRET not in str(caught.value)
     assert script.pauses == []
     assert len(script.calls) == 1
+
+
+def test_snapshot_with_extra_spb_lanes_still_loads(tmp_path: Path) -> None:
+    """Старый снимок на 10 городов не ломает прогон: лишние направления игнорируются в среднем."""
+    from tksim.sim.runner import WorldSim
+    from tksim.world.engine import WorldEngine
+
+    doc = json.loads(_document(average=222))
+    doc["lanes"].append(
+        {
+            "from_city_id": 3611,
+            "to_city_id": 1,
+            "average_rub_per_km": 52,
+            "upper_rub_per_km": 56,
+            "bottom_rub_per_km": 48,
+            "average_rub": 36920,
+            "distance_km": 710,
+        }
+    )
+    path = tmp_path / "average_prices_2026-11-01.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    provider = SnapshotRateProvider.from_path(path)
+    assert provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20).average_rub == 222
+    assert provider.quote(from_city_id=3611, to_city_id=1, body_type="tent", weight_t=20).average_rub == 36920
+    engine = WorldEngine(SCENARIO, seed=3, db_path=tmp_path / "extra.sqlite")
+    sim = WorldSim(engine, provider, seed=3)
+    assert sim._mean_spread is not None
+    engine.close()
 
 
 def test_snapshot_beats_demo_and_missing_file_falls_back(tmp_path: Path) -> None:
@@ -158,7 +186,7 @@ def test_snapshot_beats_demo_and_missing_file_falls_back(tmp_path: Path) -> None
     provider = open_default_provider(tmp_path)
     assert isinstance(provider, SnapshotRateProvider)
     assert provider.captured_on == "2026-11-01"
-    quote = provider.quote(from_city_id=3611, to_city_id=1, body_type="tent", weight_t=20)
+    quote = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
     assert quote.average_rub == 222
     assert quote.demo is False
     assert rates_label(provider) == "снимок ATI 2026-11-01"
@@ -231,12 +259,12 @@ def _document(average: float) -> str:
             "lanes": [
                 {
                     "from_city_id": 3611,
-                    "to_city_id": 1,
+                    "to_city_id": 80,
                     "average_rub_per_km": 40,
                     "upper_rub_per_km": 44,
                     "bottom_rub_per_km": 36,
                     "average_rub": average,
-                    "distance_km": 710,
+                    "distance_km": 820,
                 }
             ],
             "missing": [],

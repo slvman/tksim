@@ -55,6 +55,21 @@ CREATE TABLE IF NOT EXISTS binding (
     end_at TEXT NOT NULL,
     PRIMARY KEY (run_id, truck_id, cargo_id)
 );
+
+CREATE TABLE IF NOT EXISTS ledger_entry (
+    run_id TEXT NOT NULL REFERENCES run(id),
+    entry_id TEXT NOT NULL,
+    company_id TEXT NOT NULL,
+    deal_id TEXT NOT NULL,
+    cargo_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    revenue_rub INTEGER NOT NULL,
+    cost_rub INTEGER NOT NULL,
+    profit_rub INTEGER NOT NULL,
+    cost_kind TEXT NOT NULL,
+    sim_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, entry_id)
+);
 """
 
 
@@ -234,6 +249,83 @@ class Store:
                 start_at=_load(row["start_at"]),
                 end_at=_load(row["end_at"]),
             )
+            for row in rows
+        ]
+
+    def append_ledger(
+        self,
+        run_id: str,
+        *,
+        entry_id: str,
+        company_id: str,
+        deal_id: str,
+        cargo_id: str,
+        role: str,
+        revenue_rub: int,
+        cost_rub: int,
+        profit_rub: int,
+        cost_kind: str,
+        sim_at: datetime,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO ledger_entry (
+                run_id, entry_id, company_id, deal_id, cargo_id, role,
+                revenue_rub, cost_rub, profit_rub, cost_kind, sim_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                entry_id,
+                company_id,
+                deal_id,
+                cargo_id,
+                role,
+                revenue_rub,
+                cost_rub,
+                profit_rub,
+                cost_kind,
+                _dump(sim_at),
+            ),
+        )
+        self.conn.commit()
+
+    def ledger(self, run_id: str, *, company_id: str | None = None) -> list[dict]:
+        if company_id:
+            rows = self.conn.execute(
+                """
+                SELECT entry_id, company_id, deal_id, cargo_id, role,
+                       revenue_rub, cost_rub, profit_rub, cost_kind, sim_at
+                FROM ledger_entry
+                WHERE run_id = ? AND company_id = ?
+                ORDER BY sim_at, entry_id
+                """,
+                (run_id, company_id),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """
+                SELECT entry_id, company_id, deal_id, cargo_id, role,
+                       revenue_rub, cost_rub, profit_rub, cost_kind, sim_at
+                FROM ledger_entry
+                WHERE run_id = ?
+                ORDER BY sim_at, entry_id
+                """,
+                (run_id,),
+            ).fetchall()
+        return [
+            {
+                "entry_id": row["entry_id"],
+                "company_id": row["company_id"],
+                "deal_id": row["deal_id"],
+                "cargo_id": row["cargo_id"],
+                "role": row["role"],
+                "revenue_rub": row["revenue_rub"],
+                "cost_rub": row["cost_rub"],
+                "profit_rub": row["profit_rub"],
+                "cost_kind": row["cost_kind"],
+                "sim_at": _load(row["sim_at"]).isoformat(),
+            }
             for row in rows
         ]
 

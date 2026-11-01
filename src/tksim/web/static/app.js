@@ -33,6 +33,8 @@ const STATE_RU = {
   release: "снятие",
   status: "статус",
   picked_up: "погрузка",
+  to_pickup: "подгон",
+  unloading: "выгрузка",
 };
 
 const DETAIL_RU = {
@@ -64,6 +66,12 @@ const DETAIL_RU = {
   sender: "от кого",
   recipient: "кому",
   status: "статус",
+  role: "роль",
+  revenue_rub: "выручка, ₽",
+  cost_rub: "себестоимость / ставка ТК, ₽",
+  profit_rub: "прибыль, ₽",
+  cost_kind: "вид затрат",
+  cost_label: "затраты",
 };
 
 const clockEl = document.querySelector("#clock");
@@ -73,18 +81,21 @@ const stepBtn = document.querySelector("#step");
 const resetBtn = document.querySelector("#reset");
 const companiesEl = document.querySelector("#companies");
 
-/** Рамка дашборда: чуть выше СПб, ниже Краснодара, с Минском/Киевом на западе, за Самарой на востоке. */
-const MAP_BOUNDS = L.latLngBounds([44.0, 25.0], [61.0, 52.0]);
+/** Geo-рамка 9 городов: север по Ярославлю, юг чуть ниже Краснодара, запад у Москвы, восток за Самарой. */
+const MAP_BOUNDS = L.latLngBounds([44.0, 36.5], [58.4, 51.5]);
 const journalEl = document.querySelector("#journal");
 const filterCompany = document.querySelector("#filter-company");
 const filterType = document.querySelector("#filter-type");
-const freeMatrix = document.querySelector("#free-matrix");
 const cargoList = document.querySelector("#cargo-list");
 const tripList = document.querySelector("#trip-list");
+const dialogsEl = document.querySelector("#dialogs");
+const dialogCompany = document.querySelector("#dialog-company");
 const dialog = document.querySelector("#event-dialog");
 const eventTitle = document.querySelector("#event-title");
 const eventTime = document.querySelector("#event-time");
 const eventDetail = document.querySelector("#event-detail");
+const threadDialog = document.querySelector("#thread-dialog");
+const cargoDialog = document.querySelector("#cargo-dialog");
 
 let state = null;
 let anchorPerf = performance.now();
@@ -253,7 +264,8 @@ function applySnapshot(next) {
   renderSpeeds();
   renderCompanies();
   renderMapStructure();
-  renderMapDetails();
+  renderTrips();
+  renderCargos();
   if (next.journal_seq !== journalSeq) {
     journalSeq = next.journal_seq;
     loadEvents();
@@ -284,11 +296,12 @@ function renderSpeeds() {
 }
 
 function renderCompanies() {
-  const expanded = document.body.dataset.companies === "expanded";
   companiesEl.replaceChildren(
     ...state.companies.map((company) => {
-      const card = document.createElement("article");
+      const card = document.createElement("button");
+      card.type = "button";
       card.className = "card";
+      card.title = `Открыть ${company.name}`;
       const head = document.createElement("header");
       const swatch = document.createElement("i");
       swatch.className = "swatch";
@@ -300,7 +313,6 @@ function renderCompanies() {
         ["маш", company.counts.trucks],
         ["св", company.counts.free],
         ["гр", company.counts.cargos],
-        ["сд", company.counts.deals],
       ];
       for (const [name, value] of bits) {
         const item = document.createElement("span");
@@ -309,44 +321,20 @@ function renderCompanies() {
         item.append(strong, ` ${name}`);
         counts.append(item);
       }
-      card.append(head, counts);
-      if (expanded) card.append(companyDetails(company));
+      const pulse = document.createElement("span");
+      pulse.className = "dialog-pulse";
+      pulse.textContent = `↓${company.dialogs_in ?? 0} ↑${company.dialogs_out ?? 0}`;
+      counts.append(pulse);
+      const moneyLine = document.createElement("div");
+      moneyLine.className = "earned";
+      moneyLine.textContent = `заработано ${money(company.earned_rub)} ₽`;
+      card.append(head, moneyLine, counts);
+      card.addEventListener("click", () => {
+        window.open(`/company/${encodeURIComponent(company.id)}`, "_blank", "noopener");
+      });
       return card;
     }),
   );
-}
-
-function companyDetails(company) {
-  const list = document.createElement("ul");
-  list.className = "detail-list";
-  const trucks = state.trucks.filter((truck) => truck.company_id === company.id);
-  for (const truck of trucks) {
-    const item = document.createElement("li");
-    item.textContent = `${truck.id} · ${label(truck.state)} · ${cityName(truck.city)}`;
-    list.append(item);
-  }
-  const cargos = state.cargos.filter(
-    (cargo) => cargo.visibility.includes(company.id) && cargo.state !== "delivered" && cargo.state !== "expired",
-  );
-  for (const cargo of cargos.slice(0, 8)) {
-    const item = document.createElement("li");
-    item.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${label(cargo.state)} · ${money(cargo.price_rub)} ₽`;
-    list.append(item);
-  }
-  if (cargos.length > 8) {
-    const more = document.createElement("li");
-    more.textContent = `ещё грузов: ${cargos.length - 8}`;
-    list.append(more);
-  }
-  const deals = state.deals.filter(
-    (deal) => deal.customer_id === company.id || deal.carrier_id === company.id,
-  );
-  for (const deal of deals.slice(0, 6)) {
-    const item = document.createElement("li");
-    item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${money(deal.price_rub)} ₽`;
-    list.append(item);
-  }
-  return list;
 }
 
 function cityName(code) {
@@ -372,23 +360,18 @@ function geoAspect(bounds) {
   return width / height;
 }
 
-/** ~¼ площади board, aspect под кадр городов (чтобы fitBounds не обрезал). */
+/** Маленькая карта в левой колонке, aspect под кадр городов. */
 function sizeMapForCities(cities) {
-  const board = document.querySelector(".board");
+  const column = document.querySelector(".map-column");
   const mapEl = document.querySelector("#map");
-  if (!board || !mapEl || !cities.length) return null;
-  const rect = board.getBoundingClientRect();
-  const targetArea = Math.max(1, rect.width * rect.height * 0.25);
+  if (!column || !mapEl || !cities.length) return null;
+  const rect = column.getBoundingClientRect();
   const frame = cityBoundsOf(cities).pad(0.1);
   const aspect = geoAspect(frame);
-  let height = Math.sqrt(targetArea / aspect);
-  let width = aspect * height;
-  const maxW = rect.width * 0.92;
-  const maxH = rect.height * 0.9;
-  if (width > maxW) {
-    width = maxW;
-    height = width / aspect;
-  }
+  const maxW = Math.max(180, rect.width - 4);
+  const maxH = Math.max(140, rect.height * 0.42);
+  let width = maxW;
+  let height = width / aspect;
   if (height > maxH) {
     height = maxH;
     width = height * aspect;
@@ -433,16 +416,6 @@ function renderMapStructure() {
   if (!fitted && state.cities.length) {
     fitCities(state.cities);
     fitted = true;
-  }
-  const expanded = document.body.dataset.map === "expanded";
-  if (!expanded) {
-    if (lineSig !== "") {
-      lineLayer.clearLayers();
-      lineSig = "";
-    }
-    truckLayer.clearLayers();
-    truckMarkers.clear();
-    return;
   }
   const nextLineSig = state.trucks
     .map((truck) =>
@@ -499,49 +472,51 @@ function renderMapStructure() {
   }
 }
 
-function renderMapDetails() {
-  if (document.body.dataset.map !== "expanded") return;
-  freeMatrix.replaceChildren();
-  for (const city of state.cities) {
-    const row = state.free_by_city[city.code] || {};
-    const line = document.createElement("div");
-    line.className = "free-row";
-    const name = document.createElement("b");
-    name.textContent = city.name;
-    line.append(name);
-    const parts = Object.entries(row);
-    if (!parts.length) {
-      const empty = document.createElement("span");
-      empty.textContent = "0";
-      line.append(empty);
-    }
-    for (const [companyId, count] of parts) {
-      const bit = document.createElement("span");
-      bit.textContent = `${companyId} ×${count}`;
-      line.append(bit);
-    }
-    freeMatrix.append(line);
-  }
-  const openCargos = state.cargos.filter((cargo) => cargo.state !== "delivered" && cargo.state !== "expired");
-  cargoList.replaceChildren(
-    ...openCargos.slice(0, 12).map((cargo) => {
+function renderTrips() {
+  if (!tripList || !state) return;
+  const rows = state.trips || [];
+  tripList.replaceChildren(
+    ...rows.map((trip) => {
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${label(cargo.state)} · ${money(cargo.price_rub)} ₽`;
+      const arrive = trip.status === "delivered" ? when(trip.unload_end) : when(trip.arrive_at);
+      button.textContent = `${trip.truck_id} ${cityName(trip.origin)}→${cityName(trip.dest)} · ${trip.cargo_id} · ${label(trip.status)}${trip.empty ? " · порожний" : ""} · ${arrive}`;
+      button.addEventListener("click", () => openCargo(trip.cargo_id));
+      item.append(button);
+      return item;
+    }),
+  );
+  if (!rows.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет рейсов";
+    tripList.append(empty);
+  }
+}
+
+function renderCargos() {
+  if (!cargoList || !state) return;
+  const order = { searching: 0, new: 1, assigned: 2, loading: 3, in_transit: 4, delivered: 5, expired: 6 };
+  const rows = [...state.cargos].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
+  cargoList.replaceChildren(
+    ...rows.map((cargo) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      const windowText = cargo.load_from ? `${when(cargo.load_from)}–${when(cargo.load_to)}` : "—";
+      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${label(cargo.state)} · ${money(cargo.price_rub)} ₽ · погрузка ${windowText}`;
       button.addEventListener("click", () => openCargo(cargo.id));
       item.append(button);
       return item;
     }),
   );
-  tripList.replaceChildren(
-    ...state.trips.slice(0, 12).map((trip) => {
-      const item = document.createElement("li");
-      item.textContent = `${trip.truck_id} ${cityName(trip.origin)}→${cityName(trip.dest)} · ${trip.empty ? "порожний" : "гружёный"}`;
-      return item;
-    }),
-  );
+  if (!rows.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет грузов";
+    cargoList.append(empty);
+  }
 }
 
 function renderClock() {
@@ -552,7 +527,7 @@ function renderClock() {
 }
 
 function placeTrucks() {
-  if (!state || document.body.dataset.map !== "expanded") return;
+  if (!state) return;
   const now = simNowMs();
   for (const truck of state.trucks) {
     const marker = truckMarkers.get(truck.id);
@@ -623,25 +598,6 @@ function openEvent(row) {
   if (!dialog.open) dialog.showModal();
 }
 
-const dialogCompany = document.querySelector("#dialog-company");
-const dialogCargo = document.querySelector("#dialog-cargo");
-const dialogsEl = document.querySelector("#dialogs");
-const threadDialog = document.querySelector("#thread-dialog");
-const cargoDialog = document.querySelector("#cargo-dialog");
-
-function showPane(name) {
-  const journalOn = name === "journal";
-  document.querySelector("#tab-journal").classList.toggle("is-on", journalOn);
-  document.querySelector("#tab-dialogs").classList.toggle("is-on", !journalOn);
-  document.querySelector("#journal").hidden = !journalOn;
-  document.querySelector("#filter-company").hidden = !journalOn;
-  document.querySelector("#filter-type").hidden = !journalOn;
-  dialogsEl.hidden = journalOn;
-  dialogCompany.hidden = journalOn;
-  dialogCargo.hidden = journalOn;
-  if (!journalOn) loadDialogs();
-}
-
 function fillSelect(select, blankLabel, pairs) {
   const sig = ["", ...pairs.map((pair) => pair[0])].join("|");
   if (select.dataset.sig === sig) return;
@@ -653,15 +609,13 @@ function fillSelect(select, blankLabel, pairs) {
 }
 
 async function loadDialogs() {
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({ with_deal: "true" });
   if (dialogCompany.value) params.set("company", dialogCompany.value);
-  if (dialogCargo.value) params.set("cargo", dialogCargo.value);
   const response = await fetch(`/api/dialogs?${params}`);
   dialogRows = await response.json();
   renderDialogs();
   if (state) {
     fillSelect(dialogCompany, "Все компании", state.companies.map((company) => [company.id, company.name]));
-    fillSelect(dialogCargo, "Все грузы", state.cargos.map((cargo) => [cargo.id, cargo.id]));
   }
 }
 
@@ -675,6 +629,11 @@ function renderDialogs() {
       return item;
     }),
   );
+  if (!dialogRows.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет диалогов со сделкой";
+    dialogsEl.append(empty);
+  }
 }
 
 async function loadThread(conversationId) {
@@ -740,6 +699,13 @@ async function loadCargo(cargoId) {
     `Опросы: ${card.dialogs.length}. Предложения: ${card.offers.map((offer) => `${offer.id} ${label(offer.state)}${offer.reason ? ` (${label(offer.reason)})` : ""}`).join("; ") || "нет"}.`,
     `Бронь: ${card.holds.map((hold) => `${hold.truck_id}`).join(", ") || "нет"}.`,
     card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
+    ...(card.deal && card.deal.money && card.deal.money.length
+      ? card.deal.money.map((row) => {
+          const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+          const mark = row.recognized ? "заработано" : "ожидается";
+          return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark}).`;
+        })
+      : []),
     card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}.` : "Рейса нет.",
     card.close_reason ? `Снят: ${label(card.close_reason)}.` : `Сейчас: ${label(card.state)}.`,
   ];
@@ -835,28 +801,6 @@ resetBtn.addEventListener("click", async () => {
   applySnapshot(snap);
 });
 
-for (const button of document.querySelectorAll("[data-map-mode]")) {
-  button.addEventListener("click", () => {
-    document.body.dataset.map = button.dataset.mapMode;
-    for (const item of document.querySelectorAll("[data-map-mode]")) {
-      item.classList.toggle("is-on", item === button);
-    }
-    if (state) {
-      renderMapStructure();
-      renderMapDetails();
-    }
-    setTimeout(() => {
-      if (state && state.cities.length) {
-        sizeMapForCities(state.cities);
-        map.invalidateSize();
-        if (fitted) map.fitBounds(cityBoundsOf(state.cities).pad(0.1), { padding: [18, 18], maxZoom: 8, animate: false });
-      } else {
-        map.invalidateSize();
-      }
-    }, 50);
-  });
-}
-
 window.addEventListener("resize", () => {
   if (!state || !state.cities.length || !fitted) return;
   sizeMapForCities(state.cities);
@@ -864,22 +808,9 @@ window.addEventListener("resize", () => {
   map.fitBounds(cityBoundsOf(state.cities).pad(0.1), { padding: [18, 18], maxZoom: 8, animate: false });
 });
 
-for (const button of document.querySelectorAll("[data-company-mode]")) {
-  button.addEventListener("click", () => {
-    document.body.dataset.companies = button.dataset.companyMode;
-    for (const item of document.querySelectorAll("[data-company-mode]")) {
-      item.classList.toggle("is-on", item === button);
-    }
-    if (state) renderCompanies();
-  });
-}
-
 filterCompany.addEventListener("change", loadEvents);
 filterType.addEventListener("change", loadEvents);
 dialogCompany.addEventListener("change", loadDialogs);
-dialogCargo.addEventListener("change", loadDialogs);
-document.querySelector("#tab-journal").addEventListener("click", () => showPane("journal"));
-document.querySelector("#tab-dialogs").addEventListener("click", () => showPane("dialogs"));
 document.querySelector("#event-close").addEventListener("click", () => dialog.close());
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => {

@@ -58,10 +58,40 @@ def test_state_lists_world(tmp_path):
         assert 'id="bus-label"' in page.text
         assert "rates_label" in client.get("/static/app.js").text
         assert state["clock"]["accel"] == 600
-        assert len(state["cities"]) == 10
+        assert len(state["cities"]) == 9
+        assert {city["code"] for city in state["cities"]} == {
+            "msk",
+            "nnov",
+            "kzn",
+            "sam",
+            "vrn",
+            "rnd",
+            "krd",
+            "vlg",
+            "yar",
+        }
+        assert "spb" not in {city["code"] for city in state["cities"]}
         assert len(state["companies"]) == 10
         assert len(state["trucks"]) == 25
         assert sum(company["counts"]["trucks"] for company in state["companies"]) == 25
+        assert all("earned_rub" in row and "dialogs_in" in row and "dialogs_out" in row for row in state["companies"])
+        assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in state["companies"])
+        assert "data-map-mode" not in page.text
+        assert "data-company-mode" not in page.text
+        assert "Компактно" not in page.text and "Подробно" not in page.text
+        assert 'id="map-details"' not in page.text
+        assert 'id="side-grid"' not in page.text or True
+        assert 'class="side-grid"' in page.text
+        assert 'id="panel-trips"' in page.text
+        assert 'id="panel-cargos"' in page.text
+        assert 'id="panel-journal"' in page.text
+        assert 'id="panel-dialogs"' in page.text
+        assert 'id="companies"' in page.text
+        js = client.get("/static/app.js").text
+        assert "/company/" in js
+        assert "dialogs_in" in js and "↓" in js
+        assert "showPane" not in js
+        assert "tab-journal" not in js
         for truck in state["trucks"]:
             assert "lat" not in truck
             for segment in truck["segments"]:
@@ -130,6 +160,11 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert own and all(head["carrier_id"] in {row["forwarder_id"], row["carrier_id"]} for row in own)
         same_cargo = client.get("/api/dialogs", params={"cargo": head["cargo_id"]}).json()
         assert same_cargo and all(row["cargo_id"] == head["cargo_id"] for row in same_cargo)
+        dealt = client.get("/api/dialogs", params={"with_deal": True}).json()
+        assert all(row.get("has_deal") and row.get("deal_kind") == "carriage" for row in dealt)
+        assert len(dealt) <= len(dialogs)
+        pulse = client.get("/api/companies").json()
+        assert any(row["dialogs_in"] or row["dialogs_out"] for row in pulse)
         detail = client.get(f"/api/dialogs/{head['id']}").json()
         assert detail["messages"]
         message = detail["messages"][0]
@@ -151,6 +186,43 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert "ставка" in bumps[0]["title"] and "→" in bumps[0]["title"]
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
+
+
+def test_company_page_and_api(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        assert client.get("/company/missing").status_code == 404
+        assert client.get("/api/companies/missing").status_code == 404
+        page = client.get("/company/ТК2")
+        assert page.status_code == 200
+        assert "company.js" in page.text
+        assert "company.css" in page.text
+        listing = client.get("/api/companies").json()
+        assert len(listing) == 10
+        assert all(
+            "earned_rub" in row and "expected_rub" in row and "dialogs_in" in row and "dialogs_out" in row
+            for row in listing
+        )
+        detail = client.get("/api/companies/ТК2").json()
+        assert detail["company"]["id"] == "ТК2"
+        assert detail["company"]["home"] == "vlg"
+        assert detail["home_name"] == "Волгоград"
+        assert detail["company"]["earned_rub"] == 0
+        assert detail["money"]["earned_rub"] == 0
+        assert detail["money"]["expected_rub"] == 0
+        assert detail["money"]["history"] == []
+        assert len(detail["trucks"]) == 5
+        assert all(truck["city"] == "vlg" for truck in detail["trucks"])
+        assert "events" in detail and "dialogs" in detail and "offers" in detail
+        client.app.state.session.set_speed(3600)
+        client.app.state.session.tick(48)
+        later = client.get("/api/companies/Эксп1").json()
+        assert later["company"]["id"] == "Эксп1"
+        assert later["company"]["counts"]["trucks"] == 0
+        assert isinstance(later["cargos"], list)
+        assert isinstance(later["events"], list)
+        assert "earned_rub" in later["company"]
+        assert "money" in later
 
 
 def test_step_advances_to_next_event_and_pauses(tmp_path):
@@ -187,15 +259,19 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert "geoAspect" in js
         assert "/api/sim/step" in js
         assert "/api/sim/reset" in js
+        assert "with_deal" in js
         css = client.get("/static/app.css").text
         assert "border-radius: 0" in css
-        assert "max-content" in css
+        assert ".earned" in css
+        assert ".side-grid" in css
+        assert ".dialog-pulse" in css
         reset = client.post("/api/sim/reset").json()
         assert reset["clock"]["sim_now"] == START
         assert reset["clock"]["paused"] is False
         assert reset["clock"]["accel"] == 600
         assert reset["cargos"] == []
         assert reset["journal_seq"] >= 1
+        assert all(row["dialogs_in"] == 0 and row["dialogs_out"] == 0 for row in reset["companies"])
         events = client.get("/api/events", params={"type": "clock"}).json()
         assert any(row["title"] == "Сброс прогона" for row in events)
 

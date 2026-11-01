@@ -8,16 +8,29 @@ from tksim.sim.runner import WorldSim
 
 def dialogs_seq(sim: WorldSim) -> int:
     closed = sum(1 for item in sim.bus.conversations.values() if not item.open)
-    return len(sim.bus.messages) + closed
+    return len(sim.bus.messages) + closed + len(sim.deals)
 
 
-def list_dialogs(sim: WorldSim, *, company: str | None, cargo: str | None) -> list[dict]:
+def list_dialogs(
+    sim: WorldSim,
+    *,
+    company: str | None,
+    cargo: str | None,
+    with_deal: bool = False,
+) -> list[dict]:
     rows = []
     for conversation in sim.bus.conversations.values():
         if company and company not in {conversation.forwarder_id, conversation.carrier_id}:
             continue
         if cargo and conversation.cargo_id != cargo:
             continue
+        deal = sim.deals.get(conversation.cargo_id)
+        if with_deal:
+            # Только диалоги, закончившиеся сделкой Эксп→ТК (свой парк A2A не ведёт).
+            if deal is None or deal.kind != "carriage":
+                continue
+            if conversation.carrier_id != deal.carrier_id or conversation.forwarder_id != deal.customer_id:
+                continue
         messages = _messages(sim, conversation.conversation_id)
         last = messages[-1] if messages else None
         pending = sum(1 for message in messages if not message.acked)
@@ -35,6 +48,9 @@ def list_dialogs(sim: WorldSim, *, company: str | None, cargo: str | None) -> li
                 "bus": sim.engine.bus_mode,
                 "delivery": "доставлено" if pending == 0 else "ждёт",
                 "messages": len(messages),
+                "has_deal": deal is not None,
+                "deal_id": None if deal is None else deal.deal_id,
+                "deal_kind": None if deal is None else deal.kind,
             }
         )
     rows.sort(key=lambda row: row["sim_at"] or "", reverse=True)
@@ -59,7 +75,7 @@ def dialog_detail(sim: WorldSim, conversation_id: str) -> dict | None:
                 "delivery": "доставлено" if message.acked else "ждёт",
             }
         )
-    summary = list_dialogs(sim, company=None, cargo=conversation.cargo_id)
+    summary = list_dialogs(sim, company=None, cargo=conversation.cargo_id, with_deal=False)
     head = next((row for row in summary if row["id"] == conversation_id), None)
     return {"conversation": head, "messages": messages}
 
@@ -129,6 +145,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
             "truck_id": deal.truck_id,
             "price_rub": deal.customer_price_rub,
             "rate_rub": deal.carrier_rate_rub,
+            "money": sim.deal_money(cargo_id),
         },
         "trip": None
         if plan is None
@@ -141,7 +158,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
             "deadhead_km": plan.deadhead_km,
             "loaded_km": plan.loaded_km,
         },
-        "dialogs": list_dialogs(sim, company=None, cargo=cargo_id),
+        "dialogs": list_dialogs(sim, company=None, cargo=cargo_id, with_deal=False),
         "events": list(reversed(events)),
     }
 

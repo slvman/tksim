@@ -23,6 +23,15 @@ STATUS_RU = {
     "running": "идёт",
     "picked_up": "погрузка",
     "status": "статус",
+    "profit": "прибыль",
+    "carrier": "ТК",
+    "forwarder": "экспедитор",
+    "run_cost": "себестоимость",
+    "carrier_rate": "ставка перевозчика",
+    "earned": "заработано",
+    "expected": "ожидается",
+    "to_pickup": "подгон",
+    "unloading": "выгрузка",
 }
 
 REASON_RU = {

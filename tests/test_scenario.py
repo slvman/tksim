@@ -4,7 +4,6 @@ from tksim.scenario import Scenario, load_scenario
 from tksim.world.lanes import formula_km
 
 LANE_OVERRIDES = {
-    frozenset({"msk", "spb"}): 710,
     frozenset({"msk", "kzn"}): 820,
     frozenset({"msk", "krd"}): 1350,
 }
@@ -12,8 +11,8 @@ LANE_OVERRIDES = {
 HOMES = (
     ("Эксп1", "forwarder", "msk", 3611),
     ("ТК1", "carrier", "msk", 3611),
-    ("Эксп2", "forwarder", "spb", 1),
-    ("ТК2", "carrier", "spb", 1),
+    ("Эксп2", "forwarder", "yar", 290),
+    ("ТК2", "carrier", "vlg", 36),
     ("Эксп3", "forwarder", "nnov", 135),
     ("ТК3", "carrier", "kzn", 80),
     ("Эксп4", "forwarder", "sam", 220),
@@ -24,7 +23,6 @@ HOMES = (
 
 CITY_IDS = {
     "msk": 3611,
-    "spb": 1,
     "nnov": 135,
     "kzn": 80,
     "sam": 220,
@@ -36,10 +34,12 @@ CITY_IDS = {
 }
 
 
-def test_ten_cities_keep_ati_ids(scenario: Scenario) -> None:
+def test_nine_cities_keep_ati_ids(scenario: Scenario) -> None:
     assert {city.sim_code: city.city_id for city in scenario.cities} == CITY_IDS
     assert all(city.timezone == "" for city in scenario.cities)
-    assert len({city.name for city in scenario.cities}) == 10
+    assert len({city.name for city in scenario.cities}) == 9
+    assert "spb" not in CITY_IDS
+    assert all(city.sim_code != "spb" for city in scenario.cities)
 
 
 def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
@@ -67,8 +67,9 @@ def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
         "ТК1-5",
     ]
     homes = {company.home_city for company in scenario.companies}
-    assert "vlg" not in homes
-    assert "yar" not in homes
+    assert homes == {"msk", "yar", "vlg", "nnov", "kzn", "sam", "vrn", "rnd", "krd"}
+    assert next(c.home_city for c in scenario.companies if c.company_id == "Эксп2") == "yar"
+    assert next(c.home_city for c in scenario.companies if c.company_id == "ТК2") == "vlg"
 
 
 def test_lane_matrix_is_symmetric_and_follows_the_formula(scenario: Scenario) -> None:
@@ -100,7 +101,7 @@ def test_lane_matrix_is_symmetric_and_follows_the_formula(scenario: Scenario) ->
                     by_code[dest].lat,
                     by_code[dest].lon,
                 )
-    assert pairs == 90
+    assert pairs == 72
 
 
 def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:

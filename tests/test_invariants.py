@@ -15,7 +15,7 @@ def test_truck_rejects_a_second_overlapping_cargo(engine: WorldEngine) -> None:
         truck,
         "C1",
         origin="msk",
-        dest="spb",
+        dest="kzn",
         window_from=start,
         window_to=start + timedelta(hours=10),
     )
@@ -45,10 +45,10 @@ def test_future_hold_is_not_a_second_cargo_now(engine: WorldEngine) -> None:
     end = start + timedelta(hours=8)
     truck = "ТК1-1"
     assert engine.assign(
-        truck, "C1", origin="msk", dest="spb", window_from=start, window_to=end
+        truck, "C1", origin="msk", dest="kzn", window_from=start, window_to=end
     ).ok
     assert engine.assign(
-        truck, "C2", origin="spb", dest="msk", window_from=end, window_to=end + timedelta(hours=6)
+        truck, "C2", origin="kzn", dest="msk", window_from=end, window_to=end + timedelta(hours=6)
     ).ok
     assert engine.cargo_at(truck, start + timedelta(hours=1)) == "C1"
     assert engine.cargo_at(truck, end) == "C2"
@@ -74,7 +74,7 @@ def test_future_hold_is_not_a_second_cargo_now(engine: WorldEngine) -> None:
 
 def test_same_cargo_cannot_sit_on_two_trucks(engine: WorldEngine) -> None:
     start = engine.clock.now
-    window = {"origin": "msk", "dest": "spb", "window_from": start, "window_to": start + timedelta(hours=4)}
+    window = {"origin": "msk", "dest": "kzn", "window_from": start, "window_to": start + timedelta(hours=4)}
     assert engine.assign("ТК1-1", "C1", **window).ok
     again = engine.assign("ТК1-1", "C1", **window)
     other = engine.assign("ТК1-2", "C1", **window)
@@ -86,7 +86,7 @@ def test_same_cargo_cannot_sit_on_two_trucks(engine: WorldEngine) -> None:
 
 def test_truck_in_transit_is_not_free_in_any_city(engine: WorldEngine) -> None:
     assert engine.free_in("msk") == ["ТК1-1", "ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"]
-    assert engine.free_in("vlg") == []
+    assert engine.free_in("vlg") == ["ТК2-1", "ТК2-2", "ТК2-3", "ТК2-4", "ТК2-5"]
     assert engine.free_in("yar") == []
     start = engine.clock.now
     window_from = start + timedelta(hours=2)
@@ -94,7 +94,7 @@ def test_truck_in_transit_is_not_free_in_any_city(engine: WorldEngine) -> None:
         "ТК1-1",
         "C1",
         origin="msk",
-        dest="spb",
+        dest="kzn",
         window_from=window_from,
         window_to=window_from + timedelta(hours=4),
     ).ok
@@ -106,7 +106,7 @@ def test_truck_in_transit_is_not_free_in_any_city(engine: WorldEngine) -> None:
     assert truck.state == "in_transit"
     assert truck.parked is False
     assert "ТК1-1" not in engine.free_in("msk")
-    assert "ТК1-1" not in engine.free_in("spb")
+    assert "ТК1-1" not in engine.free_in("kzn")
     engine.audit()
 
 
@@ -114,7 +114,7 @@ def test_late_window_does_not_bind_the_truck(engine: WorldEngine) -> None:
     start = engine.clock.now
     end = start + timedelta(hours=1)
     truck = "ТК2-1"
-    assert engine.assign(truck, "C1", origin="spb", dest="msk", window_from=start, window_to=end).ok
+    assert engine.assign(truck, "C1", origin="vlg", dest="msk", window_from=start, window_to=end).ok
     late = engine.assign(
         truck,
         "C2",
@@ -129,7 +129,7 @@ def test_late_window_does_not_bind_the_truck(engine: WorldEngine) -> None:
         truck,
         "C2",
         origin="msk",
-        dest="spb",
+        dest="kzn",
         window_from=end + timedelta(days=3),
         window_to=end + timedelta(days=3, hours=4),
     )

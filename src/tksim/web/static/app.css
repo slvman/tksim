@@ -15,6 +15,7 @@
 html, body {
   margin: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--ink);
   color: var(--text);
   font: 13px/1.35 "Segoe UI", "Helvetica Neue", sans-serif;
@@ -61,35 +62,47 @@ button.is-on, button.pause.is-paused {
 
 .board {
   display: grid;
-  /* Левая колонка по ширине карты (~¼ площади при geo aspect); справа остальное. */
-  grid-template-columns: max-content minmax(420px, 1fr);
+  /* Слева: маленькая карта + компактные компании; справа — 4 панели. */
+  grid-template-columns: minmax(240px, 0.72fr) minmax(560px, 1.4fr);
   gap: 10px;
   height: calc(100vh - 52px);
   padding: 10px;
+  overflow: hidden;
 }
 
-.map-column, .side {
+.map-column, .side-grid {
   min-height: 0;
-  display: grid;
-  gap: 8px;
-  align-content: start;
+  height: 100%;
 }
 
 .map-column {
-  grid-template-rows: auto auto;
-  width: max-content;
-  max-width: 100%;
-}
-body[data-map="expanded"] .map-column {
-  grid-template-rows: auto auto auto;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  gap: 8px;
+  align-content: start;
+  overflow: hidden;
 }
 
-.side { grid-template-rows: auto minmax(0, 1.15fr) minmax(168px, 0.7fr); height: 100%; }
+.side-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 8px;
+  overflow: hidden;
+}
 
 .toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+
+.toolbar h2 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
   color: var(--muted);
 }
 
@@ -100,50 +113,65 @@ body[data-map="expanded"] .map-column {
   outline: none !important;
   box-shadow: none !important;
   min-height: 0;
-  /* Размер выставляет JS: ~¼ площади board и aspect географического кадра городов. */
-  width: 420px;
-  height: 480px;
+  width: 320px;
+  height: 240px;
   overflow: hidden;
+  justify-self: start;
 }
 
-#map-details {
-  display: none;
-  grid-template-columns: 1.1fr 1fr 0.9fr;
-  gap: 8px;
-  min-height: 0;
-  overflow: hidden;
-}
-
-body[data-map="expanded"] #map-details { display: grid; }
-
-#map-details > div, .journal-wrap, .card {
+.side-grid .panel {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 10px;
+  padding: 8px;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-#map-details > div { padding: 8px; overflow: auto; }
-#map-details h2, .card h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.side-grid .panel > h2 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 650;
+}
 
-#companies { min-height: 0; }
+.side-grid .panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
 
-body[data-companies="compact"] #companies {
+.side-grid .panel li {
+  padding: 4px 2px;
+  border-top: 1px solid var(--line);
+}
+
+#companies {
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-template-rows: repeat(5, minmax(0, 1fr));
   gap: 6px;
+  min-height: 0;
   overflow: hidden;
 }
 
-body[data-companies="expanded"] #companies {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow: auto;
+.card {
+  padding: 6px 8px;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
-
-.card { padding: 6px 8px; overflow: hidden; }
+.card:hover { background: var(--panel-2); border-color: var(--amber); }
 .card header {
   display: flex;
   align-items: center;
@@ -158,53 +186,29 @@ body[data-companies="expanded"] #companies {
 }
 .counts {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .counts b { color: var(--text); font-weight: 650; }
-.detail-list {
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-  max-height: 140px;
-  overflow: auto;
+.earned {
+  margin-top: 2px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
 }
-.detail-list li { padding: 1px 0; }
+.dialog-pulse {
+  color: var(--amber);
+  font-variant-numeric: tabular-nums;
+}
 
-.journal-wrap {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 8px;
-}
-#journal {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-  overflow: auto;
-  min-height: 0;
-}
 #journal li {
-  padding: 4px 2px;
-  border-top: 1px solid var(--line);
   cursor: pointer;
 }
-#journal li:hover { background: var(--panel-2); }
+#journal li:hover, #dialogs li:hover { background: var(--panel-2); }
 #journal time { color: var(--muted); margin-right: 6px; }
-
-#free-matrix { font-variant-numeric: tabular-nums; }
-.free-row { display: flex; gap: 8px; padding: 2px 0; }
-.free-row span { color: var(--muted); }
-
-#cargo-list, #trip-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-#cargo-list li, #trip-list li { padding: 2px 0; }
 
 .leaflet-div-icon {
   background: transparent;
@@ -258,13 +262,12 @@ dialog.sheet {
   overflow: auto;
 }
 
-#dialogs { list-style: none; margin: 8px 0 0; padding: 0; overflow: auto; min-height: 0; }
 #dialogs li, #cargo-dialogs li, #cargo-events li, #thread-messages li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #dialogs li { cursor: pointer; }
-#dialogs li:hover, #cargo-events li:hover { background: var(--panel-2); }
+#cargo-events li:hover { background: var(--panel-2); }
 .msg-text { margin: 4px 0; }
 details { color: var(--muted); }
-.linkish, #cargo-list button, #cargo-dialogs button, #cargo-events button {
+.linkish, #cargo-list button, #trip-list button, #cargo-dialogs button, #cargo-events button {
   background: transparent;
   border: 0;
   color: var(--amber);

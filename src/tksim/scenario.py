@@ -187,8 +187,8 @@ def load_scenario(path: Path | None = None) -> Scenario:
 
 def _cities(raw: dict) -> tuple[City, ...]:
     rows = raw.get("city")
-    if not isinstance(rows, list) or len(rows) != 10:
-        raise ScenarioError("scenario needs exactly 10 cities")
+    if not isinstance(rows, list) or len(rows) != 9:
+        raise ScenarioError("scenario needs exactly 9 cities")
     cities: list[City] = []
     seen_codes: set[str] = set()
     seen_ids: set[int] = set()

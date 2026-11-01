@@ -1,0 +1,450 @@
+const STATE_RU = {
+  free: "свободна",
+  held: "бронь",
+  in_transit: "в рейсе",
+  new: "новый",
+  searching: "поиск",
+  assigned: "назначен",
+  loading: "погрузка",
+  delivered: "доставлен",
+  expired: "снят",
+  sent: "отправлено",
+  accepted: "принято",
+  declined: "отказ",
+  confirmed: "подтверждено",
+  released: "снято",
+  own_fleet: "свой парк",
+  carriage: "перевозка",
+  picked_up: "погрузка",
+  status: "статус",
+  no_truck: "нет машины",
+  late: "не успеть",
+  low_rate: "низкая ставка",
+  reserved_own: "оставлена под свой груз",
+  hold_expired: "истекла бронь",
+  offer: "предложение",
+  accept: "принятие",
+  decline: "отказ",
+  scheduled: "назначение",
+  release: "снятие",
+  to_pickup: "подгон",
+  unloading: "выгрузка",
+};
+
+const DETAIL_RU = {
+  cargo_id: "груз",
+  state: "состояние",
+  previous: "было",
+  origin: "откуда",
+  dest: "куда",
+  price_rub: "ставка, ₽",
+  previous_price_rub: "была ставка, ₽",
+  shared: "общий лот",
+  owner: "владелец",
+  offer_id: "предложение",
+  reason: "причина",
+  rate_rub: "ставка ТК, ₽",
+  truck_id: "машина",
+  forwarder_id: "экспедитор",
+  carrier_id: "перевозчик",
+  deal_id: "сделка",
+  kind: "вид",
+  customer_id: "заказчик",
+  city: "город",
+  company_id: "компания",
+  conversation_id: "диалог",
+  sender: "от кого",
+  recipient: "кому",
+  status: "статус",
+  role: "роль",
+  revenue_rub: "выручка, ₽",
+  cost_rub: "себестоимость / ставка ТК, ₽",
+  profit_rub: "прибыль, ₽",
+  cost_kind: "вид затрат",
+  cost_label: "затраты",
+};
+
+const companyId = decodeURIComponent(location.pathname.replace(/^\/company\//, "").replace(/\/$/, ""));
+const clockEl = document.querySelector("#clock");
+const headEl = document.querySelector("#company-head");
+const busEl = document.querySelector("#bus-label");
+const trucksEl = document.querySelector("#trucks");
+const cargosEl = document.querySelector("#cargos");
+const tripListEl = document.querySelector("#trip-list");
+const dealsEl = document.querySelector("#deals");
+const offersEl = document.querySelector("#offers");
+const moneySummaryEl = document.querySelector("#money-summary");
+const moneyHistoryEl = document.querySelector("#money-history");
+const journalEl = document.querySelector("#journal");
+const dialogsEl = document.querySelector("#dialogs");
+const filterType = document.querySelector("#filter-type");
+const dialog = document.querySelector("#event-dialog");
+const threadDialog = document.querySelector("#thread-dialog");
+const cargoDialog = document.querySelector("#cargo-dialog");
+
+let payload = null;
+let cityByCode = new Map();
+let openThreadId = null;
+let openCargoId = null;
+
+function label(value) {
+  if (value == null || value === "") return "—";
+  if (typeof value === "boolean") return value ? "да" : "нет";
+  return STATE_RU[value] || String(value);
+}
+
+function money(value) {
+  if (value == null || Number.isNaN(Number(value))) return "—";
+  return Math.round(Number(value)).toLocaleString("ru-RU");
+}
+
+function when(value) {
+  if (value == null || value === "") return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Moscow",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type).value;
+  return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
+}
+
+function cityName(code) {
+  return cityByCode.get(code)?.name || code;
+}
+
+function isStamp(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
+}
+
+async function refresh() {
+  const response = await fetch(`/api/companies/${encodeURIComponent(companyId)}`);
+  if (!response.ok) {
+    headEl.textContent = "Компания не найдена";
+    return;
+  }
+  payload = await response.json();
+  cityByCode = new Map(payload.cities.map((city) => [city.code, city]));
+  renderAll();
+}
+
+function renderAll() {
+  const company = payload.company;
+  document.title = `tksim · ${company.name}`;
+  headEl.replaceChildren();
+  const swatch = document.createElement("i");
+  swatch.className = "swatch";
+  swatch.style.background = company.color;
+  const title = document.createElement("span");
+  title.textContent = `${company.name} · ${payload.home_name}`;
+  const counts = document.createElement("div");
+  counts.className = "counts-inline";
+  for (const [name, value] of [
+    ["маш", company.counts.trucks],
+    ["св", company.counts.free],
+    ["гр", company.counts.cargos],
+    ["сд", company.counts.deals],
+    ["заработано", `${money(company.earned_rub)} ₽`],
+  ]) {
+    const item = document.createElement("span");
+    const strong = document.createElement("b");
+    strong.textContent = String(value);
+    item.append(strong, ` ${name}`);
+    counts.append(item);
+  }
+  headEl.append(swatch, title, counts);
+  busEl.textContent = `LocalBus · ${payload.rates_label || "демо-ставки"}`;
+  const clock = payload.clock;
+  clockEl.textContent = `${when(clock.sim_now)} · ×${clock.accel}${clock.paused ? " · пауза" : ""}`;
+  clockEl.dateTime = clock.sim_now;
+
+  trucksEl.replaceChildren(
+    ...payload.trucks.map((truck) => {
+      const item = document.createElement("li");
+      const moving = (truck.segments || []).find((segment) => segment.kind === "move");
+      const place = moving
+        ? `${cityName(moving.origin)}→${cityName(moving.dest)}${moving.empty ? " · порожний" : ""}`
+        : cityName(truck.city);
+      item.textContent = `${truck.id} · ${truck.state_label || label(truck.state)} · ${place}${truck.cargo_id ? ` · ${truck.cargo_id}` : ""}`;
+      return item;
+    }),
+  );
+  if (!payload.trucks.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет машин";
+    trucksEl.append(empty);
+  }
+
+  const trips = payload.trips || [];
+  tripListEl.replaceChildren(
+    ...trips.map((trip) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      const arrive = trip.status === "delivered" ? when(trip.unload_end) : when(trip.arrive_at);
+      button.textContent = `${trip.truck_id} ${cityName(trip.origin)}→${cityName(trip.dest)} · ${trip.cargo_id} · ${label(trip.status)} · ${arrive}`;
+      button.addEventListener("click", () => openCargo(trip.cargo_id));
+      item.append(button);
+      return item;
+    }),
+  );
+  if (!trips.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет рейсов";
+    tripListEl.append(empty);
+  }
+
+  cargosEl.replaceChildren(
+    ...payload.cargos.map((cargo) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${label(cargo.state)} · ${money(cargo.price_rub)} ₽`;
+      button.addEventListener("click", () => openCargo(cargo.id));
+      item.append(button);
+      return item;
+    }),
+  );
+  if (!payload.cargos.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет грузов";
+    cargosEl.append(empty);
+  }
+
+  const moneyInfo = payload.money || { earned_rub: 0, expected_rub: 0, total_rub: 0, history: [] };
+  moneySummaryEl.replaceChildren();
+  for (const [name, value] of [
+    ["заработано", moneyInfo.earned_rub],
+    ["ожидается", moneyInfo.expected_rub],
+    ["итого", moneyInfo.total_rub],
+  ]) {
+    const item = document.createElement("span");
+    const strong = document.createElement("b");
+    strong.textContent = `${money(value)} ₽`;
+    item.append(strong, ` ${name}`);
+    moneySummaryEl.append(item);
+  }
+  moneyHistoryEl.replaceChildren(
+    ...(moneyInfo.history || []).map((row) => {
+      const item = document.createElement("li");
+      item.textContent = `${when(row.sim_at)} ${row.cargo_id}: ${money(row.profit_rub)} ₽ → накопл. ${money(row.cumulative_rub)} ₽`;
+      return item;
+    }),
+  );
+  if (!(moneyInfo.history || []).length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Пока нет признанной прибыли";
+    moneyHistoryEl.append(empty);
+  }
+
+  dealsEl.replaceChildren(
+    ...payload.deals.map((deal) => {
+      const item = document.createElement("li");
+      const status = label(deal.status);
+      const costName = deal.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+      const profit =
+        deal.profit_rub == null
+          ? ""
+          : ` · выручка ${money(deal.revenue_rub)} / ${costName} ${money(deal.cost_rub)} / прибыль ${money(deal.profit_rub)} ₽ (${status})`;
+      item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${deal.cargo_id}${profit}`;
+      return item;
+    }),
+  );
+  if (!payload.deals.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет сделок";
+    dealsEl.append(empty);
+  }
+
+  offersEl.replaceChildren(
+    ...payload.offers.map((offer) => {
+      const item = document.createElement("li");
+      const reason = offer.reason ? ` · ${offer.reason_label || label(offer.reason)}` : "";
+      item.textContent = `${offer.id} · ${offer.state_label || label(offer.state)}${reason} · ${money(offer.rate_rub)} ₽ · ${offer.cargo_id}`;
+      return item;
+    }),
+  );
+  if (!payload.offers.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Нет предложений";
+    offersEl.append(empty);
+  }
+
+  renderJournal();
+  renderDialogs();
+}
+
+function renderJournal() {
+  const kind = filterType.value;
+  const rows = payload.events.filter((row) => !kind || row.type === kind);
+  journalEl.replaceChildren(
+    ...rows.map((row) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      button.textContent = `${when(row.sim_at)} ${row.title}`;
+      button.addEventListener("click", () => openEvent(row));
+      item.append(button);
+      return item;
+    }),
+  );
+}
+
+function renderDialogs() {
+  dialogsEl.replaceChildren(
+    ...payload.dialogs.map((row) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      button.textContent = `${when(row.sim_at)} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`;
+      button.addEventListener("click", () => openThread(row.id));
+      item.append(button);
+      return item;
+    }),
+  );
+}
+
+function openEvent(row) {
+  document.querySelector("#event-title").textContent = row.title;
+  document.querySelector("#event-time").textContent = when(row.sim_at);
+  const detail = document.querySelector("#event-detail");
+  detail.replaceChildren();
+  for (const [key, value] of Object.entries(row.detail || {})) {
+    const wrap = document.createElement("div");
+    const dt = document.createElement("dt");
+    dt.textContent = DETAIL_RU[key] || key;
+    const dd = document.createElement("dd");
+    dd.textContent = isStamp(value) ? when(value) : label(value);
+    if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
+    wrap.append(dt, dd);
+    detail.append(wrap);
+  }
+  const cargoBtn = document.querySelector("#event-cargo");
+  const cargoId = row.detail && row.detail.cargo_id;
+  cargoBtn.hidden = !cargoId;
+  cargoBtn.onclick = () => cargoId && openCargo(cargoId);
+  if (!dialog.open) dialog.showModal();
+}
+
+async function openThread(id) {
+  openThreadId = id;
+  const response = await fetch(`/api/dialogs/${encodeURIComponent(id)}`);
+  if (!response.ok) return;
+  const detail = await response.json();
+  const head = detail.conversation;
+  document.querySelector("#thread-title").textContent = head.title;
+  document.querySelector("#thread-meta").textContent = `${head.forwarder_id} → ${head.carrier_id} · ${head.cargo_id} · ${head.status} · ${head.bus} · ${head.delivery}`;
+  document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
+  const list = document.querySelector("#thread-messages");
+  list.replaceChildren(
+    ...detail.messages.map((message) => {
+      const item = document.createElement("li");
+      const meta = document.createElement("div");
+      meta.textContent = `${when(message.sim_at)} ${message.sender} → ${message.recipient} · ${message.delivery}`;
+      const text = document.createElement("p");
+      text.className = "msg-text";
+      text.textContent = message.text;
+      item.append(meta, text);
+      if (message.envelope) {
+        const env = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = label(message.envelope.type);
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(message.envelope, null, 2);
+        env.append(summary, pre);
+        item.append(env);
+      }
+      return item;
+    }),
+  );
+  if (!threadDialog.open) threadDialog.showModal();
+}
+
+async function openCargo(cargoId) {
+  openCargoId = cargoId;
+  const response = await fetch(`/api/cargos/${encodeURIComponent(cargoId)}`);
+  if (!response.ok) return;
+  const card = await response.json();
+  document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
+  document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · видимость ${card.visibility.join(", ")}`;
+  const life = document.querySelector("#cargo-life");
+  life.replaceChildren();
+  for (const bit of [
+    `создан ${when(card.created_at)}`,
+    `погрузка ${when(card.load_from)}–${when(card.load_to)}`,
+    `доставить до ${when(card.deliver_by)}`,
+    card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}` : "сделки нет",
+    ...(card.deal && card.deal.money
+      ? card.deal.money.map((row) => {
+          const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+          const mark = row.recognized ? "заработано" : "ожидается";
+          return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark})`;
+        })
+      : []),
+    card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}` : null,
+  ]) {
+    if (!bit) continue;
+    const item = document.createElement("li");
+    item.textContent = bit;
+    life.append(item);
+  }
+  const dialogs = document.querySelector("#cargo-dialogs");
+  dialogs.replaceChildren(
+    ...card.dialogs.map((row) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      button.textContent = `${row.id} ${row.forwarder_id}–${row.carrier_id} · ${row.status}`;
+      button.addEventListener("click", () => openThread(row.id));
+      item.append(button);
+      return item;
+    }),
+  );
+  const events = document.querySelector("#cargo-events");
+  events.replaceChildren(
+    ...card.events.map((row) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      button.textContent = row.title;
+      button.addEventListener("click", () => openEvent(row));
+      item.append(button);
+      return item;
+    }),
+  );
+  if (threadDialog.open) threadDialog.close();
+  if (dialog.open) dialog.close();
+  if (!cargoDialog.open) cargoDialog.showModal();
+}
+
+
+filterType.addEventListener("change", () => {
+  if (payload) renderJournal();
+});
+document.querySelector("#event-close").addEventListener("click", () => dialog.close());
+document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
+document.querySelector("#cargo-close").addEventListener("click", () => {
+  openCargoId = null;
+  cargoDialog.close();
+});
+
+const stream = new EventSource("/api/stream");
+stream.onmessage = () => {
+  refresh().then(() => {
+    if (openThreadId && threadDialog.open) openThread(openThreadId);
+    if (openCargoId && cargoDialog.open) openCargo(openCargoId);
+  });
+};
+
+refresh();
