@@ -1,6 +1,6 @@
 # Правила симуляции tksim
 
-Сверено с кодом `main` после PR #19 (коммит `8fe8efa`). Заранее, до слияния PR #21, описано одно правило: A2A-уведомлений о погрузке и доставке нет. Если правило ниже расходится с кодом, верен код: `src/tksim/sim/runner.py`, `src/tksim/agents/rules.py`, `src/tksim/cargo/`, `scenario.toml`. Значения параметров — из `scenario.toml`, секции `[policy]` и `[cargo]`.
+Сверено с кодом `main` после PR #21 (коммит `a75c1db`). Если правило ниже расходится с кодом, верен код: `src/tksim/sim/runner.py`, `src/tksim/agents/rules.py`, `src/tksim/cargo/`, `scenario.toml`. Значения параметров — из `scenario.toml`, секции `[policy]` и `[cargo]`.
 
 ## Мир
 
