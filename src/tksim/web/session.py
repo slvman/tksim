@@ -6,15 +6,15 @@ import asyncio
 import threading
 from pathlib import Path
 
-from tksim.labels import label
+from tksim.labels import label, truck_title
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
-from tksim.sim.runner import WorldSim, _money
+from tksim.sim.runner import WorldSim, _money, _when
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
 from tksim.web.snapshot import build_snapshot
-from tksim.world.engine import WorldEngine
+from tksim.world.engine import TruckRuntime, WorldEngine
 
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int, pulse: DialogPulse | None = None) -> None:
@@ -158,7 +158,7 @@ class LiveSession:
         self._offer_state = {offer.offer_id: offer.state for offer in self.sim.offers.values()}
         self._deals = set(self.sim.deals)
         self._ledger_seen = {entry.entry_id for entry in self.sim.ledger}
-        self._truck_state = {truck.truck_id: truck.state for truck in self.engine.trucks.values()}
+        self._truck_state = {truck.truck_id: _truck_mark(truck) for truck in self.engine.trucks.values()}
         self._bus_seen = set(self.sim.bus.messages)
 
     def _note_dialogs(self) -> None:
@@ -278,21 +278,23 @@ class LiveSession:
             )
             self._ledger_seen.add(entry.entry_id)
         for truck in self.engine.trucks.values():
-            if self._truck_state.get(truck.truck_id) == truck.state:
+            if self._truck_state.get(truck.truck_id) == _truck_mark(truck):
                 continue
+            title, trip = _truck_journal(self.sim, truck)
             self._append(
                 "truck",
                 [truck.company_id],
-                f"{truck.truck_id} {label(truck.state)} {truck.city}",
+                title,
                 {
                     "truck_id": truck.truck_id,
                     "state": truck.state,
                     "city": truck.city,
                     "cargo_id": truck.cargo_id,
                     "company_id": truck.company_id,
+                    **trip,
                 },
             )
-            self._truck_state[truck.truck_id] = truck.state
+            self._truck_state[truck.truck_id] = _truck_mark(truck)
         for event in self.sim.status_events:
             self._append(
                 "status",
@@ -340,3 +342,49 @@ class LiveSession:
         )
         if len(self.journal) > 2000:
             self.journal = self.journal[-2000:]
+
+
+def _truck_cargo(truck: TruckRuntime) -> str | None:
+    if truck.state == "in_transit":
+        return truck.cargo_id
+    if truck.state == "held":
+        return truck.hold_cargo_id
+    return None
+
+
+def _truck_mark(truck: TruckRuntime) -> str:
+    # Рейсы встык (выгрузка и сразу выезд к следующей погрузке) не меняют state, но это новая запись.
+    return f"{truck.state}:{_truck_cargo(truck) or ''}"
+
+
+def _truck_journal(sim: WorldSim, truck: TruckRuntime) -> tuple[str, dict]:
+    """Заголовок записи о машине и поля рейса для её карточки (коды городов)."""
+    scenario = sim.engine.scenario
+    city = scenario.city(truck.city)
+    cargo_id = _truck_cargo(truck)
+    plan = sim.plans.get(cargo_id) if cargo_id else None
+    cargo = sim.cargos.get(cargo_id) if cargo_id else None
+    trip: dict = {}
+    if plan is not None and cargo is not None:
+        trip = {"origin": cargo.origin, "dest": cargo.dest}
+        if plan.origin_city != cargo.origin:
+            trip["empty_from"] = plan.origin_city
+        if truck.state == "held":
+            trip["hold_cargo_id"] = cargo_id
+            trip["pickup_at"] = plan.load_start.isoformat()
+    elif cargo_id:
+        binding = next((item for item in truck.bindings if item.cargo_id == cargo_id), None)
+        if binding is not None:
+            trip = {"origin": binding.origin, "dest": binding.dest}
+    title = truck_title(
+        truck.truck_id,
+        truck.state,
+        city=city.name,
+        city_in=city.name_in,
+        origin=scenario.city(trip["origin"]).name if "origin" in trip else None,
+        dest=scenario.city(trip["dest"]).name if "dest" in trip else None,
+        empty_from=scenario.city(trip["empty_from"]).name if "empty_from" in trip else None,
+        cargo_id=cargo_id,
+        pickup=_when(trip.get("pickup_at")),
+    )
+    return title, trip
