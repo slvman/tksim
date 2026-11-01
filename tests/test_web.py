@@ -299,7 +299,8 @@ def test_event_window_opens_cargo_card(tmp_path):
             assert response.status_code == 200
             card = response.json()
             assert card["id"] == cargo_id
-            assert row["id"] in {event["id"] for event in card["events"]}
+            if row["type"] != "offer":
+                assert row["id"] in {event["id"] for event in card["events"]}
         for script in ("app.js", "company.js"):
             js = client.get(f"/static/{script}").text
             assert 'key === "cargo_id" && value' in js
@@ -328,10 +329,9 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
                     assert short == f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
                 elif row["type"] == "cargo":
                     assert short == label(detail["state"]).capitalize()
-                elif row["type"] == "offer":
-                    assert short.startswith(f"{detail['forwarder_id']} → {detail['carrier_id']} · ")
-                    assert label(detail["state"]) in short
-        assert {"cargo", "offer"} <= seen
+                elif row["type"] == "message":
+                    assert short.startswith(f"{detail['sender']} → {detail['recipient']}: ")
+        assert {"cargo", "message"} <= seen and "offer" not in seen
         assert any(row["title"].startswith("Груз ") for row in client.get("/api/events").json())
         app_js = client.get("/static/app.js").text
         company_js = client.get("/static/company.js").text
@@ -339,6 +339,62 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
             assert "${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}" in js
         assert company_js.count("row.card_title") == 1
         assert app_js.count("row.card_title") == 1
+
+
+def test_cargo_card_journal_has_every_event(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        sim = session.sim
+        session.set_speed(3600)
+        for _ in range(200):
+            session.tick(0.5)
+        delivered = [
+            cargo_id
+            for cargo_id, deal in sim.deals.items()
+            if deal.kind == "carriage" and sim.cargos[cargo_id].state == "delivered"
+        ]
+        expired = [cargo.cargo_id for cargo in sim.cargos.values() if cargo.state == "expired"]
+        assert delivered and expired
+        trips = 0
+        for cargo_id in delivered + expired[:1]:
+            cargo = sim.cargos[cargo_id]
+            rows = client.get(f"/api/cargos/{cargo_id}").json()["events"]
+            ids = [row["id"] for row in rows]
+            moments = [datetime.fromisoformat(row["sim_at"]) for row in rows]
+            assert moments == sorted(moments)
+            logged = [
+                row["id"]
+                for row in session.journal
+                if row["detail"].get("cargo_id") == cargo_id and row["type"] != "offer"
+            ]
+            assert set(logged) <= set(ids)
+            conversations = {c.conversation_id for c in sim.bus.conversations.values() if c.cargo_id == cargo_id}
+            sent = [m.message_id for m in sim.bus.messages.values() if m.conversation_id in conversations]
+            assert [row["id"] for row in rows if row["type"] == "message"] == sent
+            assert "offer" not in {row["type"] for row in rows}
+            states = [row["detail"].get("state") for row in rows if row["type"] == "cargo"]
+            assert "searching" in states
+            assert states.index("searching") < ids.index(sent[0])
+            for row in rows:
+                assert cargo_id not in row["card_title"]
+                assert f"{cargo.origin}→{cargo.dest}" not in row["card_title"]
+                assert "Груз" not in row["card_title"]
+            if cargo_id in expired:
+                assert rows[-1]["detail"].get("state") == "expired"
+                assert rows[-1]["card_title"] == "Снят"
+                continue
+            kinds = {row["detail"]["kind"] for row in rows if row["type"] == "message"}
+            assert {"offer", "ready", "propose_deal", "deal_confirm", "scheduled"} <= kinds
+            deal = ids.index(next(row["id"] for row in rows if row["type"] == "deal"))
+            assert deal > ids.index(next(row["id"] for row in rows if row["detail"].get("kind") == "scheduled"))
+            trips += any(row["type"] == "truck" and row["detail"]["state"] == "in_transit" for row in rows)
+            assert {"loading", "in_transit", "delivered"} <= set(states)
+            assert rows[[row["detail"].get("state") for row in rows].index("delivered")]["card_title"].startswith("Доставлен")
+        # Рейс встык за предыдущим не меняет state машины, такой записи «в рейсе» нет в журнале и в карточке.
+        assert trips
+        app_js = client.get("/static/app.js").text
+        assert "card.events.slice" not in app_js
 
 
 def test_offer_event_opens_its_dialog(tmp_path):
@@ -609,15 +665,16 @@ def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
         journal = list(reversed(client.get("/api/events", params={"limit": 500}).json()))
         for cargo_id in ("C-STEP", "C-ONCE"):
             assert sim.cargos[cargo_id].state == "assigned"
-            for rows in (
-                [row for row in journal if row["detail"].get("cargo_id") == cargo_id],
-                client.get(f"/api/cargos/{cargo_id}").json()["events"],
+            for kind, rows in (
+                ("offer", [row for row in journal if row["detail"].get("cargo_id") == cargo_id]),
+                ("message", client.get(f"/api/cargos/{cargo_id}").json()["events"]),
             ):
                 search = [i for i, row in enumerate(rows) if row["type"] == "cargo" and row["detail"].get("state") == "searching"]
-                offers = [i for i, row in enumerate(rows) if row["type"] == "offer"]
+                offers = [i for i, row in enumerate(rows) if row["type"] == kind]
                 assert len(search) == 1 and offers
                 assert search[0] < min(offers)
-                assert [row["id"] for row in rows] == sorted(row["id"] for row in rows)
+                logged = [row["id"] for row in rows if row["type"] != "message"]
+                assert logged == sorted(logged)
                 assert len({row["sim_at"] for row in rows}) == 1
 
 
