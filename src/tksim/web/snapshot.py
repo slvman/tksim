@@ -94,6 +94,12 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
         if truck.state == "free" and truck.parked:
             free.setdefault(truck.city, {})
             free[truck.city][truck.company_id] = free[truck.city].get(truck.company_id, 0) + 1
+    open_by_city: dict[str, dict[str, int]] = {}
+    for cargo in sim.cargos.values():
+        if cargo.state in {"new", "searching"} and cargo.cargo_id not in sim.deals:
+            owner = cargo.owner_company_id or "shared"
+            row = open_by_city.setdefault(cargo.origin, {})
+            row[owner] = row.get(owner, 0) + 1
     rates = rates_status(sim.provider)
     return {
         "bus_mode": sim.engine.bus_mode,
@@ -151,6 +157,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
             for deal in sim.deals.values()
         ],
         "free_by_city": free,
+        "open_cargos_by_city": open_by_city,
         "trips": _trip_rows(sim, now),
     }
 

@@ -581,3 +581,45 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
             "Подтверждаю перевозку.",
             f"Рейс назначен, сделка {card['deal']['id']}.",
         ]
+
+
+def test_map_city_counts_and_moving_trucks_only(tmp_path):
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        session.tick(24)
+        state = client.get("/api/state").json()
+        sim = session.sim
+        by_city = state["open_cargos_by_city"]
+        cities = {city["code"] for city in state["cities"]}
+        assert set(by_city) <= cities
+        for code in cities:
+            expected = [
+                cargo
+                for cargo in sim.cargos.values()
+                if cargo.origin == code
+                and cargo.state in {"new", "searching"}
+                and cargo.cargo_id not in sim.deals
+            ]
+            assert sum(by_city.get(code, {}).values()) == len(expected)
+            owners = {cargo.owner_company_id or "shared" for cargo in expected}
+            assert set(by_city.get(code, {})) == owners
+        assert sum(sum(row.values()) for row in by_city.values()) > 0
+        free = {}
+        for truck in sim.engine.trucks.values():
+            if truck.state == "free" and truck.parked:
+                free.setdefault(truck.city, {}).setdefault(truck.company_id, 0)
+                free[truck.city][truck.company_id] += 1
+        assert state["free_by_city"] == free
+        js = client.get("/static/app.js").text
+        assert "open_cargos_by_city" in js and "openCargoCount(city.code)" in js
+        assert "${part(openCargoCount(city.code))}<i>/</i>${part(freeCount(city.code))}" in js
+        assert 'class="is-zero"' in js and "bindTooltip(cityTip(city)" in js
+        assert "interactive: false" not in js
+        place = js[js.index("function placeTrucks()") :]
+        place = place[: place.index("\n}\n")]
+        assert "isMoving(truck, now)" in place and "truckLayer.removeLayer(marker)" in place
+        assert "truckLayer.addLayer(marker);\n  }\n  for (const [id, marker] of truckMarkers)" not in js
+        css = client.get("/static/app.css").text
+        assert ".city-count .is-zero" in css

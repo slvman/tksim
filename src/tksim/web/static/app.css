@@ -287,7 +287,25 @@ button.is-on, button.pause.is-paused {
   text-align: center;
   font-weight: 700;
   border: 1px solid var(--amber);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  cursor: default;
 }
+.city-count b { font-weight: 700; }
+.city-count i {
+  margin: 0 3px;
+  font-style: normal;
+  color: var(--muted);
+  font-weight: 400;
+}
+.city-count .is-zero { color: var(--muted); opacity: 0.7; font-weight: 400; }
+/* Подсказку ловит только бейдж, а не весь прямоугольник иконки. */
+.leaflet-marker-icon.city-marker.leaflet-interactive { pointer-events: none; }
+.city-tip { font-size: 12px; line-height: 1.4; }
+.city-tip b { display: block; margin-top: 2px; }
+.city-tip b:first-child { margin-top: 0; }
+.city-tip .is-zero { color: #8a96a3; }
 .city-name {
   margin-top: 2px;
   color: var(--ink);
