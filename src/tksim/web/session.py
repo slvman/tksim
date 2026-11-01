@@ -171,29 +171,34 @@ class LiveSession:
 
     def _capture(self) -> None:
         self._note_dialogs()
+        searched = {conversation.cargo_id for conversation in self.sim.bus.conversations.values()}
         for cargo in self.sim.cargos.values():
             previous = self._cargo_state.get(cargo.cargo_id)
             if previous == cargo.state:
                 continue
-            title = f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {label(cargo.state)}"
+            states = [cargo.state]
+            if previous in {None, "new"} and cargo.state != "searching" and cargo.cargo_id in searched:
+                states.insert(0, "searching")
             companies = list(cargo.visibility)
             if cargo.owner_company_id and cargo.owner_company_id not in companies:
                 companies.append(cargo.owner_company_id)
-            self._append(
-                "cargo",
-                companies,
-                title,
-                {
-                    "cargo_id": cargo.cargo_id,
-                    "state": cargo.state,
-                    "previous": previous,
-                    "origin": cargo.origin,
-                    "dest": cargo.dest,
-                    "price_rub": cargo.price_rub,
-                    "shared": cargo.shared,
-                    "owner": cargo.owner_company_id,
-                },
-            )
+            for state in states:
+                self._append(
+                    "cargo",
+                    companies,
+                    f"Груз {cargo.cargo_id} {cargo.origin}→{cargo.dest}: {label(state)}",
+                    {
+                        "cargo_id": cargo.cargo_id,
+                        "state": state,
+                        "previous": previous,
+                        "origin": cargo.origin,
+                        "dest": cargo.dest,
+                        "price_rub": cargo.price_rub,
+                        "shared": cargo.shared,
+                        "owner": cargo.owner_company_id,
+                    },
+                )
+                previous = state
             self._cargo_state[cargo.cargo_id] = cargo.state
         for raise_ in self.sim.price_raises:
             cargo = self.sim.cargos.get(raise_.cargo_id)

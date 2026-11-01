@@ -850,12 +850,12 @@ async function loadCargo(cargoId) {
     return item;
   }));
   const eventLinks = document.querySelector("#cargo-events");
-  eventLinks.replaceChildren(...card.events.slice(0, 12).map((row) => {
+  eventLinks.replaceChildren(...card.events.map((row) => {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "linkish";
-    button.textContent = cityText(row.title);
+    button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
     button.addEventListener("click", () => openEvent(row));
     item.append(button);
     return item;
