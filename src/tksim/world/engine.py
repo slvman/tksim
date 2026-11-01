@@ -13,7 +13,8 @@ from datetime import datetime
 from heapq import heappop, heappush
 from pathlib import Path
 
-from tksim.scenario import Scenario
+from tksim.cargo.generator import stream_rng
+from tksim.scenario import City, Scenario, TruckSpec
 from tksim.store.sqlite import Store
 from tksim.world.clock import SPEED_PRESETS, SimClock, ensure_msk
 from tksim.world.movement import add_movement, movement_seconds
@@ -51,6 +52,16 @@ class TruckRuntime:
     bindings: list[Binding] = field(default_factory=list)
 
 
+def start_city(scenario: Scenario, spec: TruckSpec, seed: int) -> City:
+    """Город машины на старте: дом ТК или случайный из всех городов сценария.
+
+    Свой поток на каждую машину: грузы и другие машины от расстановки не сдвигаются.
+    """
+    if scenario.policy.start_trucks == "home":
+        return scenario.city(spec.home_city)
+    return stream_rng(seed, f"start:{spec.truck_id}").choice(scenario.cities)
+
+
 class WorldEngine:
     def __init__(
         self,
@@ -80,11 +91,12 @@ class WorldEngine:
         )
         self.trucks: dict[str, TruckRuntime] = {}
         for spec in scenario.trucks:
+            city = start_city(scenario, spec, seed)
             truck = TruckRuntime(
                 truck_id=spec.truck_id,
                 company_id=spec.company_id,
-                city=spec.home_city,
-                city_id=spec.home_city_id,
+                city=city.sim_code,
+                city_id=city.city_id,
             )
             self.trucks[spec.truck_id] = truck
             self._persist(truck)
