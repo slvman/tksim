@@ -583,28 +583,32 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert any(row["title"] == "Сброс прогона" for row in events)
 
 
-def test_status_events_appear_in_journal_not_in_dialogs(tmp_path):
+def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
+        carriage = set()
         for _ in range(40):
             session.tick(120)
-            rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
-            if any(row["detail"].get("status") == "delivered" for row in rows):
+            carriage = {
+                deal.cargo_id
+                for deal in session.sim.deals.values()
+                if deal.kind == "carriage" and session.sim.cargos[deal.cargo_id].state == "delivered"
+            }
+            if carriage:
                 break
-        rows = client.get("/api/events", params={"type": "status", "limit": 100}).json()
-        assert rows
-        assert all(row["type"] == "status" for row in rows)
-        phases = {row["detail"].get("status") for row in rows}
-        assert {"picked_up", "delivered"} <= phases
-        for row in rows:
-            assert row["detail"]["deal_id"] and row["detail"]["cargo_id"] and row["detail"]["conversation_id"]
-        assert not any(
-            message.envelope and message.envelope.get("type") == "status"
-            for message in session.sim.bus.messages.values()
-        )
+        assert carriage
+        rows = client.get("/api/events", params={"limit": 2000}).json()
+        assert not any(row["type"] == "status" for row in rows)
+        assert not any(row["title"].startswith("A2A") for row in rows)
+        cargo_id = next(iter(carriage))
+        states = {row["detail"].get("state") for row in rows if row["type"] == "cargo" and row["detail"].get("cargo_id") == cargo_id}
+        assert "delivered" in states
+        assert any(row["type"] == "profit" and row["detail"]["cargo_id"] == cargo_id for row in rows)
         assert all(dialog["last_type"] != "status" for dialog in client.get("/api/dialogs").json())
+        html = client.get("/").text + client.get(f"/company/{session.sim.deals[cargo_id].carrier_id}").text
+        assert 'value="status"' not in html
 
 
 def test_journal_keeps_one_offer_row_per_dialog(tmp_path):

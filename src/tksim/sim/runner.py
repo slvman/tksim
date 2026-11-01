@@ -147,20 +147,6 @@ class PriceRaise:
 
 
 @dataclass(frozen=True, slots=True)
-class StatusEvent:
-    """Погрузка или доставка по A2A-сделке: идёт только в журнал, не в диалог."""
-
-    cargo_id: str
-    deal_id: str
-    status: str
-    offer_id: str
-    carrier_id: str
-    forwarder_id: str
-    conversation_id: str | None
-    sim_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
 class Summary:
     created: int
     delivered: int
@@ -201,10 +187,8 @@ class WorldSim:
         self._offer_seq = 0
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
-        self.status_events: list[StatusEvent] = []
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
-        self._status_sent: set[tuple[str, str]] = set()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
             city.city_id for city in engine.scenario.cities
         }
@@ -347,11 +331,8 @@ class WorldSim:
                 cargo.price_rub = cargo.ladder.price_after(hours)
             plan = self.plans.get(cargo.cargo_id)
             if plan is not None:
-                if now >= plan.load_start:
-                    self._emit_status(cargo, "picked_up")
                 if now >= plan.unload_end:
                     self._deliver(cargo, plan)
-                    self._emit_status(cargo, "delivered")
                 elif now >= plan.load_end:
                     cargo.state = "in_transit"
                 elif now >= plan.load_start:
@@ -1152,35 +1133,6 @@ class WorldSim:
             envelope=envelope,
         )
 
-    def _emit_status(self, cargo: Cargo, phase: str) -> None:
-        """Погрузка и доставка A2A-сделки фиксируются для журнала; в диалог не пишутся и закрытый диалог не открывают."""
-        key = (cargo.cargo_id, phase)
-        if key in self._status_sent:
-            return
-        deal = self.deals.get(cargo.cargo_id)
-        if deal is None or deal.kind != "carriage" or not deal.offer_id:
-            return
-        offer = self.offers.get(deal.offer_id)
-        if offer is None or not offer.conversation_id:
-            return
-        if offer.conversation_id not in self.bus.conversations:
-            return
-        self.status_events.append(
-            StatusEvent(
-                cargo_id=cargo.cargo_id,
-                deal_id=deal.deal_id,
-                status=phase,
-                offer_id=offer.offer_id,
-                carrier_id=offer.carrier_id,
-                forwarder_id=offer.forwarder_id,
-                conversation_id=offer.conversation_id,
-                sim_at=self.engine.clock.now,
-            )
-        )
-        self._status_sent.add(key)
-        if phase == "delivered":
-            self.bus.close(offer.conversation_id)
-
     def _post_message(self, **kwargs):
         message = self.bus.send(**kwargs)
         if message.sim_at is None:
@@ -1356,6 +1308,11 @@ class WorldSim:
         if carrier_id in self.ratings:
             self.ratings[carrier_id].deliveries += 1
         self._recognize_profit(cargo)
+        # Диалог сделки держит слот лимита открытых диалогов до доставки.
+        deal = self.deals.get(cargo.cargo_id)
+        offer = self.offers.get(deal.offer_id) if deal is not None and deal.offer_id else None
+        if offer is not None and offer.conversation_id:
+            self.bus.close(offer.conversation_id)
 
     def _recognize_profit(self, cargo: Cargo) -> None:
         deal = self.deals.get(cargo.cargo_id)
