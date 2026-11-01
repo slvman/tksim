@@ -59,3 +59,32 @@ def label(value: object | None) -> str:
         return "да" if value else "нет"
     text = str(value)
     return STATUS_RU.get(text) or REASON_RU.get(text) or ENVELOPE_RU.get(text) or text
+
+
+def truck_title(
+    truck_id: str,
+    state: str,
+    *,
+    city: str,
+    city_in: str = "",
+    origin: str | None = None,
+    dest: str | None = None,
+    empty_from: str | None = None,
+    cargo_id: str | None = None,
+    pickup: str | None = None,
+) -> str:
+    """Запись о машине в журнале. Города — русские названия, city_in — город стоянки в предложном падеже."""
+    if state == "free":
+        return f"{truck_id} свободна в {city_in}" if city_in else f"{truck_id} свободна: {city}"
+    if not (origin and dest):
+        tail = f", груз {cargo_id}" if cargo_id else ""
+        return f"{truck_id} {label(state)}: {city}{tail}"
+    route = f"{origin} → {dest}"
+    if empty_from and empty_from != origin:
+        route = f"{empty_from} → {origin} порожний, далее {route}"
+    text = f"{truck_id} {label(state)}: {route}"
+    if cargo_id:
+        text += f", груз {cargo_id}"
+    if pickup and state == "held":
+        text += f", подача {pickup}"
+    return text

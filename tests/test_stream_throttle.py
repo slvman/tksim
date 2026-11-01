@@ -44,6 +44,7 @@ def test_company_stream_goes_through_throttle(tmp_path):
     js = _static(tmp_path, "company.js")
     assert "function throttle(" in js
     assert "const refreshSoon = throttle(refresh);" in js
+    assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
     body = _between(js, "stream.onmessage = () => {", "\n};")
     assert "refreshSoon();" in body
     assert not re.search(r"\b(refresh|openThread|openCargo)\(", body)

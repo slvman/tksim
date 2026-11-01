@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from tksim.bus.envelope import PREFIX
-from tksim.sim.runner import LIVE_STATES, WorldSim
+from tksim.labels import label
+from tksim.sim.runner import LIVE_STATES, WorldSim, _money, _when
 
 
 def dialogs_seq(sim: WorldSim) -> int:
@@ -161,8 +164,103 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
             "loaded_km": plan.loaded_km,
         },
         "dialogs": list_dialogs(sim, company=None, cargo=cargo_id, with_deal=False),
-        "events": events,
+        "events": _card_events(sim, cargo, plan, events),
     }
+
+
+def _card_events(sim: WorldSim, cargo, plan, events: list[dict]) -> list[dict]:
+    """Всё по грузу по времени. Переписка — по сообщениям шины: в общем журнале она схлопнута до строки на диалог."""
+    messages = _cargo_messages(sim, cargo.cargo_id)
+    first_message = messages[0]["sim_at"] if messages else None
+    rows = [
+        {**row, "sim_at": _card_moment(sim, row, cargo, plan, first_message), "card_title": _card_title(row)}
+        for row in events
+        if row["type"] != "offer"
+    ]
+    return sorted(rows + messages, key=lambda row: (datetime.fromisoformat(row["sim_at"]), _card_rank(row)))
+
+
+def _card_rank(row: dict) -> int:
+    """В одну минуту: появление и поиск груза, затем переписка, затем то, к чему она привела."""
+    if row["type"] == "cargo" and row["detail"].get("state") in {"new", "searching"}:
+        return 0
+    return 1 if row["type"] == "message" else 2
+
+
+def _card_moment(sim: WorldSim, row: dict, cargo, plan, first_message: str | None) -> str:
+    """Журнал ловит смену состояния груза в конце тика; в карточке — момент из груза и плана рейса."""
+    state = row["detail"].get("state") if row["type"] == "cargo" else None
+    exact = {
+        "new": cargo.created_at,
+        "searching": datetime.fromisoformat(first_message) if first_message else None,
+        "expired": cargo.created_at + timedelta(days=sim.engine.scenario.cargo.expire_days),
+        "loading": None if plan is None else plan.load_start,
+        "in_transit": None if plan is None else plan.load_end,
+        "delivered": None if plan is None else plan.unload_end,
+    }.get(state)
+    logged = datetime.fromisoformat(row["sim_at"])
+    return min(logged, exact).isoformat() if exact is not None else row["sim_at"]
+
+
+def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict]:
+    conversations = {
+        item.conversation_id for item in sim.bus.conversations.values() if item.cargo_id == cargo_id
+    }
+    offered: set[str] = set()
+    rows = []
+    for message in sim.bus.messages.values():
+        if message.conversation_id not in conversations or message.sim_at is None:
+            continue
+        envelope = message.envelope or {}
+        kind = envelope.get("type")
+        text = _human(message.text)
+        short = text
+        if kind == "offer" and message.conversation_id not in offered:
+            short = f"Ставка {_money(envelope['rate_rub'])} ₽."
+            offered.add(message.conversation_id)
+        rows.append(
+            {
+                "id": message.message_id,
+                "sim_at": message.sim_at.isoformat(),
+                "type": "message",
+                "companies": [message.sender, message.recipient],
+                "title": f"{message.sender} → {message.recipient}: {text}",
+                "detail": {
+                    "cargo_id": cargo_id,
+                    "kind": kind,
+                    "offer_id": envelope.get("offer_id"),
+                    "sender": message.sender,
+                    "recipient": message.recipient,
+                    "conversation_id": message.conversation_id,
+                },
+                "card_title": f"{message.sender} → {message.recipient}: {short}",
+            }
+        )
+    return rows
+
+
+def _card_title(row: dict) -> str:
+    """Строка журнала в карточке: груз, маршрут и слово «груз» уже в шапке."""
+    detail = row["detail"]
+    if row["type"] == "cargo" and "previous_price_rub" in detail:
+        return f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+    if row["type"] == "cargo" and detail.get("state"):
+        # Хвост после «Груз C-… код→код: » — состояние и то, что запись к нему добавляет (например, прибыль).
+        head = f"Груз {detail['cargo_id']} {detail.get('origin')}→{detail.get('dest')}: "
+        text = row["title"][len(head) :] if row["title"].startswith(head) else label(detail["state"])
+        return text[:1].upper() + text[1:]
+    if row["type"] == "truck":
+        text = f"{detail['truck_id']} {label(detail['state'])}"
+        if detail.get("empty_from") and detail.get("origin"):
+            text += f", порожний перегон {detail['empty_from']} → {detail['origin']}"
+        if detail.get("pickup_at"):
+            text += f", подача {_when(detail['pickup_at'])}"
+        if detail["state"] == "free" and detail.get("city"):
+            text += f" · {detail['city']}"
+        return text
+    if row["type"] == "profit":
+        return f"Прибыль {detail['company_id']}: {detail['profit_rub']} ₽"
+    return row["title"]
 
 
 def _messages(sim: WorldSim, conversation_id: str):
