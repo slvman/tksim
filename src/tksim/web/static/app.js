@@ -33,8 +33,6 @@ const STATE_RU = {
   decline: "отказ",
   scheduled: "назначение",
   release: "снятие",
-  status: "статус",
-  picked_up: "погрузка",
   to_pickup: "подгон",
   unloading: "выгрузка",
 };
@@ -65,9 +63,6 @@ const DETAIL_RU = {
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
-  sender: "от кого",
-  recipient: "кому",
-  status: "статус",
   role: "роль",
   revenue_rub: "выручка, ₽",
   cost_rub: "себестоимость / ставка ТК, ₽",
@@ -724,11 +719,13 @@ function openEvent(row) {
   eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
+    if (key === "conversation_id") continue;
     const wrap = document.createElement("div");
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
     const desc = document.createElement("dd");
     desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : (isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value)));
+    if (key === "cargo_id" && value) desc.replaceChildren(cargoLink(value));
     wrap.append(term, desc);
     eventDetail.append(wrap);
   }
@@ -736,7 +733,20 @@ function openEvent(row) {
   const cargoId = row.detail && row.detail.cargo_id;
   cargoButton.hidden = !cargoId;
   cargoButton.onclick = () => openCargo(cargoId);
+  const threadButton = document.querySelector("#event-thread");
+  const conversationId = row.detail && row.detail.conversation_id;
+  threadButton.hidden = !conversationId;
+  threadButton.onclick = () => openThread(conversationId);
   if (!dialog.open) dialog.showModal();
+}
+
+function cargoLink(cargoId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish";
+  button.textContent = cargoId;
+  button.addEventListener("click", () => openCargo(cargoId));
+  return button;
 }
 
 function fillSelect(select, blankLabel, pairs) {
@@ -880,7 +890,7 @@ async function loadCargo(cargoId) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "linkish";
-    button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
+    button.textContent = `${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}`;
     button.addEventListener("click", () => openEvent(row));
     item.append(button);
     return item;

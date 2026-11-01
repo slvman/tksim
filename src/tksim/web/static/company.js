@@ -17,8 +17,6 @@ const STATE_RU = {
   released: "снято",
   own_fleet: "свой парк",
   carriage: "перевозка",
-  picked_up: "погрузка",
-  status: "статус",
   no_truck: "нет машины",
   late: "не успеть к погрузке",
   low_rate: "низкая ставка",
@@ -55,9 +53,6 @@ const DETAIL_RU = {
   city: "город",
   company_id: "компания",
   conversation_id: "диалог",
-  sender: "от кого",
-  recipient: "кому",
-  status: "статус",
   role: "роль",
   revenue_rub: "выручка, ₽",
   cost_rub: "себестоимость / ставка ТК, ₽",
@@ -346,12 +341,14 @@ function openEvent(row) {
   const detail = document.querySelector("#event-detail");
   detail.replaceChildren();
   for (const [key, value] of Object.entries(row.detail || {})) {
+    if (key === "conversation_id") continue;
     const wrap = document.createElement("div");
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;
     const dd = document.createElement("dd");
     dd.textContent = isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value));
     if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
+    if (key === "cargo_id" && value) dd.replaceChildren(cargoLink(value));
     wrap.append(dt, dd);
     detail.append(wrap);
   }
@@ -359,7 +356,20 @@ function openEvent(row) {
   const cargoId = row.detail && row.detail.cargo_id;
   cargoBtn.hidden = !cargoId;
   cargoBtn.onclick = () => cargoId && openCargo(cargoId);
+  const threadBtn = document.querySelector("#event-thread");
+  const conversationId = row.detail && row.detail.conversation_id;
+  threadBtn.hidden = !conversationId;
+  threadBtn.onclick = () => conversationId && openThread(conversationId);
   if (!dialog.open) dialog.showModal();
+}
+
+function cargoLink(cargoId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish";
+  button.textContent = cargoId;
+  button.addEventListener("click", () => openCargo(cargoId));
+  return button;
 }
 
 function chatText(text) {
@@ -424,11 +434,11 @@ function pollsBlock(card, open) {
   return block;
 }
 
-async function openCargo(cargoId) {
+async function loadCargo(cargoId) {
   const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
   const response = await fetch(`/api/cargos/${encodeURIComponent(cargoId)}`);
-  if (!response.ok) return;
+  if (!response.ok) return false;
   const card = await response.json();
   document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · видимость ${card.visibility.join(", ")}`;
@@ -461,12 +471,17 @@ async function openCargo(cargoId) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "linkish";
-      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
+      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.card_title || row.title)}`;
       button.addEventListener("click", () => openEvent(row));
       item.append(button);
       return item;
     }),
   );
+  return true;
+}
+
+async function openCargo(cargoId) {
+  if (!(await loadCargo(cargoId))) return;
   if (threadDialog.open) threadDialog.close();
   if (dialog.open) dialog.close();
   if (!cargoDialog.open) cargoDialog.showModal();
@@ -487,7 +502,7 @@ const stream = new EventSource("/api/stream");
 stream.onmessage = () => {
   refresh().then(() => {
     if (openThreadId && threadDialog.open) openThread(openThreadId);
-    if (openCargoId && cargoDialog.open) openCargo(openCargoId);
+    if (openCargoId && cargoDialog.open) loadCargo(openCargoId);
   });
 };
 

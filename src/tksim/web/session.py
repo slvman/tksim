@@ -33,6 +33,8 @@ class LiveSession:
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict] = []
         self._seq = 0
+        self._cargo_rows: dict[str, list[dict]] = {}
+        self._indexed_seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
         self._thread_rows: dict[tuple[str, str, str], int] = {}
@@ -51,6 +53,7 @@ class LiveSession:
         with self._lock:
             self.sim.tick(real_seconds)
             self._capture()
+            self._index_cargo_rows()
 
     def step(self) -> bool:
         with self._lock:
@@ -58,6 +61,7 @@ class LiveSession:
             self.engine.pause()
             moved = self.sim.step()
             self._capture()
+            self._index_cargo_rows()
             if not was_paused:
                 self._append("clock", [], "Пауза", {"paused": True})
             return moved
@@ -88,8 +92,21 @@ class LiveSession:
 
     def cargo(self, cargo_id: str) -> dict | None:
         with self._lock:
-            events = [item for item in self.journal if item["detail"].get("cargo_id") == cargo_id]
-            return cargo_card(self.sim, cargo_id, events)
+            self._index_cargo_rows()
+            return cargo_card(self.sim, cargo_id, list(self._cargo_rows.get(cargo_id, [])))
+
+    def _index_cargo_rows(self) -> None:
+        """Записи по грузу для карточки: общий журнал режется до 2000 и схлопывает переписку."""
+        fresh = []
+        for item in reversed(self.journal):
+            if item["id"] <= self._indexed_seq:
+                break
+            fresh.append(item)
+        for item in reversed(fresh):
+            cargo_id = item["detail"].get("cargo_id")
+            if cargo_id:
+                self._cargo_rows.setdefault(cargo_id, []).append(item)
+        self._indexed_seq = self._seq
 
     def company(self, company_id: str) -> dict | None:
         with self._lock:
@@ -238,6 +255,7 @@ class LiveSession:
                     "truck_id": offer.truck_id,
                     "forwarder_id": offer.forwarder_id,
                     "carrier_id": offer.carrier_id,
+                    "conversation_id": offer.conversation_id,
                 },
                 thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
             )
@@ -298,23 +316,6 @@ class LiveSession:
                 },
             )
             self._truck_state[truck.truck_id] = truck.state
-        for event in self.sim.status_events:
-            self._append(
-                "status",
-                [event.carrier_id, event.forwarder_id],
-                f"A2A {label(event.status)} · {event.deal_id}",
-                {
-                    "cargo_id": event.cargo_id,
-                    "deal_id": event.deal_id,
-                    "status": event.status,
-                    "offer_id": event.offer_id,
-                    "conversation_id": event.conversation_id,
-                    "sender": event.carrier_id,
-                    "recipient": event.forwarder_id,
-                },
-                sim_at=event.sim_at,
-            )
-        self.sim.status_events.clear()
 
     def _append(
         self,
