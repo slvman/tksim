@@ -28,6 +28,7 @@ class City:
     lon: float
     demand_weight: float
     timezone: str
+    name_in: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +225,7 @@ def _cities(raw: dict) -> tuple[City, ...]:
                 lon=lon,
                 demand_weight=weight,
                 timezone=timezone,
+                name_in=str(row.get("name_in") or ""),
             )
         )
     return tuple(cities)
