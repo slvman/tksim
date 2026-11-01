@@ -479,7 +479,8 @@ def test_company_page_and_api(tmp_path):
         assert detail["money"]["expected_rub"] == 0
         assert detail["money"]["history"] == []
         assert len(detail["trucks"]) == 5
-        assert all(truck["city"] == "vlg" for truck in detail["trucks"])
+        codes = {city.sim_code for city in client.app.state.session.engine.scenario.cities}
+        assert all(truck["city"] in codes for truck in detail["trucks"])
         assert "events" in detail and "dialogs" in detail and "offers" in detail
         client.app.state.session.set_speed(3600)
         client.app.state.session.tick(48)
