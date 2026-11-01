@@ -2,9 +2,11 @@
 
 import tempfile
 from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tksim.rates.snapshot import open_default_provider
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
 from tksim.world.movement import movement_elapsed_seconds
@@ -18,6 +20,15 @@ NIGHT_END = time(6, 0)
 
 def _elapsed(start: datetime, end: datetime) -> float:
     return movement_elapsed_seconds(start, end, night_start=NIGHT_START, night_end=NIGHT_END)
+
+
+def _force_rates_dir(monkeypatch, directory: Path) -> None:
+    """Источник ставок из каталога теста, не из содержимого репо data/."""
+    directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        "tksim.web.session.open_default_provider",
+        lambda: open_default_provider(directory),
+    )
 
 
 def test_daytime_window_skips_night():
@@ -41,7 +52,9 @@ def test_second_launch_starts_clean(tmp_path, monkeypatch):
         assert client.get("/api/state").json()["clock"]["sim_now"] == START
 
 
-def test_state_lists_world(tmp_path):
+def test_state_lists_world(tmp_path, monkeypatch):
+    # Пустой каталог → демо-ставки; не зависит от data/average_prices_*.json в репо.
+    _force_rates_dir(monkeypatch, tmp_path / "empty-rates")
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         health = client.get("/health")
@@ -96,6 +109,68 @@ def test_state_lists_world(tmp_path):
             assert "lat" not in truck
             for segment in truck["segments"]:
                 assert "lat" not in segment
+
+
+def test_state_with_average_prices_snapshot(tmp_path, monkeypatch):
+    """Режим со снимком ATI: лишние направления (СПб) не ломают дашборд."""
+    from tksim.rates.snapshot import SnapshotRateProvider, data_dir, latest_snapshot_path
+
+    path = latest_snapshot_path(data_dir())
+    if path is None:
+        # Без файла в data/ — мини-снимок в tmp (как в test_rates_snapshot).
+        import json
+
+        doc = {
+            "demo": False,
+            "source": "average_prices",
+            "vat_basis": "without_vat",
+            "body_type": "tent",
+            "tonnage_t": 20,
+            "captured_on": "2026-11-01",
+            "lanes": [
+                {
+                    "from_city_id": 3611,
+                    "to_city_id": 80,
+                    "average_rub_per_km": 50,
+                    "upper_rub_per_km": 55,
+                    "bottom_rub_per_km": 45,
+                    "average_rub": 35500,
+                    "distance_km": 710,
+                },
+                # «СПб» (ati id 1) — лишнее для 9 городов сценария.
+                {
+                    "from_city_id": 1,
+                    "to_city_id": 3611,
+                    "average_rub_per_km": 40,
+                    "upper_rub_per_km": 44,
+                    "bottom_rub_per_km": 36,
+                    "average_rub": 28000,
+                    "distance_km": 700,
+                },
+            ],
+            "missing": [],
+            "note": "test",
+            "volume_m3": 82,
+        }
+        snap = tmp_path / "rates-snap"
+        snap.mkdir()
+        (snap / "average_prices_2026-11-01.json").write_text(json.dumps(doc), encoding="utf-8")
+        _force_rates_dir(monkeypatch, snap)
+    else:
+        _force_rates_dir(monkeypatch, data_dir())
+        assert isinstance(open_default_provider(data_dir()), SnapshotRateProvider)
+
+    app = create_app(db_path=tmp_path / "snap.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        state = client.get("/api/state").json()
+        assert state["rates"] == "average_prices"
+        assert state["rates_captured_on"] == "2026-11-01"
+        assert "снимок ATI" in state["rates_label"]
+        assert "spb" not in {city["code"] for city in state["cities"]}
+        client.app.state.session.tick(8)
+        later = client.get("/api/state").json()
+        assert later["clock"]["sim_now"] != START
+        assert isinstance(later["cargos"], list)
 
 
 def test_speed_presets_and_pause_freeze_clock(tmp_path):
