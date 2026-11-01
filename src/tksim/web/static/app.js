@@ -400,7 +400,7 @@ function cityTip(city) {
     }
     for (const [id, count] of rows) {
       const line = document.createElement("div");
-      line.textContent = `${id === "shared" ? label("shared") : companyById.get(id)?.name || id}: ${count}`;
+      line.textContent = `${id === "shared" ? DETAIL_RU.shared : companyById.get(id)?.name || id}: ${count}`;
       box.append(line);
     }
   };
@@ -561,8 +561,13 @@ function renderMapStructure() {
       let marker = cityMarkers.get(city.code);
       if (!marker) {
         // Интерактивен только ради подсказки; попапа и обработчиков клика нет.
-        marker = L.marker([city.lat, city.lon], { icon, keyboard: false, bubblingMouseEvents: true });
-        marker.bindTooltip(cityTip(city), { direction: "top", offset: [0, -14], className: "city-tip" });
+        marker = L.marker([city.lat, city.lon], {
+          icon,
+          keyboard: false,
+          bubblingMouseEvents: true,
+          zIndexOffset: 1000,
+        });
+        marker.bindTooltip(cityTip(city), { direction: "auto", offset: [22, 0], className: "city-tip" });
         cityMarkers.set(city.code, marker);
         cityLayer.addLayer(marker);
       } else {
