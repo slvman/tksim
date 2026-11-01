@@ -46,17 +46,19 @@ class Policy:
     return_min_profit_pct: float
     round_min_profit_pct: float
     instant_accept_profit_pct: float
-    hold_min: int
     forwarder_collect_min: int
     carrier_offer_window_min: int
     carrier_offer_window_max: int
     open_dialogs_max: int
     forwarder_collect_floor_real_s: int
-    hold_floor_real_s: int
     cost_factor: float
     margin_cut_after_min: int
     margin_cut_points: float
     next_round_hours: int
+    forwarder_deal_wait_min: int = 20
+    forwarder_deal_wait_floor_real_s: int = 10
+    carrier_stall_max_min: int = 40
+    carrier_stall_floor_real_s: int = 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +256,17 @@ def _policy(raw: dict) -> Policy:
     window_max = int(row["carrier_offer_window_max"])
     if window_min < 0 or window_max < window_min:
         raise ScenarioError("carrier offer window is invalid")
+    defaults = Policy.__dataclass_fields__
+    # Старые сценарии без этих ключей грузятся со значениями по умолчанию; hold_* больше не читаются.
+    timeouts = {
+        key: _optional_int(row, key, defaults[key].default, minimum=minimum)
+        for key, minimum in (
+            ("forwarder_deal_wait_min", 1),
+            ("forwarder_deal_wait_floor_real_s", 0),
+            ("carrier_stall_max_min", 1),
+            ("carrier_stall_floor_real_s", 0),
+        )
+    }
     return Policy(
         margin_pct=float(row["margin_pct"]),
         margin_floor_pct=float(row["margin_floor_pct"]),
@@ -264,18 +277,24 @@ def _policy(raw: dict) -> Policy:
         return_min_profit_pct=float(row["return_min_profit_pct"]),
         round_min_profit_pct=float(row["round_min_profit_pct"]),
         instant_accept_profit_pct=float(row["instant_accept_profit_pct"]),
-        hold_min=int(row["hold_min"]),
         forwarder_collect_min=int(row["forwarder_collect_min"]),
         carrier_offer_window_min=window_min,
         carrier_offer_window_max=window_max,
         open_dialogs_max=int(row["open_dialogs_max"]),
         forwarder_collect_floor_real_s=int(row["forwarder_collect_floor_real_s"]),
-        hold_floor_real_s=int(row["hold_floor_real_s"]),
         cost_factor=_positive_float(row["cost_factor"], "policy.cost_factor"),
         margin_cut_after_min=int(row["margin_cut_after_min"]),
         margin_cut_points=float(row["margin_cut_points"]),
         next_round_hours=int(row["next_round_hours"]),
+        **timeouts,
     )
+
+
+def _optional_int(row: dict, key: str, default: int, *, minimum: int) -> int:
+    value = row.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ScenarioError(f"policy.{key} must be an integer >= {minimum}")
+    return value
 
 
 def _companies(raw: dict, cities: dict[str, City], policy: Policy) -> tuple[Company, ...]:

@@ -44,17 +44,22 @@ home_min_profit_pct = 10
 return_min_profit_pct = 5
 round_min_profit_pct = 10
 instant_accept_profit_pct = 15
-hold_min = 60
 forwarder_collect_min = 30
 carrier_offer_window_min = 0
 carrier_offer_window_max = 20
 open_dialogs_max = 10
 forwarder_collect_floor_real_s = 20
-hold_floor_real_s = 40
 cost_factor = 1.0
 margin_cut_after_min = 30
 margin_cut_points = 10
 next_round_hours = 2
+# Брони до сделки нет: машина бронируется, когда ТК подтвердило перевозку по предложению сделки.
+# Сколько экспедитор ждёт ответа на предложение сделки, прежде чем предложить следующему готовому ТК.
+forwarder_deal_wait_min = 20
+forwarder_deal_wait_floor_real_s = 10
+# Сколько ТК может молчать по предложению сделки, доводя более выгодную сделку на ту же машину.
+carrier_stall_max_min = 40
+carrier_stall_floor_real_s = 20
 
 [cargo]
 carrier_per_day = 1.0

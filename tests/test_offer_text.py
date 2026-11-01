@@ -68,10 +68,33 @@ def test_follow_up_offers_carry_only_the_change(scenario: Scenario, tmp_path) ->
 def test_replies_have_no_offer_ids(scenario: Scenario, tmp_path) -> None:
     sim = _run(scenario, tmp_path)
     seen = set()
+    kinds = {"ready", "decline", "propose_deal", "deal_confirm", "scheduled", "release"}
     for message in sim.bus.messages.values():
-        if message.envelope and message.envelope.get("type") in {"accept", "decline", "confirm", "release"}:
+        if message.envelope and message.envelope.get("type") in kinds:
             text = _human(message.text)
             assert message.envelope["offer_id"] not in text
             assert parse(message.text) == message.envelope
             seen.add(message.envelope["type"])
-    assert {"accept", "decline"} <= seen
+    assert {"ready", "decline", "propose_deal", "deal_confirm", "scheduled"} <= seen
+
+
+def test_booking_dialog_texts(scenario: Scenario, tmp_path) -> None:
+    sim = _run(scenario, tmp_path)
+    by_type = defaultdict(list)
+    for message in sim.bus.messages.values():
+        if message.envelope:
+            by_type[message.envelope["type"]].append(message)
+    for message in by_type["ready"]:
+        envelope = message.envelope
+        assert _human(message.text).startswith(f"Готов, машина {envelope['truck_id']}, подача ")
+        assert {"truck_id", "eta_pickup", "rate_rub"} <= set(envelope)
+    for message in by_type["propose_deal"]:
+        assert _human(message.text) == f"Предлагаю заключить сделку по ставке {_money(message.envelope['rate_rub'])} ₽."
+    for message in by_type["deal_confirm"]:
+        assert _human(message.text).startswith("Подтверждаю перевозку")
+    for message in by_type["scheduled"]:
+        deal_id = message.envelope["deal_id"]
+        assert _human(message.text) == f"Рейс назначен, сделка {deal_id}."
+        assert any(deal.deal_id == deal_id for deal in sim.deals.values())
+    for message in by_type["release"]:
+        assert _human(message.text) == "Снимаю."
