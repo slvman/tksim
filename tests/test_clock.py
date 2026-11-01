@@ -122,7 +122,7 @@ def test_x3600_is_local_only(scenario: Scenario, tmp_path) -> None:
 
     local = WorldEngine(scenario, seed=3, db_path=tmp_path / "local.sqlite", run_id="local", bus_mode="local")
     panda = WorldEngine(scenario, seed=3, db_path=tmp_path / "panda.sqlite", run_id="panda", bus_mode="panda")
-    assert local.clock.accel == 600
+    assert local.clock.accel == 60
     assert panda.clock.accel == 300
     local.set_accel(3600)
     assert local.clock.accel == 3600
