@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from tksim.rates.snapshot import open_default_provider
+from tksim.sim.runner import _money
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
 from tksim.world.movement import movement_elapsed_seconds
@@ -267,7 +268,13 @@ def test_dialogs_and_cargo_card(tmp_path):
         ]
         assert bumps
         assert bumps[0]["detail"]["price_rub"] > bumps[0]["detail"]["previous_price_rub"]
-        assert "ставка" in bumps[0]["title"] and "→" in bumps[0]["title"]
+        head = bumps[0]
+        detail = head["detail"]
+        assert "ставка" not in head["title"]
+        assert head["title"] == (
+            f"Груз {detail['cargo_id']} {detail['origin']}→{detail['dest']}: "
+            f"{_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+        )
         raised = client.get(f"/api/cargos/{bumps[0]['detail']['cargo_id']}").json()
         assert any("previous_price_rub" in event["detail"] for event in raised["events"])
 
