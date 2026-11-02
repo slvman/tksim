@@ -10,8 +10,13 @@ from tksim.world.engine import WorldEngine
 
 
 def home_start(scenario: Scenario) -> Scenario:
-    """Сценарий, где машины стартуют в доме своей ТК: тестам логики нужна известная расстановка."""
-    return replace(scenario, policy=replace(scenario.policy, start_trucks="home"))
+    """Машины в доме ТК; себестоимость в тестах логики равна средней (коэффициент 1).
+
+    Боевой scenario.toml задаёт cost_factor 0,85 у каждой компании. Здесь коэффициент 1,
+    чтобы пороги в рублях не зависели от этого числа.
+    """
+    companies = tuple(replace(company, cost_factor=1.0) for company in scenario.companies)
+    return replace(scenario, policy=replace(scenario.policy, start_trucks="home"), companies=companies)
 
 
 @pytest.fixture(scope="session")
