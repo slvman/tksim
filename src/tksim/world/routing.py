@@ -1,11 +1,11 @@
-"""Длительность рейса: километры сценария и дневное окно, ночь пропускается."""
+"""Длительность рейса: километры сценария за рабочие часы дня."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from tksim.scenario import Scenario
-from tksim.world.movement import add_movement, movement_seconds
+from tksim.world.movement import add_movement, add_work, movement_seconds
 
 
 def travel_seconds(scenario: Scenario, origin: str, dest: str) -> int:
@@ -19,10 +19,11 @@ def arrive_at(scenario: Scenario, depart: datetime, origin: str, dest: str) -> d
     return add_movement(
         depart,
         travel_seconds(scenario, origin, dest),
-        night_start=scenario.night_start,
-        night_end=scenario.night_end,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
     )
 
 
-def service_hours(scenario: Scenario) -> tuple[timedelta, timedelta]:
-    return timedelta(hours=scenario.load_hours), timedelta(hours=scenario.unload_hours)
+def add_hours(scenario: Scenario, moment: datetime, hours: float) -> datetime:
+    """Погрузка и выгрузка длятся рабочие часы и перескакивают конец дня."""
+    return add_work(moment, hours * 3600, day_start=scenario.day_start, day_end=scenario.day_end)

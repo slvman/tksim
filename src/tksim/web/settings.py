@@ -28,8 +28,9 @@ class SettingsError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class SystemSettings:
-    night_start: str
-    night_end: str
+    day_start: str
+    day_end: str
+    dialog_cutoff_min: int
     default_local: int
     km_per_day: int
     load_hours: int
@@ -57,8 +58,9 @@ class SystemSettings:
     def from_scenario(cls, scenario: Scenario) -> SystemSettings:
         cargo = scenario.cargo
         return cls(
-            night_start=scenario.night_start.strftime("%H:%M"),
-            night_end=scenario.night_end.strftime("%H:%M"),
+            day_start=scenario.day_start.strftime("%H:%M"),
+            day_end=scenario.day_end.strftime("%H:%M"),
+            dialog_cutoff_min=scenario.dialog_cutoff_min,
             default_local=scenario.speed.default_local,
             km_per_day=scenario.km_per_day,
             load_hours=scenario.load_hours,
@@ -88,16 +90,24 @@ class SystemSettings:
         if not isinstance(payload, dict):
             raise SettingsError("Ожидается объект JSON")
         data = cast(dict[str, Any], payload)
-        night = _object(data, "night", "Ночь")
+        day = _object(data, "day", "День")
         speed = _object(data, "speed", "Скорость")
         movement = _object(data, "movement", "Движение")
         policy = _object(data, "policy", "Диалоги")
         cargo = _object(data, "cargo", "Грузы")
         journal = _object(data, "journal", "Журнал")
-        night_start = _hhmm(_need(night, "start", "Начало ночи"), "Начало ночи")
-        night_end = _hhmm(_need(night, "end", "Конец ночи"), "Конец ночи")
-        if night_start == night_end:
-            raise SettingsError("Ночь: начало и конец совпадают, длина дня 0")
+        day_start = _hhmm(_need(day, "start", "Начало дня"), "Начало дня")
+        day_end = _hhmm(_need(day, "end", "Конец дня"), "Конец дня")
+        if day_end <= day_start:
+            raise SettingsError("День: конец не позже начала, длина дня 0")
+        dialog_cutoff_min = _non_negative_int(
+            _need(day, "dialog_cutoff_min", "Не начинать диалог за, минут"),
+            "Не начинать диалог за, минут",
+        )
+        start_minutes = int(day_start[:2]) * 60 + int(day_start[3:5])
+        end_minutes = int(day_end[:2]) * 60 + int(day_end[3:5])
+        if dialog_cutoff_min * 60 >= (end_minutes - start_minutes) * 60:
+            raise SettingsError("Пауза диалогов покрывает весь рабочий день")
         default_local = _preset(
             _need(speed, "default_local", "Скорость по умолчанию"),
             presets,
@@ -120,8 +130,9 @@ class SystemSettings:
         if not isinstance(start_trucks, str) or start_trucks not in START_TRUCKS:
             raise SettingsError("Расстановка машин: нужно random или home")
         return cls(
-            night_start=night_start,
-            night_end=night_end,
+            day_start=day_start,
+            day_end=day_end,
+            dialog_cutoff_min=dialog_cutoff_min,
             default_local=default_local,
             km_per_day=_positive_int(_need(movement, "km_per_day", "Километров в сутки"), "Километров в сутки"),
             load_hours=_positive_int(_need(movement, "load_hours", "Погрузка, часы"), "Погрузка, часы"),
@@ -175,7 +186,11 @@ class SystemSettings:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "night": {"start": self.night_start, "end": self.night_end},
+            "day": {
+                "start": self.day_start,
+                "end": self.day_end,
+                "dialog_cutoff_min": self.dialog_cutoff_min,
+            },
             "speed": {"default_local": self.default_local},
             "movement": {
                 "km_per_day": self.km_per_day,
@@ -270,8 +285,9 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         companies=companies,
         cargo=cargo,
         speed=speed,
-        night_start=_clock(settings.night_start),
-        night_end=_clock(settings.night_end),
+        day_start=_clock(settings.day_start),
+        day_end=_clock(settings.day_end),
+        dialog_cutoff_min=settings.dialog_cutoff_min,
         km_per_day=settings.km_per_day,
         load_hours=settings.load_hours,
         unload_hours=settings.unload_hours,
@@ -296,6 +312,12 @@ def _need(row: dict[str, Any], key: str, label: str) -> Any:
 def _positive_int(value: Any, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise SettingsError(f"{label}: нужно целое число больше 0")
+    return value
+
+
+def _non_negative_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise SettingsError(f"{label}: нужно целое число от 0")
     return value
 
 

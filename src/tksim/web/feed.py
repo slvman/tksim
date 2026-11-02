@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 
 from tksim.bus.envelope import PREFIX
@@ -209,7 +209,10 @@ def _card_moment(sim: WorldSim, row: dict[str, Any], cargo: Cargo, plan: TripPla
     exact: datetime | None = {
         "new": cargo.created_at,
         "searching": datetime.fromisoformat(first_message) if first_message else None,
-        "expired": cargo.created_at + timedelta(days=sim.engine.scenario.cargo.expire_days),
+        "expired": sim._later(
+            cargo.created_at,
+            sim.engine.scenario.cargo.expire_days * sim.engine.scenario.day_seconds,
+        ),
         "loading": None if plan is None else plan.load_start,
         "in_transit": None if plan is None else plan.load_end,
         "delivered": None if plan is None else plan.unload_end,

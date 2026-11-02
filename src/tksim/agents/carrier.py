@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from tksim.agents.rules import (
@@ -138,7 +138,7 @@ class CarrierAgent:
                 policy.carrier_offer_window_min,
                 policy.carrier_offer_window_max,
             )
-            board = Board(until=now + timedelta(minutes=minutes))
+            board = Board(until=self.world._later(now, minutes * 60))
             self.world.boards[carrier_id] = board
             self.world._schedule(board.until, "collect", carrier_id)
         board.offer_ids.append(offer.offer_id)
@@ -210,7 +210,7 @@ class CarrierAgent:
         home = self.world._company(carrier_id).home_city
         now = self.world.engine.clock.now
         since = idle_since(self.world.engine, truck)
-        hours = max(0.0, (now - since).total_seconds() / 3600)
+        hours = self.world._elapsed(since, now) / 3600
         ordered = sorted(truck.bindings, key=lambda binding: (binding.end, binding.cargo_id))
         away = away_tail([binding.dest for binding in ordered], home)
         return carrier_margin(
@@ -437,7 +437,7 @@ class CarrierAgent:
             return False
         policy = self.world._company(carrier_id).policy
         seconds = self.world._deadline(policy.carrier_stall_max_min, policy.carrier_stall_floor_real_s)
-        offer.stall_until = self.world.engine.clock.now + timedelta(seconds=seconds)
+        offer.stall_until = self.world._later(self.world.engine.clock.now, seconds)
         self.world.stalled.add(offer.offer_id)
         self.world._schedule(offer.stall_until, "stall", offer.offer_id)
         return True

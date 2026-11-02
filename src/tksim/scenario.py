@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from tksim.world.clock import SPEED_PRESETS, ensure_msk
-from tksim.world.movement import day_length_seconds
+from tksim.world.movement import clock_seconds, day_length_seconds, in_work
 
 START_TRUCKS = ("random", "home")
 
@@ -133,8 +133,9 @@ class Scenario:
     flags: Flags
     clock_start: datetime
     tick_seconds: float
-    night_start: time
-    night_end: time
+    day_start: time
+    day_end: time
+    dialog_cutoff_min: int
     km_per_day: int
     load_hours: int
     unload_hours: int
@@ -159,7 +160,7 @@ class Scenario:
 
     @property
     def day_seconds(self) -> int:
-        return day_length_seconds(self.night_start, self.night_end)
+        return day_length_seconds(self.day_start, self.day_end)
 
 
 def scenario_path() -> Path:
@@ -179,6 +180,14 @@ def load_scenario(path: Path | None = None) -> Scenario:
     cargo = _cargo(raw)
     if not 1 <= cargo.shared_min <= cargo.shared_max <= len(companies):
         raise ScenarioError("cargo.shared_min..shared_max must fit the number of companies")
+    day_start = _hhmm(raw["day"]["start"], "day.start")
+    day_end = _hhmm(raw["day"]["end"], "day.end")
+    if clock_seconds(day_end) <= clock_seconds(day_start):
+        raise ScenarioError("day.end must be after day.start")
+    dialog_cutoff_min = _dialog_cutoff(raw, day_start, day_end)
+    clock_start = _clock_start(raw)
+    if not in_work(clock_start, day_start, day_end):
+        raise ScenarioError("clock.start must fall inside the work day")
     return Scenario(
         path=source,
         scenario_hash=hashlib.sha256(raw_bytes).hexdigest(),
@@ -190,10 +199,11 @@ def load_scenario(path: Path | None = None) -> Scenario:
         cargo=cargo,
         speed=_speed(raw),
         flags=_flags(raw),
-        clock_start=_clock_start(raw),
+        clock_start=clock_start,
         tick_seconds=_tick_seconds(raw),
-        night_start=_hhmm(raw["night"]["start"], "night.start"),
-        night_end=_hhmm(raw["night"]["end"], "night.end"),
+        day_start=day_start,
+        day_end=day_end,
+        dialog_cutoff_min=dialog_cutoff_min,
         km_per_day=_positive_int(raw["movement"]["km_per_day"], "movement.km_per_day"),
         load_hours=_positive_int(raw["movement"]["load_hours"], "movement.load_hours"),
         unload_hours=_positive_int(raw["movement"]["unload_hours"], "movement.unload_hours"),
@@ -468,6 +478,15 @@ def _flags(raw: dict[str, Any]) -> Flags:
         subcontract=bool(row["subcontract"]),
         reposition_empty=bool(row["reposition_empty"]),
     )
+
+
+def _dialog_cutoff(raw: dict[str, Any], day_start: time, day_end: time) -> int:
+    value = raw["day"]["dialog_cutoff_min"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ScenarioError("day.dialog_cutoff_min must be a non-negative integer")
+    if value * 60 >= day_length_seconds(day_start, day_end):
+        raise ScenarioError("day.dialog_cutoff_min covers the whole work day")
+    return value
 
 
 def _clock_start(raw: dict[str, Any]) -> datetime:

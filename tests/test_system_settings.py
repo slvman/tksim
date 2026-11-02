@@ -133,7 +133,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         current = client.get("/api/settings")
         assert current.status_code == 200
         body = current.json()
-        assert body["night"] == {"start": "22:00", "end": "06:00"}
+        assert body["day"] == {"start": "08:00", "end": "18:00", "dialog_cutoff_min": 20}
         assert body["speed"]["default_local"] == 60
         assert body["movement"] == {"km_per_day": 600, "load_hours": 3, "unload_hours": 3}
         assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
@@ -172,7 +172,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
             for index in range(10)
         ]
 
-        body["night"] = {"start": "21:00", "end": "05:00"}
+        body["day"] = {"start": "07:00", "end": "19:00", "dialog_cutoff_min": 30}
         body["movement"] = {"km_per_day": 480, "load_hours": 4, "unload_hours": 2}
         body["policy"] = {"open_dialogs_max": 7, "start_trucks": "home"}
         body["cargo"].update(
@@ -203,8 +203,9 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert scenario.km_per_day == 480
         assert scenario.load_hours == 4
         assert scenario.unload_hours == 2
-        assert scenario.night_start.strftime("%H:%M") == "21:00"
-        assert scenario.night_end.strftime("%H:%M") == "05:00"
+        assert scenario.day_start.strftime("%H:%M") == "07:00"
+        assert scenario.day_end.strftime("%H:%M") == "19:00"
+        assert scenario.dialog_cutoff_min == 30
         assert scenario.policy.open_dialogs_max == 7
         assert scenario.policy.start_trucks == "home"
         assert all(
@@ -231,8 +232,9 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert [(stream.salt, stream.next_at) for stream in session.sim.generator._streams] == streams_before
         assert {truck_id: truck.city for truck_id, truck in session.engine.trucks.items()} == cities_before
         clock = client.get("/api/state").json()["clock"]
-        assert clock["night_start"] == "21:00"
-        assert clock["night_end"] == "05:00"
+        assert clock["day_start"] == "07:00"
+        assert clock["day_end"] == "19:00"
+        assert clock["dialog_cutoff_min"] == 30
         assert clock["accel"] == 60
         assert client.get("/api/state").json()["journal_query_limit"] == 15
         assert len(client.get("/api/events").json()) == 2
@@ -250,7 +252,10 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
         assert session.engine.scenario.km_per_day == 480
 
-        denied = client.post("/api/settings", json={**body, "night": {"start": "21:00", "end": "21:00"}})
+        denied = client.post(
+            "/api/settings",
+            json={**body, "day": {"start": "09:00", "end": "09:00", "dialog_cutoff_min": 20}},
+        )
         assert denied.status_code == 422
         assert "длина дня" in denied.json()["detail"]
         assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"

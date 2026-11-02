@@ -1,7 +1,7 @@
 const MSK = 3 * 60 * 60 * 1000;
-// До первого снимка — ночь сценария. Дальше границы приходят в clock.night_*.
-let nightStartSec = 22 * 3600;
-let nightEndSec = 6 * 3600;
+// До первого снимка — рабочий день сценария. Дальше границы приходят в clock.day_*.
+let dayStartSec = 8 * 3600;
+let dayEndSec = 18 * 3600;
 
 const clockEl = document.querySelector("#clock");
 const speedsEl = document.querySelector("#speeds");
@@ -81,16 +81,34 @@ function clockParts(seconds) {
   };
 }
 
-function isNight(ms) {
+function inWork(ms) {
   const sod = sodSeconds(ms);
-  if (nightStartSec < nightEndSec) return sod >= nightStartSec && sod < nightEndSec;
-  return sod >= nightStartSec || sod < nightEndSec;
+  return sod >= dayStartSec && sod < dayEndSec;
 }
 
-function nextOpening(ms) {
+function openingOn(ms, extraDays) {
   const day = new Date(ms + MSK);
-  const end = clockParts(nightEndSec);
-  const opening = Date.UTC(
+  const start = clockParts(dayStartSec);
+  return Date.UTC(
+    day.getUTCFullYear(),
+    day.getUTCMonth(),
+    day.getUTCDate() + extraDays,
+    start.hour,
+    start.minute,
+    start.second,
+  ) - MSK;
+}
+
+function snapForward(ms) {
+  if (inWork(ms)) return ms;
+  const sod = sodSeconds(ms);
+  return openingOn(ms, sod >= dayEndSec ? 1 : 0);
+}
+
+function dayCloseOn(ms) {
+  const day = new Date(ms + MSK);
+  const end = clockParts(dayEndSec);
+  let close = Date.UTC(
     day.getUTCFullYear(),
     day.getUTCMonth(),
     day.getUTCDate(),
@@ -98,37 +116,45 @@ function nextOpening(ms) {
     end.minute,
     end.second,
   ) - MSK;
-  if (sodSeconds(ms) < nightEndSec) return opening;
-  return opening + 86400000;
+  if (close < ms) close += 86400000;
+  return close;
+}
+
+function addWorkMs(startMs, deltaMs) {
+  if (deltaMs <= 0) return startMs;
+  let cursor = sodSeconds(startMs) === dayEndSec ? openingOn(startMs, 1) : snapForward(startMs);
+  let left = deltaMs;
+  let guard = 0;
+  while (left > 0) {
+    guard += 1;
+    if (guard > 100000) break;
+    const close = dayCloseOn(cursor);
+    const room = close - cursor;
+    if (room <= 0) {
+      cursor = openingOn(close, 1);
+      continue;
+    }
+    const step = Math.min(left, room);
+    cursor += step;
+    left -= step;
+    if (left > 0) cursor = openingOn(cursor, 1);
+  }
+  return cursor;
 }
 
 function movementElapsed(startMs, endMs) {
   if (endMs <= startMs) return 0;
-  let cursor = startMs;
+  let cursor = sodSeconds(startMs) === dayEndSec ? openingOn(startMs, 1) : snapForward(startMs);
   let elapsed = 0;
   let guard = 0;
   while (cursor < endMs) {
     guard += 1;
     if (guard > 100000) break;
-    if (isNight(cursor)) {
-      const opening = nextOpening(cursor);
-      cursor = opening >= endMs ? endMs : opening;
-      continue;
-    }
-    const day = new Date(cursor + MSK);
-    const start = clockParts(nightStartSec);
-    let dayEnd = Date.UTC(
-      day.getUTCFullYear(),
-      day.getUTCMonth(),
-      day.getUTCDate(),
-      start.hour,
-      start.minute,
-      start.second,
-    ) - MSK;
-    if (dayEnd <= cursor) dayEnd += 86400000;
-    const stop = dayEnd >= endMs ? endMs : dayEnd;
-    elapsed += stop - cursor;
-    cursor = stop;
+    const close = dayCloseOn(cursor);
+    const stop = close >= endMs ? endMs : close;
+    if (stop > cursor) elapsed += stop - cursor;
+    if (stop >= endMs) break;
+    cursor = openingOn(close, 1);
   }
   return elapsed / 1000;
 }
@@ -137,7 +163,7 @@ function simNowMs() {
   if (!state) return Date.now();
   const anchor = Date.parse(state.clock.sim_now);
   if (state.clock.paused) return anchor;
-  return anchor + (performance.now() - anchorPerf) * state.clock.accel;
+  return addWorkMs(anchor, (performance.now() - anchorPerf) * state.clock.accel);
 }
 
 function cityOf(code) {
@@ -211,15 +237,15 @@ function applySnapshot(next, live = false) {
     return;
   }
   const previousNow = state ? state.clock.sim_now : null;
-  // Границы ночи из снимка. Разбор здесь, а не вызовом: тест карточки вырезает только эту функцию.
-  const nightStartMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.night_start || "");
-  const nightEndMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.night_end || "");
-  if (nightStartMatch && nightEndMatch) {
-    const nightStart = Number(nightStartMatch[1]) * 3600 + Number(nightStartMatch[2]) * 60;
-    const nightEnd = Number(nightEndMatch[1]) * 3600 + Number(nightEndMatch[2]) * 60;
-    if (nightStart !== nightEnd) {
-      nightStartSec = nightStart;
-      nightEndSec = nightEnd;
+  // Границы рабочего дня из снимка. Разбор здесь, а не вызовом: тест карточки вырезает только эту функцию.
+  const dayStartMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.day_start || "");
+  const dayEndMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.day_end || "");
+  if (dayStartMatch && dayEndMatch) {
+    const dayStart = Number(dayStartMatch[1]) * 3600 + Number(dayStartMatch[2]) * 60;
+    const dayEnd = Number(dayEndMatch[1]) * 3600 + Number(dayEndMatch[2]) * 60;
+    if (dayEnd > dayStart) {
+      dayStartSec = dayStart;
+      dayEndSec = dayEnd;
     }
   }
   state = next;

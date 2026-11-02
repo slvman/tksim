@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 import pytest
 
 from tksim.scenario import Scenario
 from tksim.world.clock import MSK, SPEED_PRESETS, SimClock
-from tksim.world.movement import add_movement, is_night, movement_seconds
+from tksim.world.movement import add_movement, in_work, movement_seconds
 
-START = datetime(2026, 11, 2, 6, 0, tzinfo=MSK)
+START = datetime(2026, 11, 2, 8, 0, tzinfo=MSK)
+DAY = {"day_start": time(8, 0), "day_end": time(18, 0)}
 
 
 def test_presets_are_the_ui_set() -> None:
@@ -22,7 +23,7 @@ def test_default_start_is_monday_morning_msk(scenario: Scenario) -> None:
 
 
 def test_segment_keeps_the_accel_that_was_in_force() -> None:
-    clock = SimClock(START, 60)
+    clock = SimClock(START, 60, **DAY)
     clock.advance_real(10)
     clock.set_accel(600)
     clock.advance_real(10)
@@ -31,7 +32,7 @@ def test_segment_keeps_the_accel_that_was_in_force() -> None:
 
 
 def test_pause_stops_accumulation_and_resume_continues() -> None:
-    clock = SimClock(START, 600)
+    clock = SimClock(START, 600, **DAY)
     clock.advance_real(1)
     clock.pause()
     frozen = clock.now
@@ -45,13 +46,13 @@ def test_pause_stops_accumulation_and_resume_continues() -> None:
 
 
 def test_unknown_accel_is_rejected() -> None:
-    clock = SimClock(START, 1)
+    clock = SimClock(START, 1, **DAY)
     with pytest.raises(ValueError):
         clock.set_accel(100)
 
 
 def test_clock_does_not_move_backwards() -> None:
-    clock = SimClock(START, 1)
+    clock = SimClock(START, 1, **DAY)
     clock.advance_real(5)
     with pytest.raises(ValueError):
         clock.jump_to(START)
@@ -68,34 +69,38 @@ def test_five_ticks_at_x1_are_one_sim_second(scenario: Scenario, tmp_path) -> No
     world.close()
 
 
-def test_night_is_22_to_06_and_movement_skips_it(scenario: Scenario) -> None:
-    assert scenario.night_start.isoformat(timespec="minutes") == "22:00"
-    assert scenario.night_end.isoformat(timespec="minutes") == "06:00"
-    assert scenario.day_seconds == 16 * 3600
-    assert is_night(datetime(2026, 11, 2, 21, 59, tzinfo=MSK), scenario.night_start, scenario.night_end) is False
-    assert is_night(datetime(2026, 11, 2, 22, 0, tzinfo=MSK), scenario.night_start, scenario.night_end) is True
-    assert is_night(datetime(2026, 11, 3, 5, 59, tzinfo=MSK), scenario.night_start, scenario.night_end) is True
-    assert is_night(datetime(2026, 11, 3, 6, 0, tzinfo=MSK), scenario.night_start, scenario.night_end) is False
+def test_workday_is_08_to_18_and_the_clock_jumps(scenario: Scenario) -> None:
+    assert scenario.day_start.isoformat(timespec="minutes") == "08:00"
+    assert scenario.day_end.isoformat(timespec="minutes") == "18:00"
+    assert scenario.dialog_cutoff_min == 20
+    assert scenario.day_seconds == 10 * 3600
+    assert in_work(datetime(2026, 11, 2, 17, 59, tzinfo=MSK), scenario.day_start, scenario.day_end) is True
+    assert in_work(datetime(2026, 11, 2, 18, 0, tzinfo=MSK), scenario.day_start, scenario.day_end) is False
+    assert in_work(datetime(2026, 11, 3, 7, 59, tzinfo=MSK), scenario.day_start, scenario.day_end) is False
+    assert in_work(datetime(2026, 11, 3, 8, 0, tzinfo=MSK), scenario.day_start, scenario.day_end) is True
 
     day = movement_seconds(600, scenario.km_per_day, scenario.day_seconds)
-    assert day == 16 * 3600
-    kwargs = {"night_start": scenario.night_start, "night_end": scenario.night_end}
-    assert add_movement(START, day, **kwargs) == datetime(2026, 11, 2, 22, 0, tzinfo=MSK)
-    assert add_movement(datetime(2026, 11, 2, 22, 0, tzinfo=MSK), day, **kwargs) == datetime(
-        2026, 11, 3, 22, 0, tzinfo=MSK
+    assert day == 10 * 3600
+    kwargs = {"day_start": scenario.day_start, "day_end": scenario.day_end}
+    assert add_movement(START, day, **kwargs) == datetime(2026, 11, 2, 18, 0, tzinfo=MSK)
+    assert add_movement(datetime(2026, 11, 2, 18, 0, tzinfo=MSK), day, **kwargs) == datetime(
+        2026, 11, 3, 18, 0, tzinfo=MSK
     )
-    assert add_movement(datetime(2026, 11, 2, 21, 0, tzinfo=MSK), day, **kwargs) == datetime(
-        2026, 11, 3, 21, 0, tzinfo=MSK
+    assert add_movement(datetime(2026, 11, 2, 17, 0, tzinfo=MSK), day, **kwargs) == datetime(
+        2026, 11, 3, 17, 0, tzinfo=MSK
     )
-    assert add_movement(datetime(2026, 11, 2, 23, 0, tzinfo=MSK), 0, **kwargs) == datetime(
-        2026, 11, 2, 23, 0, tzinfo=MSK
+    assert add_movement(datetime(2026, 11, 2, 18, 0, tzinfo=MSK), 0, **kwargs) == datetime(
+        2026, 11, 2, 18, 0, tzinfo=MSK
     )
+    clock = SimClock(datetime(2026, 11, 2, 17, 0, tzinfo=MSK), 1, **kwargs)
+    clock.advance_real(2 * 3600)
+    assert clock.now == datetime(2026, 11, 3, 9, 0, tzinfo=MSK)
 
 
 def test_movement_across_the_last_fraction_of_the_day_finishes(scenario: Scenario) -> None:
-    start = datetime(2026, 11, 2, 21, 59, 59, 200_000, tzinfo=MSK)
-    arrived = add_movement(start, 2, night_start=scenario.night_start, night_end=scenario.night_end)
-    assert arrived == datetime(2026, 11, 3, 6, 0, 1, 200_000, tzinfo=MSK)
+    start = datetime(2026, 11, 2, 17, 59, 59, 200_000, tzinfo=MSK)
+    arrived = add_movement(start, 2, day_start=scenario.day_start, day_end=scenario.day_end)
+    assert arrived == datetime(2026, 11, 3, 8, 0, 1, 200_000, tzinfo=MSK)
 
 
 def test_speed_change_does_not_rewrite_elapsed_time(scenario: Scenario, tmp_path) -> None:

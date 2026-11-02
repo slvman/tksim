@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -34,6 +35,7 @@ class BusMessage:
 @dataclass
 class LocalBus:
     dialog_limit: int = 10
+    can_open: Callable[[], bool] | None = None
     conversations: dict[str, Conversation] = field(default_factory=dict)
     messages: dict[str, BusMessage] = field(default_factory=dict)
     _seq: int = 0
@@ -81,6 +83,8 @@ class LocalBus:
         existing = self.find(forwarder_id, carrier_id, cargo_id)
         if existing is not None and existing.open:
             return existing
+        if self.can_open is not None and not self.can_open():
+            return None
         if self.open_count(forwarder_id) >= self.dialog_limit or self.open_count(carrier_id) >= self.dialog_limit:
             return None
         if existing is not None:

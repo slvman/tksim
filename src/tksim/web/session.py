@@ -66,6 +66,8 @@ class LiveSession:
         scenario = apply_system_settings(scenario, self.system)
         scenario = load_company_overlay(scenario, self.company_settings_path)
         self.pulse.window = timedelta(seconds=self.system.sim_hour_seconds)
+        self.pulse.day_start = scenario.day_start
+        self.pulse.day_end = scenario.day_end
         self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
         provider = open_default_provider()
         self.sim = WorldSim(self.engine, provider, seed=self.seed)
@@ -248,6 +250,12 @@ class LiveSession:
             self.sim.generator.sync_rates()
             self.sim.bus.dialog_limit = scenario.policy.open_dialogs_max
             self.pulse.window = timedelta(seconds=settings.sim_hour_seconds)
+            self.pulse.day_start = scenario.day_start
+            self.pulse.day_end = scenario.day_end
+            before = self.engine.clock.now
+            self.engine.clock.set_day(scenario.day_start, scenario.day_end)
+            if self.engine.clock.now != before:
+                self.sim._interrupt_dialogs(before)
             self.system = settings
             if len(self.journal) > settings.journal_cap:
                 self.journal = self.journal[-settings.journal_cap :]
@@ -386,14 +394,18 @@ class LiveSession:
                 sim_at=raise_.sim_at,
             )
         self.sim.price_raises.clear()
+        for moment in self.sim.day_ends:
+            self._append("clock", [], "Конец дня: диалоги прерваны", {"day_end": True}, sim_at=moment)
+        self.sim.day_ends.clear()
         self._index_dialog_offers()
         for offer in self.sim.offers.values():
             if self._offer_state.get(offer.offer_id) == offer.state:
                 continue
+            closed = self.sim.closed_at.pop(offer.offer_id, None)
             if offer.state == "declined":
-                self._group_decline(offer)
+                self._group_decline(offer, sim_at=closed)
             else:
-                self._write_offer(offer)
+                self._write_offer(offer, sim_at=closed)
             self._offer_state[offer.offer_id] = offer.state
         for cargo_id, deal in self.sim.deals.items():
             if cargo_id in self._deals:
@@ -495,7 +507,7 @@ class LiveSession:
         )
         return f"Сделка {deal.deal_id}: {deal.customer_id} → {deal.carrier_id}, {deal.cargo_id} {route}, {_money(rate)} ₽", detail
 
-    def _write_offer(self, offer: Any) -> None:
+    def _write_offer(self, offer: Any, sim_at: datetime | None = None) -> None:
         reason = f" ({label(offer.reason)})" if offer.reason else ""
         first_at, last = self._dialog_offers.get(offer.conversation_id or "", (None, None))
         round_no = int(last["round"]) if last else offer.round
@@ -520,9 +532,10 @@ class LiveSession:
                 "conversation_id": offer.conversation_id,
             },
             thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
+            sim_at=sim_at,
         )
 
-    def _group_decline(self, offer: Any) -> None:
+    def _group_decline(self, offer: Any, sim_at: datetime | None = None) -> None:
         """Отказы одного раунда — одна строка. Первая остаётся на месте строки предложения."""
         individual = (offer.forwarder_id, offer.carrier_id, offer.cargo_id)
         group = ("decline", offer.forwarder_id, offer.cargo_id, str(offer.round))
@@ -549,6 +562,7 @@ class LiveSession:
                 "declines": declines,
             },
             thread=group,
+            sim_at=sim_at,
         )
 
     def _append(

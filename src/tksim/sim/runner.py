@@ -37,6 +37,7 @@ from tksim.sim.types import (
 )
 from tksim.world.clock import MSK
 from tksim.world.engine import TruckRuntime, WorldEngine
+from tksim.world.movement import add_work, day_close, is_exact_end, next_opening, seconds_until_close, work_between
 
 __all__ = [
     "LIVE_STATES",
@@ -61,6 +62,9 @@ class WorldSim:
         self.provider = provider
         self.seed = seed
         self.bus = LocalBus(dialog_limit=engine.scenario.policy.open_dialogs_max)
+        self.bus.can_open = self._dialogs_allowed
+        self.day_ends: list[datetime] = []
+        self.closed_at: dict[str, datetime] = {}
         self.generator = CargoGenerator(engine.scenario, seed, provider, engine.clock.start)
         self.cargos: dict[str, Cargo] = {}
         self.offers: dict[str, Offer] = {}
@@ -82,6 +86,10 @@ class WorldSim:
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
         self._fixed_days: set[tuple[str, int, int, int]] = set()
+        # Срок годности и следующий шаг лестницы. Иначе каждый тик заново считает рабочие часы по всем грузам.
+        self._expire_at: dict[str, datetime] = {}
+        self._ladder_due: dict[str, datetime] = {}
+        self._schedule_stamp: tuple[object, ...] | None = None
         # Текущий день симуляции списывается сразу — даже без единого рейса.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -146,6 +154,16 @@ class WorldSim:
 
     def _process(self, moment: datetime) -> None:
         self._dirty = False
+        if is_exact_end(moment, self.engine.scenario.day_end):
+            if moment > self.engine.clock.now:
+                self.engine.advance_to(moment)
+            self._interrupt_dialogs(moment)
+            self.engine.advance_to(self._next_morning(moment))
+            self._accrue_fixed_costs()
+            self._refresh()
+            self._fire_agenda()
+            self._settle()
+            return
         if moment > self.engine.clock.now:
             self.engine.advance_to(moment)
         self._accrue_fixed_costs()
@@ -182,21 +200,33 @@ class WorldSim:
             for moment in (negotiation.collect_until, negotiation.next_round_at, negotiation.deal_wait_until):
                 if moment is not None and moment > now:
                     times.append(moment)
+        close = self._day_close(now)
+        if close >= now:
+            times.append(close)
         return min(times) if times else None
 
     def _next_price_at(self) -> datetime | None:
         soon: datetime | None = None
         now = self.engine.clock.now
-        limit = timedelta(days=self.engine.scenario.cargo.expire_days)
+        self._schedules_current()
         for cargo in self.cargos.values():
             if cargo.state not in {"new", "searching"}:
                 continue
-            mark = cargo.created_at + limit
-            if cargo.ladder is not None:
+            if cargo.cargo_id not in self._expire_at:
+                self._arm_cargo(cargo)
+            mark = self._expire_at.get(cargo.cargo_id)
+            if mark is None:
+                continue
+            due = self._ladder_due.get(cargo.cargo_id)
+            # Часы могли перескочить шаг, а _refresh ещё не сдвинул срок. Следующее событие — в будущем.
+            if cargo.ladder is not None and (due is None or due <= now):
                 step = self._ladder_step_seconds()
-                steps = int((now - cargo.created_at).total_seconds() // step) + 1
-                hourly = cargo.created_at + timedelta(seconds=steps * step)
-                mark = min(mark, hourly)
+                hours = self._elapsed(cargo.created_at, now) // step
+                due = self._later(cargo.created_at, (hours + 1) * step)
+                if due <= now:
+                    due = self._later(now, step)
+            if due is not None and due < mark:
+                mark = due
             if mark <= now:
                 continue
             soon = mark if soon is None else min(soon, mark)
@@ -242,12 +272,19 @@ class WorldSim:
         now = self.engine.clock.now
         for cargo in self.generator.pop_due(now):
             self.cargos[cargo.cargo_id] = cargo
-        expire_after = timedelta(days=self.engine.scenario.cargo.expire_days)
+        self._schedules_current()
+        step = self._ladder_step_seconds()
         for cargo in self.cargos.values():
+            if cargo.state in {"new", "searching"} and cargo.cargo_id not in self._expire_at:
+                self._arm_cargo(cargo)
             if cargo.ladder is not None and cargo.state in {"new", "searching"}:
-                hours = int((now - cargo.created_at).total_seconds() // self._ladder_step_seconds())
-                self._record_price_steps(cargo, hours)
-                cargo.price_rub = cargo.ladder.price_after(hours)
+                due = self._ladder_due.get(cargo.cargo_id)
+                if due is not None and now >= due:
+                    hours = self._elapsed(cargo.created_at, now) // step
+                    self._record_price_steps(cargo, hours)
+                    cargo.price_rub = cargo.ladder.price_after(hours)
+                    nxt = self._later(cargo.created_at, (hours + 1) * step)
+                    self._ladder_due[cargo.cargo_id] = nxt if nxt > now else self._later(now, step)
             plan = self.plans.get(cargo.cargo_id)
             if plan is not None:
                 if now >= plan.unload_end:
@@ -259,7 +296,8 @@ class WorldSim:
                 elif cargo.state not in {"expired", "delivered"}:
                     cargo.state = "assigned"
                 continue
-            if cargo.state in {"new", "searching"} and now >= cargo.created_at + expire_after:
+            expire_at = self._expire_at.get(cargo.cargo_id)
+            if cargo.state in {"new", "searching"} and expire_at is not None and now >= expire_at:
                 cargo.state = "expired"
                 cargo.close_reason = "expired"
                 self._release_others(cargo.cargo_id, keep=None)
@@ -292,7 +330,7 @@ class WorldSim:
                     cargo_id=cargo.cargo_id,
                     previous_rub=previous,
                     price_rub=price,
-                    sim_at=cargo.created_at + timedelta(hours=hour * step_hours),
+                    sim_at=self._later(cargo.created_at, hour * step_hours * 3600),
                 )
             )
 
@@ -754,19 +792,103 @@ class WorldSim:
             return 0.0
         return rating.accepted / rating.requests
 
+    def _schedule_stamp_now(self) -> tuple[object, ...]:
+        scenario = self.engine.scenario
+        return (
+            scenario.day_start,
+            scenario.day_end,
+            scenario.day_seconds,
+            scenario.cargo.expire_days,
+            scenario.cargo.ladder_step_hours,
+        )
+
+    def _schedules_current(self) -> None:
+        stamp = self._schedule_stamp_now()
+        if stamp == self._schedule_stamp:
+            return
+        self._expire_at.clear()
+        self._ladder_due.clear()
+        self._schedule_stamp = stamp
+
+    def _arm_cargo(self, cargo: Cargo) -> None:
+        """Запомнить конец срока и ближайший будущий шаг лестницы. Повторно груз не вооружается."""
+        if cargo.state not in {"new", "searching"} or cargo.cargo_id in self._expire_at:
+            return
+        now = self.engine.clock.now
+        expire_after = self.engine.scenario.cargo.expire_days * self.engine.scenario.day_seconds
+        self._expire_at[cargo.cargo_id] = self._later(cargo.created_at, expire_after)
+        if cargo.ladder is None:
+            return
+        step = self._ladder_step_seconds()
+        hours = self._elapsed(cargo.created_at, now) // step
+        if hours > 0:
+            self._record_price_steps(cargo, hours)
+            cargo.price_rub = cargo.ladder.price_after(hours)
+        due = self._later(cargo.created_at, (hours + 1) * step)
+        self._ladder_due[cargo.cargo_id] = due if due > now else self._later(now, step)
+
+    def _later(self, moment: datetime, seconds: float) -> datetime:
+        day_start, day_end = self.engine.scenario.day_start, self.engine.scenario.day_end
+        return add_work(moment, seconds, day_start=day_start, day_end=day_end)
+
+    def _elapsed(self, start: datetime, end: datetime) -> int:
+        day_start, day_end = self.engine.scenario.day_start, self.engine.scenario.day_end
+        return work_between(start, end, day_start=day_start, day_end=day_end)
+
+    def _day_close(self, moment: datetime) -> datetime:
+        day_start, day_end = self.engine.scenario.day_start, self.engine.scenario.day_end
+        return day_close(moment, day_start, day_end)
+
+    def _next_morning(self, moment: datetime) -> datetime:
+        day_start, day_end = self.engine.scenario.day_start, self.engine.scenario.day_end
+        return next_opening(moment, day_start, day_end)
+
+    def _dialogs_allowed(self) -> bool:
+        """Новый диалог можно открыть, пока до конца дня больше dialog_cutoff_min."""
+        scenario = self.engine.scenario
+        now = self.engine.clock.now
+        quiet = scenario.dialog_cutoff_min * 60
+        return seconds_until_close(now, scenario.day_start, scenario.day_end) > quiet
+
+    def _interrupt_dialogs(self, at: datetime) -> None:
+        """В конец дня все открытые диалоги закрываются, живые опросы снимаются."""
+        self.day_ends.append(at)
+        for offer in self.offers.values():
+            if offer.state not in {"sent", "ready", "proposed", "agreed"}:
+                continue
+            self._stop_stall(offer)
+            offer.state = "released"
+            offer.reason = "day_end"
+            self.closed_at[offer.offer_id] = at
+            if offer.conversation_id:
+                self.bus.close(offer.conversation_id)
+        for conversation in self.bus.conversations.values():
+            if conversation.open:
+                self.bus.close(conversation.conversation_id)
+        self.boards.clear()
+        self.stalled.clear()
+        morning = self._next_morning(at)
+        for negotiation in self.negotiations.values():
+            negotiation.collect_until = None
+            negotiation.deal_wait_until = None
+            negotiation.proposed.clear()
+            if negotiation.next_round_at is not None and negotiation.next_round_at <= at:
+                negotiation.next_round_at = morning
+        self._dirty = True
+
     def _utilization(self) -> float:
         start = self.engine.clock.start
         end = self.engine.clock.now
-        span = (end - start).total_seconds() * len(self.engine.trucks)
+        span = self._elapsed(start, end) * len(self.engine.trucks)
         if span <= 0:
             return 0.0
         busy = 0.0
         for truck in self.engine.trucks.values():
             for binding in truck.bindings:
-                left = max(binding.start, start)
-                right = min(binding.end, end)
+                left = binding.start if binding.start > start else start
+                right = binding.end if binding.end < end else end
                 if right > left:
-                    busy += (right - left).total_seconds()
+                    busy += self._elapsed(left, right)
         return busy / span
 
 

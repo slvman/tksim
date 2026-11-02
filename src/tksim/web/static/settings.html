@@ -21,11 +21,14 @@
       <fieldset>
         <legend>Время и движение</legend>
         <div class="settings-grid">
-          <label>Начало ночи
-            <input name="night-start" type="time" step="60" data-key="night.start" data-type="text" required>
+          <label>Начало дня
+            <input name="day-start" type="time" step="60" data-key="day.start" data-type="text" required>
           </label>
-          <label>Конец ночи
-            <input name="night-end" type="time" step="60" data-key="night.end" data-type="text" required>
+          <label>Конец дня
+            <input name="day-end" type="time" step="60" data-key="day.end" data-type="text" required>
+          </label>
+          <label>Не начинать диалог за, минут до конца
+            <input name="dialog-cutoff" type="number" min="0" step="1" data-key="day.dialog_cutoff_min" data-type="int" required>
           </label>
           <label>Скорость по умолчанию
             <select name="default-local" data-key="speed.default_local" data-type="int">

@@ -1,4 +1,4 @@
-"""План рейса: порожний подгон, погрузка, путь с ночным схлопыванием, выгрузка."""
+"""План рейса: порожний подгон, погрузка, путь по рабочим часам, выгрузка."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from datetime import datetime
 
 from tksim.cargo.model import Cargo
 from tksim.world.engine import TruckRuntime, WorldEngine
-from tksim.world.routing import arrive_at, service_hours
+from tksim.world.routing import add_hours, arrive_at
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,10 +38,9 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
     load_start = max(arrive_pickup, cargo.load_from, engine.clock.now)
     if load_start > cargo.load_to:
         return None
-    load_delta, unload_delta = service_hours(scenario)
-    load_end = load_start + load_delta
+    load_end = add_hours(scenario, load_start, scenario.load_hours)
     arrive_dest = arrive_at(scenario, load_end, cargo.origin, cargo.dest)
-    unload_end = arrive_dest + unload_delta
+    unload_end = add_hours(scenario, arrive_dest, scenario.unload_hours)
     if location == cargo.origin:
         depart_at = load_start
     else:

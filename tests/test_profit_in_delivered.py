@@ -96,7 +96,7 @@ def test_late_ledger_entry_fills_the_same_delivered_row(tmp_path):
         sim._recognize_profit = deferred.append
         session.set_speed(3600)
         for _ in range(80):
-            session.tick(120)
+            session.tick(5)
             if deferred:
                 break
         assert deferred
