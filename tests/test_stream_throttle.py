@@ -28,7 +28,7 @@ def _static(tmp_path, name: str) -> str:
 def test_dashboard_stream_goes_through_throttle(tmp_path):
     js = _static(tmp_path, "app.js")
     assert "function throttle(" in js
-    assert "source.onmessage = (event) => applySnapshot(JSON.parse(event.data), true);" in js
+    assert "applySnapshot(JSON.parse(event.data), true);" in js
     body = _between(js, "function applySnapshot(", "\nfunction ")
     for direct in ("loadEvents(", "loadDialogs(", "loadThread(", "loadCargo("):
         assert direct not in body
@@ -45,7 +45,7 @@ def test_company_stream_goes_through_throttle(tmp_path):
     assert "function throttle(" in js
     assert "const refreshSoon = throttle(refresh);" in js
     assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
-    body = _between(js, "stream.onmessage = () => {", "\n};")
+    body = _between(js, "stream.onmessage = () => {", "};")
     assert "refreshSoon();" in body
     assert not re.search(r"\b(refresh|openThread|openCargo)\(", body)
     assert js.rstrip().endswith("refreshSoon();")

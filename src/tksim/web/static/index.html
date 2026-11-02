@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>tksim</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
   <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -16,6 +17,7 @@
     <button type="button" id="step" title="До следующего события">Шаг</button>
     <button type="button" id="reset" title="Новый прогон с тем же зерном">Сброс</button>
     <div id="sim-error" class="sim-error" role="alert" hidden></div>
+    <div id="offline" class="offline" role="status" hidden>Сервер недоступен — пробую подключиться снова…</div>
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
   <main class="board">
