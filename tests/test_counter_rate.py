@@ -90,7 +90,7 @@ def test_round_trip_lowers_the_minimum_rate(engine: WorldEngine) -> None:
         price_rub=14_000.0,
         ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=14_000, ceiling_rub=14_000),
     )
-    cargo = _cargo(now)
+    cargo = _cargo(now, load_to=now + timedelta(days=6))
     sim.add_cargo(back)
     sim.add_cargo(cargo)
     plain = sim._min_rate("ТК2", cargo)

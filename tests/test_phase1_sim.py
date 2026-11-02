@@ -376,7 +376,9 @@ def test_shared_lot_goes_to_a_current_claimant_when_the_earlier_one_lost_its_tru
 
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
-    cargo = _cargo(now, cargo_id="C-LOT", owner_company_id=None, visibility=("ТК1", "ТК3"), shared=True)
+    cargo = _cargo(
+        now, cargo_id="C-LOT", owner_company_id=None, visibility=("ТК1", "ТК3"), shared=True, price_rub=11_000.0
+    )
     cargo.claims.append(Claim("ТК1", now - timedelta(days=1), now - timedelta(hours=1)))
     sim.add_cargo(cargo)
     best_plan = sim._best_plan
