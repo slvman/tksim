@@ -134,9 +134,19 @@ class Deal:
 
 @dataclass
 class Rating:
-    requests: int = 0
-    accepted: int = 0
+    """Рейтинг ТК для экспедиторов: запросы и «Готов» считаются по грузам, а не по сообщениям раундов."""
+
+    asked: set[str] = field(default_factory=set)
+    ready: set[str] = field(default_factory=set)
     deliveries: int = 0
+
+    @property
+    def requests(self) -> int:
+        return len(self.asked)
+
+    @property
+    def accepted(self) -> int:
+        return len(self.ready)
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,7 +532,7 @@ class WorldSim:
             conversation_id=conversation_id,
         )
         self.offers[offer_id] = offer
-        self.ratings[carrier_id].requests += 1
+        self.ratings[carrier_id].asked.add(cargo.cargo_id)
         reason, plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))
         if plan is None:
             self._decline(offer, reason or "no_truck")
@@ -595,12 +605,12 @@ class WorldSim:
             if not self._company_trucks(carrier_id):
                 return ("no_truck", None)
             return ("late", None)
-        plans = self._rate_plans(carrier_id, cargo, rate, cost, plans)
+        plans = [plan for plan in plans if not self._blocks_own(carrier_id, plan)]
         if not plans:
-            return ("low_rate", None)
-        free = [plan for plan in plans if not self._blocks_own(carrier_id, plan)]
-        if not free:
             return ("no_truck", None)
+        free = self._rate_plans(carrier_id, cargo, rate, cost, plans)
+        if not free:
+            return ("low_rate", None)
         for plan in free:
             if plan.truck_id not in avoid:
                 return (None, plan)
@@ -652,7 +662,11 @@ class WorldSim:
             if cargo.dest == home and cargo.origin != home
             else company.policy.home_min_profit_pct
         )
-        trucks = [plan.truck_id for plan in self._ranked_plans(carrier_id, cargo)]
+        trucks = [
+            plan.truck_id
+            for plan in self._ranked_plans(carrier_id, cargo)
+            if not self._blocks_own(carrier_id, plan)
+        ]
         needs = [cost * (1 + ratio / 100)]
         round_ratio = self.engine.scenario.policy.round_min_profit_pct
         for _truck_id, other_rate, other_cost in self._round_legs(carrier_id, cargo, trucks=trucks):
@@ -679,7 +693,7 @@ class WorldSim:
         offer.ready_at = self.engine.clock.now
         offer.reason = None
         self._engaged.add(offer.offer_id)
-        self.ratings[offer.carrier_id].accepted += 1
+        self.ratings[offer.carrier_id].ready.add(offer.cargo_id)
         self._reply(
             offer,
             "ready",
@@ -1240,7 +1254,7 @@ class WorldSim:
         return None
 
     def _blocks_own(self, carrier_id: str, plan: TripPlan) -> bool:
-        city = self.engine.trucks[plan.truck_id].city
+        city = plan.origin_city
         waiting = [cargo for cargo in self._own_waiting(carrier_id) if cargo.origin == city]
         if not waiting:
             return False
@@ -1515,7 +1529,7 @@ class WorldSim:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]
 
     def _score(self, carrier_id: str) -> float:
-        """Доля принятых запросов плюс 1, если ТК уже довозила груз."""
+        """Доля грузов с «Готов» среди грузов, по которым ТК спрашивали, плюс 1, если ТК уже довозила груз."""
         rating = self.ratings[carrier_id]
         if rating.requests == 0 and rating.deliveries == 0:
             return 0.0
