@@ -13,11 +13,12 @@ from typing import Any
 
 from tksim.agents.carrier import CarrierAgent
 from tksim.agents.forwarder import ForwarderAgent
-from tksim.agents.rules import cost_rub, deadline_seconds
+from tksim.agents.rules import deadline_seconds
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
 from tksim.cargo.model import Cargo, Claim
 from tksim.ledger import LedgerEntry, deal_profit_lines
+from tksim.money import rubles
 from tksim.rates.provider import RateProvider
 from tksim.rates.quote import mean_spread
 from tksim.scenario import Company
@@ -584,15 +585,13 @@ class WorldSim:
             return
         if any(entry.cargo_id == cargo.cargo_id and entry.recognized for entry in self.ledger):
             return
-        average = None if cargo.ladder is None else cargo.ladder.average_rub
         lines = deal_profit_lines(
             kind=deal.kind,
             customer_id=deal.customer_id,
             carrier_id=deal.carrier_id,
             customer_price_rub=deal.customer_price_rub,
             carrier_rate_rub=deal.carrier_rate_rub,
-            average_rub=average,
-            cost_factor=self._cost_factor(deal.carrier_id),
+            run_cost_rub=self._run_cost(cargo, deal.carrier_id),
         )
         now = self.engine.clock.now
         for line in lines:
@@ -631,15 +630,13 @@ class WorldSim:
             cargo = self.cargos.get(cargo_id)
             if cargo is None or cargo.state in {"delivered", "expired"}:
                 continue
-            average = None if cargo.ladder is None else cargo.ladder.average_rub
             for line in deal_profit_lines(
                 kind=deal.kind,
                 customer_id=deal.customer_id,
                 carrier_id=deal.carrier_id,
                 customer_price_rub=deal.customer_price_rub,
                 carrier_rate_rub=deal.carrier_rate_rub,
-                average_rub=average,
-                cost_factor=self._cost_factor(deal.carrier_id),
+                run_cost_rub=self._run_cost(cargo, deal.carrier_id),
             ):
                 if line.company_id == company_id:
                     total += line.profit_rub
@@ -655,7 +652,6 @@ class WorldSim:
             return []
         if cargo.state == "expired":
             return []
-        average = None if cargo.ladder is None else cargo.ladder.average_rub
         recognized = cargo.state == "delivered"
         return [
             {
@@ -673,19 +669,24 @@ class WorldSim:
                 carrier_id=deal.carrier_id,
                 customer_price_rub=deal.customer_price_rub,
                 carrier_rate_rub=deal.carrier_rate_rub,
-                average_rub=average,
-                cost_factor=self._cost_factor(deal.carrier_id),
+                run_cost_rub=self._run_cost(cargo, deal.carrier_id),
             )
         ]
 
-    def _cost_factor(self, carrier_id: str) -> float:
-        """Себестоимость считает ТК, которая везёт, а не общий коэффициент сценария."""
-        return self._company(carrier_id).cost_factor
+    def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:
+        cost = self._cost(cargo, carrier_id)
+        return 0 if cost is None else cost
 
-    def _cost(self, cargo: Cargo, carrier_id: str) -> float | None:
-        if cargo.ladder is None:
+    def _cost(self, cargo: Cargo, carrier_id: str) -> int | None:
+        """Себестоимость рейса: ₽/км той ТК, которая везёт, × километры плеча сценария.
+
+        Средняя ATI и коэффициент к ней не участвуют. У экспедитора ₽/км нет.
+        """
+        rate = self._company(carrier_id).cost_rub_per_km
+        if rate is None:
             return None
-        return cost_rub(cargo.ladder.average_rub, self._cost_factor(carrier_id))
+        km = self.engine.scenario.lane(cargo.origin, cargo.dest).km
+        return rubles(rate * km)
 
     def _visible(self, company_id: str) -> list[Cargo]:
         return [cargo for cargo in self.cargos.values() if company_id in cargo.visibility]

@@ -663,11 +663,11 @@ def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
         steps = (sim._forwarders, sim._carriers, sim._forwarders, sim._carriers, sim._forwarders)
         # C-STEP: захват после каждого шага, строка диалога переписывается при том же sim-time.
         # C-ONCE: поиск, предложения и сделка между двумя захватами.
-        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-STEP", price_rub=20_000.0))
+        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-STEP", price_rub=150_000.0))
         for step in steps:
             step()
             session._capture()
-        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-ONCE", price_rub=20_000.0))
+        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-ONCE", price_rub=150_000.0))
         session._capture()
         for step in steps:
             step()
@@ -708,7 +708,7 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
 
         base_open, base_trips = counts("Эксп1")
         carrier_trips = counts("ТК1")[1]
-        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-WEB", price_rub=20_000.0))
+        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-WEB", price_rub=150_000.0))
         sim._forwarders()
         titles = []
         for step in (sim._carriers, sim._forwarders, sim._carriers, sim._forwarders):

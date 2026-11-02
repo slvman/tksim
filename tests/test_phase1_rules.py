@@ -93,7 +93,8 @@ def test_carrier_thresholds_allow_a_negative_leg_inside_a_profitable_round() -> 
 def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     provider = FixtureRateProvider.from_path(FIXTURE)
     quote = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
-    per_km = 40 + (3611 + 80) % 15
+    # 1,8 × (40 + (3611 + 80) % 15): фикстура поднята, чтобы потолок лестницы проходил 79 ₽/км.
+    per_km = 74
     assert quote.demo is True
     assert quote.source == "average_prices"
     assert quote.vat_basis == "without_vat"
@@ -132,7 +133,7 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     spreads = provider.lane_quotes()
     assert mean_spread(spreads) is not None
     wide = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
-    assert wide.spread_rub_per_km == 30
+    assert wide.spread_rub_per_km == 54
     assert wide.spread_rub_per_km > mean_spread(spreads)
     payload = average_prices_payload(from_city_id=3611, to_city_id=80, body_type="tent")
     assert payload["Tonnage"] == 20

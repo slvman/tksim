@@ -1,0 +1,108 @@
+"""Себестоимость — ₽/км той ТК, которая везёт, × километры плеча сценария."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from test_phase1_sim import _cargo, _offer
+from tksim.cargo.ladder import Ladder
+from tksim.rates.provider import GapRateProvider
+from tksim.scenario import ScenarioError, load_scenario, scenario_path
+from tksim.sim.runner import WorldSim
+from tksim.world.engine import WorldEngine
+
+MSK_KZN_KM = 820
+
+
+def test_committed_scenario_sets_carrier_rub_per_km() -> None:
+    scenario = load_scenario()
+    text = scenario.path.read_text(encoding="utf-8")
+    assert "cost_factor" not in text
+    assert not hasattr(scenario.policy, "cost_factor")
+    assert not hasattr(scenario.policy, "cost_rub_per_km")
+    by_id = {company.company_id: company.cost_rub_per_km for company in scenario.companies}
+    assert by_id == {
+        "Эксп1": None,
+        "ТК1": 75.0,
+        "Эксп2": None,
+        "ТК2": 77.0,
+        "Эксп3": None,
+        "ТК3": 79.0,
+    }
+
+
+def test_cost_rub_per_km_is_required_on_carriers_only(tmp_path: Path) -> None:
+    source = scenario_path().read_text(encoding="utf-8")
+
+    missing = tmp_path / "missing.toml"
+    missing.write_text(source.replace("cost_rub_per_km = 75\n", "", 1), encoding="utf-8")
+    with pytest.raises(ScenarioError, match=r"ТК1.cost_rub_per_km is missing"):
+        load_scenario(missing)
+
+    for index, bad in enumerate(("0", "-1", "true", '"75"')):
+        path = tmp_path / f"bad-{index}.toml"
+        path.write_text(source.replace("cost_rub_per_km = 75", f"cost_rub_per_km = {bad}", 1), encoding="utf-8")
+        with pytest.raises(ScenarioError, match=r"cost_rub_per_km"):
+            load_scenario(path)
+
+    factor = tmp_path / "factor.toml"
+    factor.write_text(source.replace("cost_rub_per_km = 75\n", "cost_factor = 0.85\n", 1), encoding="utf-8")
+    with pytest.raises(ScenarioError, match=r"cost_factor is not used"):
+        load_scenario(factor)
+
+    forwarder = tmp_path / "forwarder.toml"
+    forwarder.write_text(
+        source.replace('home = "msk"\n\n[[company]]\nid = "ТК1"', 'home = "msk"\ncost_rub_per_km = 75\n\n[[company]]\nid = "ТК1"', 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(ScenarioError, match=r"Эксп1 is a forwarder"):
+        load_scenario(forwarder)
+
+
+def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path) -> None:
+    scenario = load_scenario()
+    rates = {"ТК1": 75.0, "ТК2": 80.0}
+    companies = tuple(
+        replace(company, cost_rub_per_km=rates.get(company.company_id, company.cost_rub_per_km))
+        for company in scenario.companies
+    )
+    scenario = replace(scenario, companies=companies, policy=replace(scenario.policy, start_trucks="home"))
+    engine = WorldEngine(scenario, seed=3, db_path=tmp_path / "cost.sqlite")
+    try:
+        sim = WorldSim(engine, GapRateProvider(), seed=3)
+        now = engine.clock.now
+        cargo = _cargo(now, load_to=now + timedelta(days=6))
+        sim.add_cargo(cargo)
+
+        assert scenario.lane("msk", "kzn").km == MSK_KZN_KM
+        assert sim._cost(cargo, "ТК1") == 75 * MSK_KZN_KM
+        assert sim._cost(cargo, "ТК2") == 80 * MSK_KZN_KM
+        assert sim._cost(cargo, "Эксп1") is None
+        sim._on_offer("ТК1", _offer(cargo, "low-1", "ТК1", 1_000), None)
+        sim._on_offer("ТК2", _offer(cargo, "low-2", "ТК2", 1_000), None)
+        assert sim.offers["low-1"].reason == "low_rate"
+        assert sim.offers["low-2"].reason == "low_rate"
+        assert sim.offers["low-1"].counter_rate_rub == round(75 * MSK_KZN_KM * 1.10)
+        assert sim.offers["low-2"].counter_rate_rub == round(80 * MSK_KZN_KM * 1.10)
+
+        price = 70_000.0
+        own = _cargo(
+            now,
+            cargo_id="C-OWN",
+            owner_company_id="ТК1",
+            visibility=("ТК1",),
+            price_rub=price,
+            ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=price, ceiling_rub=price),
+        )
+        sim.add_cargo(own)
+        assert sim._own_and_shared()
+        deal = sim.deals[own.cargo_id]
+        assert (deal.kind, deal.carrier_id, deal.customer_price_rub) == ("own_fleet", "ТК1", price)
+        assert sim.deal_money(own.cargo_id)[0]["cost_rub"] == 75 * MSK_KZN_KM
+        assert sim.deal_money(own.cargo_id)[0]["profit_rub"] == int(price) - 75 * MSK_KZN_KM
+    finally:
+        engine.close()
