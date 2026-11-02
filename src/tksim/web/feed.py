@@ -237,6 +237,7 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
         if kind == "offer" and message.conversation_id not in offered:
             short = f"Ставка {_money(envelope['rate_rub'])} ₽."
             offered.add(message.conversation_id)
+        offer = sim.offers.get(envelope.get("offer_id") or "")
         rows.append(
             {
                 "id": message.message_id,
@@ -248,6 +249,7 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
                     "cargo_id": cargo_id,
                     "kind": kind,
                     "offer_id": envelope.get("offer_id"),
+                    "round": None if offer is None else offer.round,
                     "sender": message.sender,
                     "recipient": message.recipient,
                     "conversation_id": message.conversation_id,

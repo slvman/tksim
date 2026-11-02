@@ -352,6 +352,9 @@ dialog.sheet {
 #dialogs li, #cargo-events li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #dialogs li { cursor: pointer; }
 #cargo-events li:hover { background: var(--panel-2); }
+#cargo-events .cargo-round summary { cursor: pointer; width: fit-content; outline: none; }
+#cargo-events .cargo-round summary:hover, #cargo-events .cargo-round summary:focus-visible { color: var(--amber); }
+#cargo-events .cargo-round ul { margin: 4px 0 0; padding-left: 14px; }
 details { color: var(--muted); }
 .linkish, #cargo-list button, #trip-list button, #cargo-events button {
   background: transparent;
