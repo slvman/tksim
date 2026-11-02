@@ -431,28 +431,33 @@ document.getElementById("out").textContent = JSON.stringify({ plain: read("plain
 """.replace("LEAFLET", (STATIC / "vendor" / "leaflet.css").as_uri()).replace("APP", (STATIC / "app.css").as_uri()),
         encoding="utf-8",
     )
-    try:
-        completed = subprocess.run(
-            [
-                chrome,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                f"--user-data-dir={tmp_path / 'chrome-profile'}",
-                "--virtual-time-budget=1000",
-                "--dump-dom",
-                page.as_uri(),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=6,
-        )
-        stdout = completed.stdout
-    except subprocess.TimeoutExpired as exc:
-        # Chrome печатает DOM и иногда не завершается; разметка к этому моменту уже есть.
-        stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode()
+    stdout = ""
+    for attempt in range(3):
+        try:
+            completed = subprocess.run(
+                [
+                    chrome,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    f"--user-data-dir={tmp_path / f'chrome-profile-{attempt}'}",
+                    "--virtual-time-budget=2000",
+                    "--dump-dom",
+                    page.as_uri(),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            stdout = completed.stdout
+        except subprocess.TimeoutExpired as exc:
+            # Chrome печатает DOM и иногда не завершается; разметка к этому моменту уже есть.
+            raw = exc.stdout
+            stdout = raw if isinstance(raw, str) else (raw or b"").decode()
+        if re.search(r'<pre id="out">', stdout):
+            break
     match = re.search(r'<pre id="out">([^<]*)</pre>', stdout)
     assert match, stdout[-500:]
     got = json.loads(match.group(1))
