@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 PREFIX = "ETK/1 "
 
 
-def render(text: str, envelope: dict) -> str:
+def render(text: str, envelope: dict[str, Any]) -> str:
     body = text.rstrip("\n")
     line = PREFIX + json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return f"{body}\n{line}"
 
 
-def parse(text: str) -> dict | None:
+def parse(text: str) -> dict[str, Any] | None:
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines or not lines[-1].startswith(PREFIX):
         return None

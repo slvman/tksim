@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from tksim.labels import label
 from tksim.sim.runner import WorldSim
 from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
 
 
-def build_company(sim: WorldSim, company_id: str, *, events: list[dict]) -> dict | None:
+def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]]) -> dict[str, Any] | None:
     scenario = sim.engine.scenario
     company = next((item for item in scenario.companies if item.company_id == company_id), None)
     if company is None:
@@ -117,7 +119,7 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict]) -> dict
     }
 
 
-def _company_trips(sim: WorldSim, trips: list[dict], company_id: str) -> list[dict]:
+def _company_trips(sim: WorldSim, trips: list[dict[str, Any]], company_id: str) -> list[dict[str, Any]]:
     rows = []
     for row in trips:
         if row.get("company_id") == company_id:
@@ -133,7 +135,7 @@ def _company_trips(sim: WorldSim, trips: list[dict], company_id: str) -> list[di
     return rows
 
 
-def _profit_history(sim: WorldSim, company_id: str) -> list[dict]:
+def _profit_history(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
     rows = [
         entry
         for entry in sim.ledger
@@ -143,6 +145,7 @@ def _profit_history(sim: WorldSim, company_id: str) -> list[dict]:
     cumulative = 0
     history = []
     for entry in rows:
+        assert entry.sim_at is not None
         cumulative += entry.profit_rub
         history.append(
             {

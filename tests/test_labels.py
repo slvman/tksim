@@ -1,8 +1,9 @@
 """Русские подписи статусов для журнала и диалогов."""
 
+from fastapi.testclient import TestClient
+
 from tksim.labels import label
 from tksim.web.app import create_app
-from fastapi.testclient import TestClient
 
 
 def test_status_and_reason_labels() -> None:

@@ -12,6 +12,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import certifi
@@ -29,7 +30,7 @@ RETRYABLE = {429, 500, 502, 503, 504}
 FATAL = {401, 403}
 ATTEMPTS = 4
 
-Transport = Callable[[str, dict], tuple[int, dict | None]]
+Transport = Callable[[str, dict[str, Any]], tuple[int, dict[str, Any] | None]]
 Sleep = Callable[[float], None]
 Progress = Callable[[int, int, int, int], None]
 
@@ -53,12 +54,12 @@ def directions(scenario: Scenario) -> list[tuple[int, int]]:
     return [(origin, dest) for origin in ids for dest in ids if origin != dest]
 
 
-def flatten_average_prices(raw: dict) -> dict | None:
+def flatten_average_prices(raw: dict[str, Any]) -> dict[str, Any] | None:
     """Последний период из Data[] плюс Distance и WithNDS с корня ответа."""
     data = raw.get("Data")
     if not isinstance(data, list):
         return None
-    chosen: dict | None = None
+    chosen: dict[str, Any] | None = None
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -78,7 +79,7 @@ def urllib_transport(token: str) -> Transport:
     # Frameworks Python на macOS часто без корневых CA; certifi уже в зависимостях.
     context = ssl.create_default_context(cafile=certifi.where())
 
-    def post(path: str, body: dict) -> tuple[int, dict | None]:
+    def post(path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
         request = urllib.request.Request(
             API_HOST + path,
             data=json.dumps(body).encode("utf-8"),
@@ -107,10 +108,10 @@ def capture(
     sleep: Sleep = lambda _seconds: None,
     attempts: int = ATTEMPTS,
     progress: Progress | None = None,
-) -> tuple[dict, str]:
+) -> tuple[dict[str, Any], str]:
     when = captured_on or msk_today()
-    lanes: list[dict] = []
-    missing: list[dict] = []
+    lanes: list[dict[str, Any]] = []
+    missing: list[dict[str, Any]] = []
     pairs = directions(scenario)
     total = len(pairs)
     limit_reason: str | None = None
@@ -185,7 +186,7 @@ def capture(
     return document, _report(scenario, document)
 
 
-def write_snapshot(directory: Path, document: dict) -> Path:
+def write_snapshot(directory: Path, document: dict[str, Any]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     path = snapshot_path(directory, str(document["captured_on"]))
     payload = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
@@ -203,7 +204,7 @@ def _fetch(
     sleep: Sleep,
     attempts: int,
     secret: str,
-) -> tuple[dict | None, str | None]:
+) -> tuple[dict[str, Any] | None, str | None]:
     body = average_prices_payload(from_city_id=origin, to_city_id=dest, body_type="tent")
     delay = 2.0
     reason = "сеть"
@@ -229,7 +230,7 @@ def _fetch(
     return None, reason
 
 
-def _reason(payload: dict | None, status: int) -> str:
+def _reason(payload: dict[str, Any] | None, status: int) -> str:
     if isinstance(payload, dict):
         for key in ("reason", "error"):
             value = payload.get(key)
@@ -240,7 +241,7 @@ def _reason(payload: dict | None, status: int) -> str:
     return f"HTTP {status}"
 
 
-def _miss(origin: int, dest: int, reason: str) -> dict:
+def _miss(origin: int, dest: int, reason: str) -> dict[str, Any]:
     return {"from_city_id": origin, "to_city_id": dest, "reason": reason}
 
 
@@ -251,7 +252,7 @@ def _city(scenario: Scenario, city_id: int) -> str:
     return str(city_id)
 
 
-def _report(scenario: Scenario, document: dict) -> str:
+def _report(scenario: Scenario, document: dict[str, Any]) -> str:
     lanes = document["lanes"]
     missing = document["missing"]
     lines = [
@@ -266,7 +267,7 @@ def _report(scenario: Scenario, document: dict) -> str:
     return "\n".join(lines)
 
 
-def _json_object(raw: bytes) -> dict | None:
+def _json_object(raw: bytes) -> dict[str, Any] | None:
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from typing import Any
 
 from tksim.bus.envelope import PREFIX
+from tksim.bus.local import BusMessage
+from tksim.cargo.model import Cargo
 from tksim.labels import label
+from tksim.sim.planner import TripPlan
 from tksim.sim.runner import LIVE_STATES, WorldSim, _money, _when
 from tksim.world.clock import MSK
 
@@ -20,7 +24,7 @@ def list_dialogs(
     company: str | None,
     cargo: str | None,
     with_deal: bool = False,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     rows = []
     candidates = sim.bus.conversations_for_cargo(cargo) if cargo else sim.bus.conversations.values()
     for conversation in candidates:
@@ -61,7 +65,7 @@ def list_dialogs(
     return rows
 
 
-def dialog_detail(sim: WorldSim, conversation_id: str) -> dict | None:
+def dialog_detail(sim: WorldSim, conversation_id: str) -> dict[str, Any] | None:
     conversation = sim.bus.conversations.get(conversation_id)
     if conversation is None:
         return None
@@ -84,7 +88,7 @@ def dialog_detail(sim: WorldSim, conversation_id: str) -> dict | None:
     return {"conversation": head, "messages": messages}
 
 
-def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
+def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> dict[str, Any] | None:
     cargo = sim.cargos.get(cargo_id)
     if cargo is None:
         return None
@@ -169,7 +173,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict]) -> dict | None:
     }
 
 
-def _card_events(sim: WorldSim, cargo, plan, events: list[dict]) -> list[dict]:
+def _card_events(sim: WorldSim, cargo: Cargo, plan: TripPlan | None, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Всё по грузу по времени. Переписка — по сообщениям шины: в общем журнале она схлопнута до строки на диалог."""
     messages = _cargo_messages(sim, cargo.cargo_id)
     first_message = messages[0]["sim_at"] if messages else None
@@ -191,29 +195,30 @@ def _card_time(sim_at: str, today: date) -> str:
     return f"{moment:%H:%M}" if moment.date() == today else f"{moment:%d/%m %H:%M}"
 
 
-def _card_rank(row: dict) -> int:
+def _card_rank(row: dict[str, Any]) -> int:
     """В одну минуту: появление и поиск груза, затем переписка, затем то, к чему она привела."""
     if row["type"] == "cargo" and row["detail"].get("state") in {"new", "searching"}:
         return 0
     return 1 if row["type"] == "message" else 2
 
 
-def _card_moment(sim: WorldSim, row: dict, cargo, plan, first_message: str | None) -> str:
+def _card_moment(sim: WorldSim, row: dict[str, Any], cargo: Cargo, plan: TripPlan | None, first_message: str | None) -> str:
     """Журнал ловит смену состояния груза в конце тика; в карточке — момент из груза и плана рейса."""
     state = row["detail"].get("state") if row["type"] == "cargo" else None
-    exact = {
+    exact: datetime | None = {
         "new": cargo.created_at,
         "searching": datetime.fromisoformat(first_message) if first_message else None,
         "expired": cargo.created_at + timedelta(days=sim.engine.scenario.cargo.expire_days),
         "loading": None if plan is None else plan.load_start,
         "in_transit": None if plan is None else plan.load_end,
         "delivered": None if plan is None else plan.unload_end,
-    }.get(state)
+    }.get(state or "")
     logged = datetime.fromisoformat(row["sim_at"])
-    return min(logged, exact).isoformat() if exact is not None else row["sim_at"]
+    moment: str = row["sim_at"]
+    return min(logged, exact).isoformat() if exact is not None else moment
 
 
-def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict]:
+def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
     sent = [
         message
         for item in sim.bus.conversations_for_cargo(cargo_id)
@@ -253,7 +258,7 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict]:
     return rows
 
 
-def _card_title(sim: WorldSim, row: dict) -> str:
+def _card_title(sim: WorldSim, row: dict[str, Any]) -> str:
     """Строка журнала в карточке: груз, маршрут и слово «груз» уже в шапке."""
     detail = row["detail"]
     if row["type"] == "cargo" and "previous_price_rub" in detail:
@@ -279,10 +284,11 @@ def _card_title(sim: WorldSim, row: dict) -> str:
             f"Сделка {detail['deal_id']}: {detail['forwarder_id']} → {detail['carrier_id']}, "
             f"{_money(detail['carrier_rate_rub'])} ₽"
         )
-    return row["title"]
+    title: str = row["title"]
+    return title
 
 
-def _messages(sim: WorldSim, conversation_id: str):
+def _messages(sim: WorldSim, conversation_id: str) -> list[BusMessage]:
     return sim.bus.messages_in(conversation_id)
 
 

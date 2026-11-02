@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from heapq import heappop, heappush
 from pathlib import Path
+from typing import Any
 
 from tksim.cargo.generator import stream_rng
 from tksim.scenario import City, Scenario, TruckSpec
@@ -427,7 +428,7 @@ class WorldEngine:
             ],
         )
 
-    def _log(self, event_type: str, refs: dict, payload: dict) -> None:
+    def _log(self, event_type: str, refs: dict[str, Any], payload: dict[str, Any]) -> None:
         self._seq += 1
         self.store.append_event(self.run_id, self._seq, self.clock.now, event_type, refs, payload)
 
