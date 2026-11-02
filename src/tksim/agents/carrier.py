@@ -14,7 +14,9 @@ from tksim.agents.rules import (
     away_tail,
     carrier_margin,
     collection_minutes,
+    combined_margin_clears,
     direction_margin,
+    minimum_combined_rate,
     minimum_rate,
     passes_margin,
 )
@@ -23,7 +25,7 @@ from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
 from tksim.sim.planner import TripPlan, idle_since, plan_trip
 from tksim.sim.types import LIVE_STATES, Board, Offer, _reply_text
-from tksim.world.engine import TruckRuntime
+from tksim.world.engine import Binding, TruckRuntime
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
@@ -220,16 +222,23 @@ class CarrierAgent:
     def _rate_plans(
         self, carrier_id: str, cargo: Cargo, rate: float, cost: float, plans: list[TripPlan]
     ) -> list[TripPlan]:
-        """Планы, у которых ставка проходит маржу именно этой машины."""
+        """Планы, у которых ставка проходит маржу машины или пару «в круг» на этой машине."""
         trucks = self.world.engine.trucks
-        return [
-            plan
-            for plan in plans
-            if passes_margin(rate, cost, self._truck_margin(carrier_id, cargo, trucks[plan.truck_id]))
-        ]
+        accepted: list[TripPlan] = []
+        for plan in plans:
+            truck = trucks[plan.truck_id]
+            if passes_margin(rate, cost, self._truck_margin(carrier_id, cargo, truck)):
+                accepted.append(plan)
+                continue
+            if self._round_pair(carrier_id, cargo, rate, cost, truck, plan):
+                accepted.append(plan)
+        return accepted
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
-        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз."""
+        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз.
+
+        Учитывается и пара «в круг»: встречная не выше ставки, с которой общая маржа уже больше 5 %.
+        """
         cost = self.world._cost(cargo, carrier_id)
         if cost is None:
             return None
@@ -241,10 +250,108 @@ class CarrierAgent:
         if not plans:
             return None
         trucks = self.world.engine.trucks
-        return min(
-            minimum_rate(cost, self._truck_margin(carrier_id, cargo, trucks[plan.truck_id]))
-            for plan in plans
+        best: int | None = None
+        for plan in plans:
+            truck = trucks[plan.truck_id]
+            candidate = minimum_rate(cost, self._truck_margin(carrier_id, cargo, truck))
+            for partner_rate, partner_cost in self._round_partners(carrier_id, cargo, truck, plan):
+                candidate = min(candidate, minimum_combined_rate(partner_rate, cost, partner_cost))
+            best = candidate if best is None else min(best, candidate)
+        return best
+
+    def _round_pair(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float,
+        cost: float,
+        truck: TruckRuntime,
+        plan: TripPlan,
+    ) -> bool:
+        """Ставка ниже порога машины, но пара с другим рейсом этой машины строго выше 5 %."""
+        return any(
+            combined_margin_clears(rate, partner_rate, cost, partner_cost)
+            for partner_rate, partner_cost in self._round_partners(carrier_id, cargo, truck, plan)
         )
+
+    def _round_partners(
+        self, carrier_id: str, cargo: Cargo, truck: TruckRuntime, plan: TripPlan
+    ) -> list[tuple[float, float]]:
+        """Пары (ставка ТК, себестоимость) рейса, который эта машина берёт сразу перед планом или сразу после.
+
+        Незавершённый рейс машины — первый в паре: план уже стоит за ним, окно нового груза проверено
+        планировщиком. Свободная машина парует ещё не взятый груз только если тот успевает на погрузку
+        после этого плана. Завершённые рейсы в пару не входят.
+        """
+        now = self.world.engine.clock.now
+        live = [binding for binding in truck.bindings if binding.end > now]
+        if live:
+            last = max(live, key=lambda binding: (binding.end, binding.cargo_id))
+            if last.cargo_id == cargo.cargo_id:
+                return []
+            other = self.world.cargos.get(last.cargo_id)
+            deal = self.world.deals.get(last.cargo_id)
+            if other is None or deal is None or deal.carrier_rate_rub is None:
+                return []
+            other_cost = self.world._cost(other, carrier_id)
+            if other_cost is None:
+                return []
+            return [(float(deal.carrier_rate_rub), float(other_cost))]
+        partners: list[tuple[float, float]] = []
+        for partner, partner_rate in self._open_pair_rates(carrier_id, cargo):
+            partner_cost = self.world._cost(partner, carrier_id)
+            if partner_cost is None:
+                continue
+            if self._fits_after(truck, plan, partner):
+                partners.append((partner_rate, float(partner_cost)))
+        return partners
+
+    def _open_pair_rates(self, carrier_id: str, cargo: Cargo) -> list[tuple[Cargo, float]]:
+        """Ещё не взятые грузы и ставка, которую ТК получит, если возьмёт их вместе с текущим."""
+        rates: list[tuple[Cargo, float]] = []
+        for partner in self.world.cargos.values():
+            if partner.cargo_id == cargo.cargo_id or partner.cargo_id in self.world.deals:
+                continue
+            if partner.state not in {"new", "searching"}:
+                continue
+            rate = self._pair_rate(carrier_id, partner)
+            if rate is None:
+                continue
+            rates.append((partner, rate))
+        return rates
+
+    def _pair_rate(self, carrier_id: str, partner: Cargo) -> float | None:
+        offers = [
+            offer.rate_rub
+            for offer in self.world.offers.values()
+            if offer.carrier_id == carrier_id
+            and offer.cargo_id == partner.cargo_id
+            and offer.state in {"sent", *LIVE_STATES}
+        ]
+        if offers:
+            return max(offers)
+        if partner.price_rub is None:
+            return None
+        own = partner.owner_company_id == carrier_id and not partner.shared
+        shared = partner.shared and carrier_id in partner.visibility
+        if own or shared:
+            return float(partner.price_rub)
+        return None
+
+    def _fits_after(self, truck: TruckRuntime, first: TripPlan, second: Cargo) -> bool:
+        """Второй груз успевает в своё окно погрузки, если встать под него сразу после первого рейса."""
+        binding = Binding(
+            cargo_id=first.cargo_id,
+            origin=first.origin_city,
+            dest=first.dest_city,
+            start=first.depart_at,
+            end=first.unload_end,
+        )
+        truck.bindings.append(binding)
+        try:
+            return plan_trip(self.world.engine, truck, second) is not None
+        finally:
+            truck.bindings.pop()
 
     def _ready(self, offer: Offer, plan: TripPlan) -> bool:
         """«Готов»: машина названа кандидатом, но не бронируется и остаётся доступной другим планам."""
@@ -512,7 +619,7 @@ class CarrierAgent:
             return None
         cost = self.world._cost(cargo, offer.carrier_id)
         if cost is None or not self._rate_plans(offer.carrier_id, cargo, offer.rate_rub, cost, [plan]):
-            # Маржа машины к брони уже выше, чем была в «Готов»: цепочка рейсов не домой выросла.
+            # Обычная маржа машины выросла или пара «в круг» уже не собирается.
             self._decline(offer, "low_rate")
             return None
         return plan

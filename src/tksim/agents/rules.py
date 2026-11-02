@@ -9,6 +9,8 @@ from tksim.money import rubles
 
 # Мгновенное «Готов» — та же проверка, что порог машины, плюс эти пункты.
 INSTANT_MARGIN_EXTRA = 5.0
+# Общая маржа двух рейсов одной машины. Сравнение строгое: ровно 5 % пару не открывает.
+ROUND_COMBINED_MARGIN_PCT = 5.0
 
 
 def offer_rate(price_rub: float, margin_pct: float) -> int:
@@ -95,6 +97,33 @@ def carrier_margin(*, direction: float, idle_hours: float, away_trips: int) -> f
 def passes_margin(rate: float, cost: float, margin: float) -> bool:
     # Граница на двоичной дроби иначе оказывается чуть выше ровного числа.
     return rate + 1e-6 >= cost * (1 + margin / 100)
+
+
+def combined_margin_clears(rate_a: float, rate_b: float, cost_a: float, cost_b: float) -> bool:
+    """Пара проходит, когда общая маржа строго больше 5 % от суммы себестоимостей.
+
+    Общая маржа = (ставка₁ + ставка₂ − себестоимость₁ − себестоимость₂) / (себестоимость₁ + себестоимость₂).
+    Ровно 5 % не проходит. Обычный порог каждого плеча здесь не проверяется.
+    """
+    total_cost = cost_a + cost_b
+    if total_cost <= 0:
+        return False
+    return (rate_a + rate_b) * 100 > total_cost * (100 + ROUND_COMBINED_MARGIN_PCT)
+
+
+def minimum_combined_rate(partner_rate: float, cost: float, partner_cost: float) -> int:
+    """Наименьшая целая ставка, с которой пара уже строго выше 5 %."""
+    if cost < 0 or partner_cost < 0:
+        raise ValueError("cost must be >= 0")
+    need = (cost + partner_cost) * (100 + ROUND_COMBINED_MARGIN_PCT) - partner_rate * 100
+    if need <= 0:
+        return 0
+    candidate = int(need // 100) + 1
+    if not combined_margin_clears(candidate, partner_rate, cost, partner_cost):
+        candidate += 1
+    while candidate > 0 and combined_margin_clears(candidate - 1, partner_rate, cost, partner_cost):
+        candidate -= 1
+    return candidate
 
 
 def minimum_rate(cost: float, margin: float) -> int:

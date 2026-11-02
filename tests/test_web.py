@@ -347,7 +347,7 @@ def test_cargo_card_journal_has_every_event(tmp_path):
         session = client.app.state.session
         sim = session.sim
         session.set_speed(3600)
-        for _ in range(200):
+        for _ in range(360):
             session.tick(0.5)
         delivered = [
             cargo_id

@@ -78,8 +78,11 @@ def test_minimum_rate_is_exact_for_every_carrier(engine: WorldEngine, carrier_id
     assert sim._decide(carrier_id, cargo, counter - 1) == ("low_rate", None)
 
 
-def test_non_home_trip_does_not_lower_the_counter(engine: WorldEngine) -> None:
-    """Рейс не домой поднимает маржу только этой машины. Встречная — минимум по остальным."""
+def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: WorldEngine) -> None:
+    """Незавершённый рейс поднимает обычную маржу этой машины и одновременно открывает круг.
+
+    Встречная — минимум: 7 001 по паре на занятой машине, у свободных по-прежнему 11 000.
+    """
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     back = _cargo(
@@ -95,21 +98,21 @@ def test_non_home_trip_does_not_lower_the_counter(engine: WorldEngine) -> None:
     cargo = _cargo(now, load_to=now + timedelta(days=6))
     sim.add_cargo(back)
     sim.add_cargo(cargo)
-    plain = sim._min_rate("ТК2", cargo)
-    assert plain == 11_000
+    assert sim._min_rate("ТК2", cargo) == 11_000
     truck = next(truck for truck in engine.trucks.values() if truck.company_id == "ТК2")
     plan = plan_trip(engine, truck, back)
     assert plan is not None
     assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=14_000, offer_id=None)
-    assert sim._min_rate("ТК2", cargo) == plain
+    assert sim._min_rate("ТК2", cargo) == 7_001
     cost = sim._cost(cargo, "ТК2")
     plans = sim._ranked_plans("ТК2", cargo)
-    at_plain = [item.truck_id for item in sim._rate_plans("ТК2", cargo, plain, cost, plans)]
-    assert truck.truck_id not in at_plain
-    assert len(at_plain) == len(plans) - 1
+    at_pair = sim._rate_plans("ТК2", cargo, 7_001, cost, plans)
+    assert [item.truck_id for item in at_pair] == [truck.truck_id]
+    assert sim._rate_plans("ТК2", cargo, 7_000, cost, plans) == []
     raised = minimum_rate(cost, 13)
     assert truck.truck_id in [item.truck_id for item in sim._rate_plans("ТК2", cargo, raised, cost, plans)]
-    assert sim._decide("ТК2", cargo, plain - 1) == ("low_rate", None)
+    idle = [item.truck_id for item in sim._rate_plans("ТК2", cargo, 11_000, cost, plans)]
+    assert truck.truck_id in idle and len(idle) == len(plans)
 
 
 def test_forwarder_offers_the_counter_rate_at_once_and_the_deal_goes_through(engine: WorldEngine) -> None:
