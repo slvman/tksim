@@ -248,7 +248,7 @@ def _contested(engine: WorldEngine):
     sim.add_cargo(rich)
     sim.add_cargo(cheap)
     a = _ready_offer(sim, rich, "a", "ТК1", "Эксп1", 20_000)
-    b = _ready_offer(sim, cheap, "b", "ТК1", "Эксп2", 11_600)
+    b = _ready_offer(sim, cheap, "b", "ТК1", "Эксп2", 11_700)
     assert a.truck_id == b.truck_id == "ТК1-1"
     neg_a = _negotiation(sim, rich, "Эксп1", {"ТК1": "a"})
     neg_b = _negotiation(sim, cheap, "Эксп2", {"ТК1": "b"})
