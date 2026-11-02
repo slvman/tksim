@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from heapq import heappop, heappush
 from pathlib import Path
+from typing import Any
 
 from tksim.cargo.generator import stream_rng
 from tksim.scenario import City, Scenario, TruckSpec
@@ -177,22 +178,6 @@ class WorldEngine:
         self.clock.jump_to(moment)
         self._drain()
 
-    def release(self, truck_id: str, cargo_id: str) -> CommandResult:
-        truck = self.trucks.get(truck_id)
-        if truck is None:
-            return CommandResult(False, "unknown_truck")
-        binding = next((item for item in truck.bindings if item.cargo_id == cargo_id), None)
-        if binding is None or binding.end <= self.clock.now:
-            return CommandResult(True, None)
-        if binding.start <= self.clock.now:
-            return CommandResult(False, "in_progress")
-        truck.bindings = [item for item in truck.bindings if item.cargo_id != cargo_id]
-        self._sync(truck)
-        self._log("released", {"truck_id": truck_id, "cargo_id": cargo_id}, {})
-        self._persist(truck)
-        self.audit()
-        return CommandResult(True, None)
-
     def assign(
         self,
         truck_id: str,
@@ -255,13 +240,6 @@ class WorldEngine:
         if len(hits) > 1:
             raise InvariantError(f"{truck_id} is on {hits}")
         return hits[0] if hits else None
-
-    def free_in(self, sim_code: str) -> list[str]:
-        return sorted(
-            truck.truck_id
-            for truck in self.trucks.values()
-            if truck.parked and truck.state == "free" and truck.city == sim_code
-        )
 
     def audit(self) -> None:
         owners: dict[str, str] = {}
@@ -450,7 +428,7 @@ class WorldEngine:
             ],
         )
 
-    def _log(self, event_type: str, refs: dict, payload: dict) -> None:
+    def _log(self, event_type: str, refs: dict[str, Any], payload: dict[str, Any]) -> None:
         self._seq += 1
         self.store.append_event(self.run_id, self._seq, self.clock.now, event_type, refs, payload)
 

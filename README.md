@@ -57,7 +57,11 @@ uv run tksim
 
 ```bash
 uv run pytest
+uv run ruff check
+uv run mypy src
 ```
+
+`ruff check` — линт `src` и `tests` (правила в `pyproject.toml`), `mypy src` — `--strict` на коде симулятора; обе проверки идут в CI рядом с тестами.
 
 ## Снимок ставок ATI
 

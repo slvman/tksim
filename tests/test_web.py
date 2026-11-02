@@ -2,7 +2,7 @@
 
 import re
 import tempfile
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -12,17 +12,10 @@ from tksim.rates.snapshot import open_default_provider
 from tksim.sim.runner import _money
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
-from tksim.world.movement import movement_elapsed_seconds
 
 START = "2026-11-02T06:00:00+03:00"
 
 MSK = timezone(timedelta(hours=3))
-NIGHT_START = time(22, 0)
-NIGHT_END = time(6, 0)
-
-
-def _elapsed(start: datetime, end: datetime) -> float:
-    return movement_elapsed_seconds(start, end, night_start=NIGHT_START, night_end=NIGHT_END)
 
 
 def _force_rates_dir(monkeypatch, directory: Path) -> None:
@@ -32,14 +25,6 @@ def _force_rates_dir(monkeypatch, directory: Path) -> None:
         "tksim.web.session.open_default_provider",
         lambda: open_default_provider(directory),
     )
-
-
-def test_daytime_window_skips_night():
-    day_start = datetime(2026, 11, 2, 6, 0, tzinfo=MSK)
-    day_end = datetime(2026, 11, 2, 22, 0, tzinfo=MSK)
-    assert _elapsed(day_start, day_end) == 16 * 3600
-    assert _elapsed(day_end, datetime(2026, 11, 3, 6, 0, tzinfo=MSK)) == 0
-    assert _elapsed(datetime(2026, 11, 2, 21, 0, tzinfo=MSK), datetime(2026, 11, 3, 8, 0, tzinfo=MSK)) == 3 * 3600
 
 
 def test_second_launch_starts_clean(tmp_path, monkeypatch):

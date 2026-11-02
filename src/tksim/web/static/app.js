@@ -121,7 +121,7 @@ const map = L.map("map", {
   minZoom: 4,
   maxZoom: 12,
 });
-const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 12,
   attribution: "&copy; OpenStreetMap",
 }).addTo(map);
@@ -505,7 +505,6 @@ function lockMapLimits(cities) {
   // maxBounds чуть шире fit-кадра — нельзя уехать к Балтике/Чёрному морю.
   const limit = map.getBounds().extend(citiesFrame(cities, 0.05)).pad(0.02);
   map.setMaxBounds(limit);
-  if (tiles.setBounds) tiles.setBounds(limit);
 }
 
 /** Насколько бейджи и подписи городов вылезают за край карты (с отступом edge), px. */

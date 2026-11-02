@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from tksim.money import rubles
 
@@ -70,7 +71,7 @@ def gap_quote(
 
 
 def parse_average_prices(
-    raw: dict,
+    raw: dict[str, Any],
     *,
     from_city_id: int,
     to_city_id: int,
@@ -93,8 +94,10 @@ def parse_average_prices(
             body_type=body_type,
             weight_t=weight_t,
         )
-    prices = raw.get("Prices") if isinstance(raw.get("Prices"), dict) else {}
-    in_rub = raw.get("PricesInRub") if isinstance(raw.get("PricesInRub"), dict) else {}
+    prices_raw = raw.get("Prices")
+    prices = prices_raw if isinstance(prices_raw, dict) else {}
+    in_rub_raw = raw.get("PricesInRub")
+    in_rub = in_rub_raw if isinstance(in_rub_raw, dict) else {}
     average_per_km = _number(prices.get("AveragePrice"))
     upper = _number(prices.get("UpperPrice"))
     bottom = _number(prices.get("BottomPrice"))

@@ -7,10 +7,10 @@ import tomllib
 from dataclasses import dataclass
 from datetime import datetime, time
 from pathlib import Path
+from typing import Any, cast
 
 from tksim.world.clock import SPEED_PRESETS, ensure_msk
 from tksim.world.movement import day_length_seconds
-
 
 START_TRUCKS = ("random", "home")
 
@@ -194,7 +194,7 @@ def load_scenario(path: Path | None = None) -> Scenario:
     )
 
 
-def _cities(raw: dict) -> tuple[City, ...]:
+def _cities(raw: dict[str, Any]) -> tuple[City, ...]:
     rows = raw.get("city")
     if not isinstance(rows, list) or len(rows) != 9:
         raise ScenarioError("scenario needs exactly 9 cities")
@@ -231,7 +231,7 @@ def _cities(raw: dict) -> tuple[City, ...]:
     return tuple(cities)
 
 
-def _lanes(raw: dict, cities: dict[str, City]) -> tuple[Lane, ...]:
+def _lanes(raw: dict[str, Any], cities: dict[str, City]) -> tuple[Lane, ...]:
     rows = raw.get("lane")
     if not isinstance(rows, list):
         raise ScenarioError("lanes are missing")
@@ -258,7 +258,7 @@ def _lanes(raw: dict, cities: dict[str, City]) -> tuple[Lane, ...]:
     return tuple(directed.values())
 
 
-def _policy(raw: dict) -> Policy:
+def _policy(raw: dict[str, Any]) -> Policy:
     row = raw["policy"]
     window_min = int(row["carrier_offer_window_min"])
     window_max = int(row["carrier_offer_window_max"])
@@ -267,7 +267,7 @@ def _policy(raw: dict) -> Policy:
     defaults = Policy.__dataclass_fields__
     # Старые сценарии без этих ключей грузятся со значениями по умолчанию; hold_* больше не читаются.
     timeouts = {
-        key: _optional_int(row, key, defaults[key].default, minimum=minimum)
+        key: _optional_int(row, key, cast(int, defaults[key].default), minimum=minimum)
         for key, minimum in (
             ("forwarder_deal_wait_min", 1),
             ("forwarder_deal_wait_floor_real_s", 0),
@@ -302,14 +302,14 @@ def _policy(raw: dict) -> Policy:
     )
 
 
-def _optional_int(row: dict, key: str, default: int, *, minimum: int) -> int:
+def _optional_int(row: dict[str, Any], key: str, default: int, *, minimum: int) -> int:
     value = row.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ScenarioError(f"policy.{key} must be an integer >= {minimum}")
     return value
 
 
-def _companies(raw: dict, cities: dict[str, City], policy: Policy) -> tuple[Company, ...]:
+def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> tuple[Company, ...]:
     rows = raw.get("company")
     if not isinstance(rows, list) or len(rows) != 6:
         raise ScenarioError("scenario needs exactly 6 companies")
@@ -344,8 +344,8 @@ def _companies(raw: dict, cities: dict[str, City], policy: Policy) -> tuple[Comp
     return tuple(companies)
 
 
-def _fleet(raw: dict) -> dict:
-    fleet = raw["fleet"]
+def _fleet(raw: dict[str, Any]) -> dict[str, Any]:
+    fleet: dict[str, Any] = raw["fleet"]
     body = _text(fleet, "body_type")
     if body != "tent":
         raise ScenarioError("fleet body_type must be tent")
@@ -357,7 +357,7 @@ def _fleet(raw: dict) -> dict:
     return fleet
 
 
-def _trucks(companies: tuple[Company, ...], fleet: dict) -> tuple[TruckSpec, ...]:
+def _trucks(companies: tuple[Company, ...], fleet: dict[str, Any]) -> tuple[TruckSpec, ...]:
     trucks: list[TruckSpec] = []
     per_carrier = int(fleet["per_carrier"])
     for company in companies:
@@ -380,7 +380,7 @@ def _trucks(companies: tuple[Company, ...], fleet: dict) -> tuple[TruckSpec, ...
     return tuple(trucks)
 
 
-def _cargo(raw: dict) -> CargoParams:
+def _cargo(raw: dict[str, Any]) -> CargoParams:
     row = raw["cargo"]
     return CargoParams(
         carrier_per_day=float(row["carrier_per_day"]),
@@ -397,7 +397,7 @@ def _cargo(raw: dict) -> CargoParams:
     )
 
 
-def _speed(raw: dict) -> SpeedConfig:
+def _speed(raw: dict[str, Any]) -> SpeedConfig:
     row = raw["speed"]
     presets = frozenset(int(item) for item in row["presets"])
     local_only = frozenset(int(item) for item in row["local_only"])
@@ -419,7 +419,7 @@ def _speed(raw: dict) -> SpeedConfig:
     )
 
 
-def _flags(raw: dict) -> Flags:
+def _flags(raw: dict[str, Any]) -> Flags:
     row = raw["flags"]
     return Flags(
         subcontract=bool(row["subcontract"]),
@@ -427,7 +427,7 @@ def _flags(raw: dict) -> Flags:
     )
 
 
-def _clock_start(raw: dict) -> datetime:
+def _clock_start(raw: dict[str, Any]) -> datetime:
     value = raw["clock"]["start"]
     try:
         parsed = datetime.fromisoformat(value)
@@ -436,7 +436,7 @@ def _clock_start(raw: dict) -> datetime:
         raise ScenarioError("clock.start must be MSK, +03:00") from exc
 
 
-def _tick_seconds(raw: dict) -> float:
+def _tick_seconds(raw: dict[str, Any]) -> float:
     tick_ms = int(raw["clock"]["tick_ms"])
     if tick_ms != 200:
         raise ScenarioError("clock tick must be 200 ms")
@@ -454,7 +454,7 @@ def _hhmm(value: str, label: str) -> time:
     return parsed
 
 
-def _text(row: dict, key: str) -> str:
+def _text(row: dict[str, Any], key: str) -> str:
     value = row[key]
     if not isinstance(value, str) or not value.strip():
         raise ScenarioError(f"empty {key}")

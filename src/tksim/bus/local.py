@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 
 @dataclass
@@ -23,7 +24,7 @@ class BusMessage:
     sender: str
     recipient: str
     text: str
-    envelope: dict | None
+    envelope: dict[str, Any] | None
     redelivered: bool = False
     acked: bool = False
     sim_at: datetime | None = None
@@ -107,7 +108,7 @@ class LocalBus:
         sender: str,
         recipient: str,
         text: str,
-        envelope: dict | None,
+        envelope: dict[str, Any] | None,
         message_id: str | None = None,
     ) -> BusMessage:
         conversation = self.conversations[conversation_id]

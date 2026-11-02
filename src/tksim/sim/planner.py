@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from tksim.cargo.model import Cargo
 from tksim.world.engine import TruckRuntime, WorldEngine
