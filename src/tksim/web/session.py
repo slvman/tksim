@@ -57,7 +57,7 @@ class LiveSession:
 
     def tick(self, real_seconds: float) -> None:
         with self._lock:
-            self.sim.tick(real_seconds)
+            self.sim.tick(real_seconds, on_event=self._capture)
             self._capture()
             self._index_cargo_rows()
 

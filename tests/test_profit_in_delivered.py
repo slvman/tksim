@@ -29,8 +29,8 @@ def test_delivered_row_carries_profit_for_both_deal_kinds(tmp_path):
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(80):
-            session.tick(120)
+        for _ in range(9600):
+            session.tick(1)
             if {"carriage", "own_fleet"} <= _delivered_kinds(session.sim):
                 break
         sim = session.sim

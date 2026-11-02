@@ -73,8 +73,9 @@ def test_margin_rules_use_percentage_points_and_keep_the_floor() -> None:
     assert reduce_margin(10, 10, 10) == 10
     assert collection_minutes(0, 0, 20) == 0
     assert collection_minutes(1, 0, 20) == 20
-    assert deadline_seconds(1, 30, 20) == 30 * 60
-    assert deadline_seconds(600, 60, 40) == 40 * 600
+    assert deadline_seconds(30, bus_mode="panda", accel=1, real_floor_seconds=20) == 30 * 60
+    assert deadline_seconds(60, bus_mode="panda", accel=600, real_floor_seconds=40) == 40 * 600
+    assert deadline_seconds(40, bus_mode="local", accel=3600, real_floor_seconds=20) == 40 * 60
     assert cost_rub(8_200, 1) == 8_200
 
 

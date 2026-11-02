@@ -44,7 +44,7 @@ def test_cargo_rows_name_cities(tmp_path):
         assert not [title for title in titles if code.search(title)]
         assert any(re.match(r"^Груз C-\d{4} [А-ЯЁ][^:→]* → [А-ЯЁ][^:→]*: [\d\u00a0]+ → [\d\u00a0]+ ₽$", title) for title in titles)
 
-        cargo_id = next(iter(delivered))
+        cargo_id = next(cargo_id for cargo_id in delivered if sim.deals[cargo_id].kind == "carriage")
         card = client.get(f"/api/cargos/{cargo_id}").json()
         assert not [row["card_title"] for row in card["events"] if code.search(row["card_title"])]
         assert any(row["card_title"].startswith("Доставлен. Прибыль: ") for row in card["events"])

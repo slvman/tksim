@@ -6,6 +6,7 @@ Panda и UI сюда не входят. Субподряд ТК→ТК не со
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from heapq import heappop, heappush
@@ -183,6 +184,7 @@ class WorldSim:
         self._engaged: set[str] = set()
         self._agenda: list[tuple[datetime, int, str, str]] = []
         self._agenda_seq = 0
+        self._dirty = False
         self._deal_seq = 0
         self._offer_seq = 0
         self.rotation = 0
@@ -203,47 +205,54 @@ class WorldSim:
 
     def add_cargo(self, cargo: Cargo) -> None:
         self.cargos[cargo.cargo_id] = cargo
+        self._dirty = True
 
     def run_until(self, horizon: datetime) -> Summary:
-        steps = 0
-        while self.engine.clock.now < horizon:
-            steps += 1
-            if steps > 200_000:
-                raise RuntimeError("simulation did not reach the horizon")
-            nxt = self._next_time()
-            if nxt is None or nxt > horizon:
-                self.engine.advance_to(horizon)
-                self._refresh()
-                self._settle()
-                break
-            if nxt > self.engine.clock.now:
-                self.engine.advance_to(nxt)
-            self._refresh()
-            self._fire_agenda()
-            self._settle()
+        self._run_to(horizon)
         self.engine.audit()
         return self.summary()
 
-    def tick(self, real_seconds: float) -> None:
-        """Продвинуть мир на реальные секунды с текущим множителем. Пауза время не копит."""
-        if real_seconds < 0:
-            raise ValueError("real seconds must be >= 0")
-        self.engine.advance_real(real_seconds)
-        self._refresh()
-        self._fire_agenda()
-        self._settle()
+    def tick(self, real_seconds: float, on_event: Callable[[], None] | None = None) -> None:
+        """Продвинуть мир на реальные секунды с текущим множителем. Пауза время не копит.
+
+        Внутри шага события разбираются по одному, каждое в свой момент, как в ``run_until``:
+        итог прогона зависит от seed и сценария, а не от скорости и длины тика.
+        ``on_event`` вызывается после каждого события — журналу нужно время события, а не конца тика.
+        """
+        self._run_to(self.engine.clock.after_real(real_seconds), on_event)
 
     def step(self) -> bool:
         """До следующего события симуляции: генератор, повестка агентов, движок."""
         nxt = self._next_time()
         if nxt is None:
             return False
-        if nxt > self.engine.clock.now:
-            self.engine.advance_to(nxt)
+        self._process(nxt)
+        return True
+
+    def _run_to(self, horizon: datetime, on_event: Callable[[], None] | None = None) -> None:
+        """Агенты решают только в моменты событий; между ними часы идут без решений."""
+        steps = 0
+        while True:
+            nxt = self._next_time()
+            if nxt is None or nxt > horizon:
+                break
+            steps += 1
+            if steps > 200_000:
+                raise RuntimeError("simulation did not reach the horizon")
+            self._process(nxt)
+            if on_event is not None:
+                on_event()
+        if horizon > self.engine.clock.now:
+            self.engine.advance_to(horizon)
+            self._refresh()
+
+    def _process(self, moment: datetime) -> None:
+        self._dirty = False
+        if moment > self.engine.clock.now:
+            self.engine.advance_to(moment)
         self._refresh()
         self._fire_agenda()
         self._settle()
-        return True
 
     def summary(self) -> Summary:
         created = len(self.cargos)
@@ -265,6 +274,8 @@ class WorldSim:
 
     def _next_time(self) -> datetime | None:
         now = self.engine.clock.now
+        if self._dirty:
+            return now
         times = [item for item in (self.generator.next_at(), self.engine.next_event_at(), self._next_price_at()) if item]
         if self._agenda:
             times.append(self._agenda[0][0])
@@ -301,6 +312,14 @@ class WorldSim:
                 offer = self.offers.get(key)
                 if offer is not None:
                     self._resolve_stalls(offer.carrier_id)
+
+    def _deadline(self, sim_minutes: int, real_floor_seconds: int) -> int:
+        return deadline_seconds(
+            sim_minutes,
+            bus_mode=self.engine.bus_mode,
+            accel=self.engine.clock.accel,
+            real_floor_seconds=real_floor_seconds,
+        )
 
     def _schedule(self, when: datetime, kind: str, offer_id: str) -> None:
         self._agenda_seq += 1
@@ -703,7 +722,7 @@ class WorldSim:
         if offer.stall_until is not None:
             return False
         policy = self.engine.scenario.policy
-        seconds = deadline_seconds(self.engine.clock.accel, policy.carrier_stall_max_min, policy.carrier_stall_floor_real_s)
+        seconds = self._deadline(policy.carrier_stall_max_min, policy.carrier_stall_floor_real_s)
         offer.stall_until = self.engine.clock.now + timedelta(seconds=seconds)
         self.stalled.add(offer.offer_id)
         self._schedule(offer.stall_until, "stall", offer.offer_id)
@@ -959,11 +978,7 @@ class WorldSim:
         if negotiation.offered == before:
             negotiation.round -= 1
             return False
-        seconds = deadline_seconds(
-            self.engine.clock.accel,
-            policy.forwarder_collect_min,
-            policy.forwarder_collect_floor_real_s,
-        )
+        seconds = self._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
         negotiation.collect_until = self.engine.clock.now + timedelta(seconds=seconds)
         return True
 
@@ -997,11 +1012,7 @@ class WorldSim:
         rate = min([offer_rate(cargo.price_rub or 0, negotiation.margin_pct), *counters.values()])
         now = self.engine.clock.now
         policy = self._company(forwarder_id).policy
-        seconds = deadline_seconds(
-            self.engine.clock.accel,
-            policy.forwarder_collect_min,
-            policy.forwarder_collect_floor_real_s,
-        )
+        seconds = self._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
         negotiation.collect_until = now + timedelta(seconds=seconds)
         targets = self._targets(forwarder_id, cargo)
         if not targets:
@@ -1096,11 +1107,7 @@ class WorldSim:
         policy = self._company(forwarder_id).policy
         offer.state = "proposed"
         negotiation.proposed.append(offer.offer_id)
-        seconds = deadline_seconds(
-            self.engine.clock.accel,
-            policy.forwarder_deal_wait_min,
-            policy.forwarder_deal_wait_floor_real_s,
-        )
+        seconds = self._deadline(policy.forwarder_deal_wait_min, policy.forwarder_deal_wait_floor_real_s)
         negotiation.deal_wait_until = self.engine.clock.now + timedelta(seconds=seconds)
         self._post_forwarder(
             offer,

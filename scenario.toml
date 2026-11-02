@@ -48,6 +48,7 @@ forwarder_collect_min = 30
 carrier_offer_window_min = 0
 carrier_offer_window_max = 20
 open_dialogs_max = 10
+# *_floor_real_s — минимум срока в реальных секундах × ускорение, только для сети Panda; на локальной шине не действует.
 forwarder_collect_floor_real_s = 20
 cost_factor = 1.0
 margin_cut_after_min = 30
