@@ -7,9 +7,9 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from tksim.world.clock import ensure_msk
-
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS run (
@@ -78,8 +78,8 @@ class StoredEvent:
     seq: int
     sim_at: datetime
     type: str
-    refs: dict
-    payload: dict
+    refs: dict[str, Any]
+    payload: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,8 +145,8 @@ class Store:
         seq: int,
         sim_at: datetime,
         event_type: str,
-        refs: dict,
-        payload: dict,
+        refs: dict[str, Any],
+        payload: dict[str, Any],
     ) -> None:
         self.conn.execute(
             """
@@ -295,7 +295,7 @@ class Store:
             ),
         )
 
-    def ledger(self, run_id: str, *, company_id: str | None = None) -> list[dict]:
+    def ledger(self, run_id: str, *, company_id: str | None = None) -> list[dict[str, Any]]:
         if company_id:
             rows = self.conn.execute(
                 """
@@ -335,7 +335,7 @@ class Store:
         ]
 
     def run(self, run_id: str) -> sqlite3.Row:
-        row = self.conn.execute("SELECT * FROM run WHERE id = ?", (run_id,)).fetchone()
+        row: sqlite3.Row | None = self.conn.execute("SELECT * FROM run WHERE id = ?", (run_id,)).fetchone()
         if row is None:
             raise KeyError(run_id)
         return row
@@ -349,5 +349,5 @@ def _load(value: str) -> datetime:
     return ensure_msk(datetime.fromisoformat(value))
 
 
-def _json(payload: dict) -> str:
+def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

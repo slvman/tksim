@@ -4,13 +4,13 @@ from datetime import timedelta
 
 import pytest
 
+from test_phase1_sim import _cargo, _offer
 from tksim.bus.envelope import parse
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
 from tksim.world.engine import WorldEngine
-from test_phase1_sim import _cargo, _offer
 
 
 def _sim(engine: WorldEngine, *, price: float, carriers=("ТК1",)) -> tuple[WorldSim, object]:

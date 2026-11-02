@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from test_phase1_sim import _cargo
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import Offer, WorldSim
 from tksim.world.engine import WorldEngine
-from test_phase1_sim import _cargo
 
 
 def _back(now, *, price: float = 14_000.0):

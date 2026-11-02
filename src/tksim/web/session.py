@@ -7,6 +7,7 @@ import threading
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from tksim.labels import label, truck_title
 from tksim.money import rubles
@@ -19,12 +20,13 @@ from tksim.web.pulse import DialogPulse
 from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import TruckRuntime, WorldEngine
 
+
 class LiveSession:
     def __init__(self, db_path: Path, *, seed: int, pulse: DialogPulse | None = None) -> None:
         self.db_path = Path(db_path)
         self.seed = seed
         self._lock = threading.Lock()
-        self.subscribers: dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
+        self.subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
         self._boot()
 
@@ -34,18 +36,18 @@ class LiveSession:
         provider = open_default_provider()
         self.sim = WorldSim(self.engine, provider, seed=self.seed)
         self.tick_seconds = scenario.tick_seconds
-        self.journal: list[dict] = []
+        self.journal: list[dict[str, Any]] = []
         self._seq = 0
-        self._cargo_rows: dict[str, list[dict]] = {}
+        self._cargo_rows: dict[str, list[dict[str, Any]]] = {}
         self._indexed_seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
         self._thread_rows: dict[tuple[str, str, str], int] = {}
-        self._dialog_offers: dict[str, tuple[datetime, dict]] = {}
+        self._dialog_offers: dict[str, tuple[datetime, dict[str, Any]]] = {}
         self._offers_read = 0
         self._deals: set[str] = set()
         self._ledger_seen: set[str] = set()
-        self._delivered_rows: dict[str, dict] = {}
+        self._delivered_rows: dict[str, dict[str, Any]] = {}
         self._truck_state: dict[str, str] = {}
         self._bus_seen: set[str] = set()
         self.error: str | None = None
@@ -85,7 +87,7 @@ class LiveSession:
             self._boot()
             self._append("clock", [], "Сброс прогона", {"seed": self.seed})
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> dict[str, Any]:
         with self._lock:
             self._note_dialogs()
             payload = build_snapshot(self.sim, pulse=self.pulse)
@@ -94,7 +96,7 @@ class LiveSession:
             payload["error"] = self.error
             return payload
 
-    def fail(self, exc: Exception) -> dict:
+    def fail(self, exc: Exception) -> dict[str, Any]:
         """Мир после исключения может быть несогласован: стоит на паузе до сброса, кадр несёт текст ошибки."""
         with self._lock:
             self.error = f"{type(exc).__name__}: {exc}"
@@ -104,15 +106,15 @@ class LiveSession:
         except Exception:
             return {"error": self.error}
 
-    def dialogs(self, *, company: str | None, cargo: str | None, with_deal: bool = False) -> list[dict]:
+    def dialogs(self, *, company: str | None, cargo: str | None, with_deal: bool = False) -> list[dict[str, Any]]:
         with self._lock:
             return list_dialogs(self.sim, company=company, cargo=cargo, with_deal=with_deal)
 
-    def dialog(self, conversation_id: str) -> dict | None:
+    def dialog(self, conversation_id: str) -> dict[str, Any] | None:
         with self._lock:
             return dialog_detail(self.sim, conversation_id)
 
-    def cargo(self, cargo_id: str) -> dict | None:
+    def cargo(self, cargo_id: str) -> dict[str, Any] | None:
         with self._lock:
             self._index_cargo_rows()
             return cargo_card(self.sim, cargo_id, list(self._cargo_rows.get(cargo_id, [])))
@@ -133,7 +135,7 @@ class LiveSession:
                 self._cargo_rows.setdefault(cargo_id, []).append(item)
         self._indexed_seq = self._seq
 
-    def company(self, company_id: str) -> dict | None:
+    def company(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
             events = [
                 item
@@ -146,7 +148,7 @@ class LiveSession:
                 events=list(reversed(events[-200:])),
             )
 
-    def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict]:
+    def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict[str, Any]]:
         with self._lock:
             rows = self.journal
             if company:
@@ -155,18 +157,18 @@ class LiveSession:
                 rows = [item for item in rows if item["type"] == kind]
             return list(reversed(rows[-limit:]))
 
-    def subscribe(self) -> asyncio.Queue:
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         """Вызывать из корутины: очередь привязана к её event loop."""
-        queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1)
         with self._lock:
             self.subscribers[queue] = asyncio.get_running_loop()
         return queue
 
-    def unsubscribe(self, queue: asyncio.Queue) -> None:
+    def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         with self._lock:
             self.subscribers.pop(queue, None)
 
-    def publish(self, payload: dict) -> None:
+    def publish(self, payload: dict[str, Any]) -> None:
         """Из любого потока: синхронные эндпоинты FastAPI работают в threadpool, а asyncio.Queue не потокобезопасна."""
         with self._lock:
             targets = list(self.subscribers.items())
@@ -244,20 +246,20 @@ class LiveSession:
                 previous = state
             self._cargo_state[cargo.cargo_id] = cargo.state
         for raise_ in self.sim.price_raises:
-            cargo = self.sim.cargos.get(raise_.cargo_id)
-            if cargo is None:
+            raised = self.sim.cargos.get(raise_.cargo_id)
+            if raised is None:
                 continue
-            companies = list(cargo.visibility)
-            if cargo.owner_company_id and cargo.owner_company_id not in companies:
-                companies.append(cargo.owner_company_id)
+            companies = list(raised.visibility)
+            if raised.owner_company_id and raised.owner_company_id not in companies:
+                companies.append(raised.owner_company_id)
             self._append(
                 "cargo",
                 companies,
-                f"Груз {cargo.cargo_id} {self.sim._route(cargo.origin, cargo.dest)}: {_money(raise_.previous_rub)} → {_money(raise_.price_rub)} ₽",
+                f"Груз {raised.cargo_id} {self.sim._route(raised.origin, raised.dest)}: {_money(raise_.previous_rub)} → {_money(raise_.price_rub)} ₽",
                 {
-                    "cargo_id": cargo.cargo_id,
-                    "origin": cargo.origin,
-                    "dest": cargo.dest,
+                    "cargo_id": raised.cargo_id,
+                    "origin": raised.origin,
+                    "dest": raised.dest,
                     "previous_price_rub": raise_.previous_rub,
                     "price_rub": raise_.price_rub,
                 },
@@ -370,12 +372,12 @@ class LiveSession:
         extra = [entry.company_id for entry in entries if entry.company_id not in row["companies"]]
         row["companies"] = [*row["companies"], *extra]
 
-    def _deal_entry(self, deal: Deal) -> tuple[str, dict]:
+    def _deal_entry(self, deal: Deal) -> tuple[str, dict[str, Any]]:
         """Перевозка: экспедитор → ТК и ставка ТК; свой парк: ТК и цена заказчика."""
         cargo = self.sim.cargos[deal.cargo_id]
         route = self.sim._route(cargo.origin, cargo.dest)
         price = rubles(deal.customer_price_rub or 0)
-        detail = {
+        detail: dict[str, Any] = {
             "deal_id": deal.deal_id,
             "kind": deal.kind,
             "cargo_id": deal.cargo_id,
@@ -402,8 +404,8 @@ class LiveSession:
         kind: str,
         companies: list[str],
         title: str,
-        detail: dict,
-        sim_at=None,
+        detail: dict[str, Any],
+        sim_at: datetime | None = None,
         *,
         thread: tuple[str, str, str] | None = None,
     ) -> None:
@@ -428,7 +430,7 @@ class LiveSession:
             self.journal = self.journal[-2000:]
 
 
-def _offer(queue: asyncio.Queue, payload: dict) -> None:
+def _offer(queue: asyncio.Queue[dict[str, Any]], payload: dict[str, Any]) -> None:
     """Подписчику нужен только последний кадр: старый, если не забран, выбрасывается."""
     if queue.full():
         queue.get_nowait()
@@ -448,7 +450,7 @@ def _truck_mark(truck: TruckRuntime) -> str:
     return f"{truck.state}:{_truck_cargo(truck) or ''}"
 
 
-def _truck_journal(sim: WorldSim, truck: TruckRuntime, previous: str | None = None) -> tuple[str, dict]:
+def _truck_journal(sim: WorldSim, truck: TruckRuntime, previous: str | None = None) -> tuple[str, dict[str, Any]]:
     """Заголовок записи о машине и поля рейса для её карточки (коды городов).
 
     cargo_id в полях — груз, к карточке которого относится запись: текущий рейс, бронь
@@ -459,7 +461,7 @@ def _truck_journal(sim: WorldSim, truck: TruckRuntime, previous: str | None = No
     cargo_id = _truck_cargo(truck)
     plan = sim.plans.get(cargo_id) if cargo_id else None
     cargo = sim.cargos.get(cargo_id) if cargo_id else None
-    trip: dict = {}
+    trip: dict[str, Any] = {}
     if plan is not None and cargo is not None:
         trip = {"origin": cargo.origin, "dest": cargo.dest}
         if plan.origin_city != cargo.origin:

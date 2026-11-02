@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from tksim.rates.provider import FixtureRateProvider, RateProvider
 from tksim.rates.quote import LADDER_TONNAGE_T, RateQuote, gap_quote, parse_average_prices
@@ -42,7 +43,7 @@ def latest_snapshot_path(directory: Path | None = None) -> Path | None:
 
 
 class SnapshotRateProvider(RateProvider):
-    def __init__(self, document: dict) -> None:
+    def __init__(self, document: dict[str, Any]) -> None:
         if document.get("demo") is not False:
             raise ValueError("rate snapshot must not be demo")
         if document.get("source") != "average_prices":
@@ -59,7 +60,7 @@ class SnapshotRateProvider(RateProvider):
         self.demo = False
         self.captured_on = captured
         self._body = "tent"
-        self._rows: dict[tuple[int, int], dict] = {}
+        self._rows: dict[tuple[int, int], dict[str, Any]] = {}
         for row in document["lanes"]:
             key = (int(row["from_city_id"]), int(row["to_city_id"]))
             self._rows[key] = row
@@ -120,7 +121,7 @@ def open_default_provider(directory: Path | None = None) -> RateProvider:
     return SnapshotRateProvider.from_path(path)
 
 
-def rates_status(provider: RateProvider) -> dict:
+def rates_status(provider: RateProvider) -> dict[str, Any]:
     demo = bool(getattr(provider, "demo", False))
     captured = getattr(provider, "captured_on", None)
     if demo:

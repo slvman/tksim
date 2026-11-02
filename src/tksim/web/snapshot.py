@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Any
+
 from tksim.cargo.model import Cargo
 from tksim.rates.snapshot import rates_status
 from tksim.sim.planner import TripPlan
@@ -13,8 +16,8 @@ from tksim.sim.runner import WorldSim
 from tksim.web.pulse import DialogPulse
 
 
-def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict]:
-    rows: list[dict] = []
+def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
     if plan.origin_city != cargo.origin and plan.depart_at < plan.arrive_pickup:
         rows.append(
             _segment("move", plan.depart_at, plan.arrive_pickup, plan.origin_city, cargo.origin, empty=True)
@@ -28,7 +31,7 @@ def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict]:
     return rows
 
 
-def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
+def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[str, Any]:
     scenario = sim.engine.scenario
     clock = sim.engine.clock
     now = clock.now
@@ -162,10 +165,10 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict:
     }
 
 
-def _trip_rows(sim: WorldSim, now) -> list[dict]:
+def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
     """Активные рейсы и недавно завершённые (по unload_end)."""
-    active: list[dict] = []
-    done: list[dict] = []
+    active: list[dict[str, Any]] = []
+    done: list[dict[str, Any]] = []
     for cargo_id, plan in sim.plans.items():
         cargo = sim.cargos.get(cargo_id)
         if cargo is None:
@@ -206,7 +209,7 @@ def _trip_rows(sim: WorldSim, now) -> list[dict]:
     return active + done[:20]
 
 
-def _active_segments(sim: WorldSim, truck_id: str, now) -> list[dict]:
+def _active_segments(sim: WorldSim, truck_id: str, now: datetime) -> list[dict[str, Any]]:
     for cargo_id, plan in sim.plans.items():
         if plan.truck_id != truck_id or not (plan.depart_at <= now < plan.unload_end):
             continue
@@ -217,7 +220,7 @@ def _active_segments(sim: WorldSim, truck_id: str, now) -> list[dict]:
     return []
 
 
-def _segment(kind: str, start, end, origin: str, dest: str, *, empty: bool) -> dict:
+def _segment(kind: str, start: datetime, end: datetime, origin: str, dest: str, *, empty: bool) -> dict[str, Any]:
     return {
         "kind": kind,
         "empty": empty,

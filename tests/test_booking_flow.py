@@ -9,13 +9,13 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+from test_phase1_sim import _cargo, _offer
 from tksim.bus.envelope import PREFIX
 from tksim.rates.provider import FixtureRateProvider, GapRateProvider
 from tksim.scenario import Scenario
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import LIVE_STATES, Negotiation, WorldSim
 from tksim.world.engine import WorldEngine
-from test_phase1_sim import _cargo, _offer
 
 NEIGHBOUR = {"msk": "yar", "yar": "msk", "vlg": "rnd", "rnd": "vlg", "kzn": "sam", "sam": "kzn"}
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
