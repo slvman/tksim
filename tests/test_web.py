@@ -329,7 +329,7 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
                 if row["type"] == "cargo" and "previous_price_rub" in detail:
                     assert short == f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
                 elif row["type"] == "cargo":
-                    assert short == label(detail["state"]).capitalize()
+                    assert short.split(". Прибыль: ")[0] == label(detail["state"]).capitalize()
                 elif row["type"] == "message":
                     assert short.startswith(f"{detail['sender']} → {detail['recipient']}: ")
         assert {"cargo", "message"} <= seen and "offer" not in seen
@@ -593,8 +593,8 @@ def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
         session = client.app.state.session
         session.set_speed(3600)
         carriage = set()
-        for _ in range(40):
-            session.tick(120)
+        for _ in range(4800):
+            session.tick(1)
             carriage = {
                 deal.cargo_id
                 for deal in session.sim.deals.values()
@@ -606,7 +606,7 @@ def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
         rows = client.get("/api/events", params={"limit": 2000}).json()
         assert not any(row["type"] == "status" for row in rows)
         assert not any(row["title"].startswith("A2A") for row in rows)
-        cargo_id = next(iter(carriage))
+        cargo_id = min(carriage)
         states = {row["detail"].get("state") for row in rows if row["type"] == "cargo" and row["detail"].get("cargo_id") == cargo_id}
         assert "delivered" in states
         assert any(

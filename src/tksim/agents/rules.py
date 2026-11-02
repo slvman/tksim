@@ -35,7 +35,11 @@ def collection_minutes(roll: float, low: float, high: float) -> float:
     return low + roll * (high - low)
 
 
-def deadline_seconds(accel: int, sim_minutes: int, real_floor_seconds: int) -> int:
+def deadline_seconds(sim_minutes: int, *, bus_mode: str, accel: int, real_floor_seconds: int) -> int:
+    """Срок в секундах симуляции. Реальный минимум — только для сети Panda: на локальной шине
+    доставка мгновенна, и срок не должен зависеть от скорости."""
+    if bus_mode == "local":
+        return sim_minutes * 60
     return max(sim_minutes * 60, real_floor_seconds * accel)
 
 

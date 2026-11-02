@@ -50,13 +50,16 @@ class SimClock:
             raise ValueError(f"accel {accel} is not a preset")
         self._accel = accel
 
-    def advance_real(self, real_seconds: float) -> datetime:
+    def after_real(self, real_seconds: float) -> datetime:
+        """Момент симуляции через реальные секунды при текущем множителе; часы не двигает."""
         if real_seconds < 0:
             raise ValueError("real seconds must be >= 0")
         if real_seconds == 0 or self._paused:
             return self._sim
-        micros = round(real_seconds * self._accel * 1_000_000)
-        self._sim += timedelta(microseconds=micros)
+        return self._sim + timedelta(microseconds=round(real_seconds * self._accel * 1_000_000))
+
+    def advance_real(self, real_seconds: float) -> datetime:
+        self._sim = self.after_real(real_seconds)
         return self._sim
 
     def jump_to(self, sim_at: datetime) -> None:
