@@ -358,10 +358,10 @@ def test_duplicate_offer_and_bad_envelope_do_not_move_the_world(engine: WorldEng
         message_id="m-1",
     )
     assert sim._read_inbox("ТК1")
-    assert sim.ratings["ТК1"].requests == 1
+    assert sim._rating("Эксп1", "ТК1").requests == 1
     sim.bus.redeliver("m-1")
     sim._read_inbox("ТК1")
-    assert sim.ratings["ТК1"].requests == 1
+    assert sim._rating("Эксп1", "ТК1").requests == 1
     sim.bus.send(
         conversation_id=conversation.conversation_id,
         sender="Эксп1",
@@ -371,7 +371,7 @@ def test_duplicate_offer_and_bad_envelope_do_not_move_the_world(engine: WorldEng
         message_id="m-2",
     )
     sim._read_inbox("ТК1")
-    assert sim.ratings["ТК1"].requests == 1
+    assert sim._rating("Эксп1", "ТК1").requests == 1
     assert "bad" not in sim.offers
 
 
@@ -452,6 +452,7 @@ def test_rating_counts_cargos_not_round_messages(engine: WorldEngine) -> None:
     sim._on_offer("ТК1", _offer(cargo, "high", "ТК1", 12_000), None)
     sim._on_offer("ТК2", _offer(cargo, "other", "ТК2", 8_000), None)
     assert sim.offers["high"].state == "ready"
-    assert (sim.ratings["ТК1"].requests, sim.ratings["ТК1"].accepted) == (1, 1)
-    assert sim._score("ТК1") == 1.0
-    assert sim._score("ТК2") == 0.0
+    assert (sim._rating("Эксп1", "ТК1").requests, sim._rating("Эксп1", "ТК1").accepted) == (1, 1)
+    assert sim._score("Эксп1", "ТК1") == 1.0
+    assert sim._score("Эксп1", "ТК2") == 0.0
+    assert sim._score("Эксп2", "ТК1") == 0.0

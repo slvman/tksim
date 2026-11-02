@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from tksim.cargo.model import Cargo
+from tksim.labels import labels_payload
 from tksim.rates.snapshot import rates_status
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
@@ -106,6 +107,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             row[owner] = row.get(owner, 0) + 1
     rates = rates_status(sim.provider)
     return {
+        "labels": labels_payload(),
         "bus_mode": sim.engine.bus_mode,
         "rates": rates["kind"],
         "rates_label": rates["label"],

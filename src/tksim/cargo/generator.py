@@ -1,8 +1,9 @@
 """Потоки входящих грузов. Свой поток компании и общий лот — разные случаи.
 
-Общий лот виден 2–4 компаниям и не является биржей. Окно погрузки берётся
-из сценария: ``low + roll * (high - low)``, границы включены. По умолчанию
-это 1 и 3 суток. Каждый груз — полная машина: 20 т, 82 м³, тент.
+Общий лот виден 2–4 компаниям и не является биржей. Начало окна погрузки —
+0, 1, 2 или 3 суток после появления. Длина окна берётся из сценария:
+``low + roll * (high - low)``, границы включены. По умолчанию это 1 и 3 суток.
+Каждый груз — полная машина: 20 т, 82 м³, тент.
 """
 
 from __future__ import annotations
@@ -16,6 +17,15 @@ from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import RateProvider
 from tksim.scenario import Company, Scenario
+
+
+def window_start_days(roll: float) -> int:
+    """Через сколько суток открывается погрузка: 0, 1, 2 или 3. ``roll == 1`` даёт 3."""
+    if not 0 <= roll <= 1:
+        raise ValueError("roll must be inside [0, 1]")
+    if roll == 1:
+        return 3
+    return int(roll * 4)
 
 
 def window_days(roll: float, low: float = 1, high: float = 3) -> float:
@@ -109,8 +119,8 @@ class CargoGenerator:
         weight = params.weight_t
         volume = params.volume_m3
         length = timedelta(days=window_days(rng.random(), params.load_window_days_min, params.load_window_days_max))
-        load_from = created
-        load_to = created + length
+        load_from = created + timedelta(days=window_start_days(rng.random()))
+        load_to = load_from + length
         origin_city = self.scenario.city(origin)
         dest_city = self.scenario.city(dest)
         quote = self.provider.quote(

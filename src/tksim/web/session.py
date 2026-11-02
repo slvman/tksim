@@ -76,7 +76,7 @@ class LiveSession:
         self._indexed_seq = 0
         self._cargo_state: dict[str, str] = {}
         self._offer_state: dict[str, str] = {}
-        self._thread_rows: dict[tuple[str, str, str], int] = {}
+        self._thread_rows: dict[tuple[str, ...], int] = {}
         self._dialog_offers: dict[str, tuple[datetime, dict[str, Any]]] = {}
         self._offers_read = 0
         self._deals: set[str] = set()
@@ -216,7 +216,6 @@ class LiveSession:
     def set_speed(self, accel: int) -> None:
         with self._lock:
             self.engine.set_accel(accel)
-            self._append("clock", [], f"Скорость ×{accel}", {"accel": accel})
 
     def pause(self) -> None:
         with self._lock:
@@ -388,37 +387,13 @@ class LiveSession:
             )
         self.sim.price_raises.clear()
         self._index_dialog_offers()
-        now = self.engine.clock.now
         for offer in self.sim.offers.values():
             if self._offer_state.get(offer.offer_id) == offer.state:
                 continue
-            reason = f" ({label(offer.reason)})" if offer.reason else ""
-            first_at, last = self._dialog_offers.get(offer.conversation_id or "", (None, None))
-            round_no = int(last["round"]) if last else offer.round
-            rate = last["rate_rub"] if last else offer.rate_rub
-            since = ""
-            if first_at is not None:
-                since = f" (с {first_at:%H:%M})" if first_at.date() == now.date() else f" (с {_when(first_at.isoformat())})"
-            self._append(
-                "offer",
-                [offer.forwarder_id, offer.carrier_id],
-                f"Предложение {offer.forwarder_id} → {offer.carrier_id} · {offer.cargo_id} · раунд {round_no}"
-                f" · {_money(rate)} ₽{since}: {label(offer.state)}{reason}",
-                {
-                    "offer_id": offer.offer_id,
-                    "state": offer.state,
-                    "reason": offer.reason,
-                    "cargo_id": offer.cargo_id,
-                    "round": round_no,
-                    "first_sent_at": None if first_at is None else first_at.isoformat(),
-                    "rate_rub": rate,
-                    "truck_id": offer.truck_id,
-                    "forwarder_id": offer.forwarder_id,
-                    "carrier_id": offer.carrier_id,
-                    "conversation_id": offer.conversation_id,
-                },
-                thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
-            )
+            if offer.state == "declined":
+                self._group_decline(offer)
+            else:
+                self._write_offer(offer)
             self._offer_state[offer.offer_id] = offer.state
         for cargo_id, deal in self.sim.deals.items():
             if cargo_id in self._deals:
@@ -520,6 +495,62 @@ class LiveSession:
         )
         return f"Сделка {deal.deal_id}: {deal.customer_id} → {deal.carrier_id}, {deal.cargo_id} {route}, {_money(rate)} ₽", detail
 
+    def _write_offer(self, offer: Any) -> None:
+        reason = f" ({label(offer.reason)})" if offer.reason else ""
+        first_at, last = self._dialog_offers.get(offer.conversation_id or "", (None, None))
+        round_no = int(last["round"]) if last else offer.round
+        rate = last["rate_rub"] if last else offer.rate_rub
+        since = "" if first_at is None else f" (с {_when(first_at.isoformat())})"
+        self._append(
+            "offer",
+            [offer.forwarder_id, offer.carrier_id],
+            f"Предложение {offer.forwarder_id} → {offer.carrier_id} · {offer.cargo_id} · раунд {round_no}"
+            f" · {_money(rate)} ₽{since}: {label(offer.state)}{reason}",
+            {
+                "offer_id": offer.offer_id,
+                "state": offer.state,
+                "reason": offer.reason,
+                "cargo_id": offer.cargo_id,
+                "round": round_no,
+                "first_sent_at": None if first_at is None else first_at.isoformat(),
+                "rate_rub": rate,
+                "truck_id": offer.truck_id,
+                "forwarder_id": offer.forwarder_id,
+                "carrier_id": offer.carrier_id,
+                "conversation_id": offer.conversation_id,
+            },
+            thread=(offer.forwarder_id, offer.carrier_id, offer.cargo_id),
+        )
+
+    def _group_decline(self, offer: Any) -> None:
+        """Отказы одного раунда — одна строка. Первая остаётся на месте строки предложения."""
+        individual = (offer.forwarder_id, offer.carrier_id, offer.cargo_id)
+        group = ("decline", offer.forwarder_id, offer.cargo_id, str(offer.round))
+        previous_id = self._thread_rows.pop(individual, None)
+        if group not in self._thread_rows and previous_id is not None:
+            self._thread_rows[group] = previous_id
+        elif previous_id is not None:
+            self.journal = [item for item in self.journal if item["id"] != previous_id]
+        row = next((item for item in self.journal if item["id"] == self._thread_rows.get(group)), None)
+        declines = list(row["detail"].get("declines", [])) if row else []
+        if not any(item["carrier_id"] == offer.carrier_id for item in declines):
+            declines.append({"carrier_id": offer.carrier_id, "reason": offer.reason})
+        listed = ", ".join(f"{item['carrier_id']} ({label(item['reason'])})" for item in declines)
+        carriers = [offer.forwarder_id, *(item["carrier_id"] for item in declines)]
+        self._append(
+            "offer",
+            carriers,
+            f"Отказы {offer.forwarder_id} · {offer.cargo_id} · раунд {offer.round}: {listed}",
+            {
+                "cargo_id": offer.cargo_id,
+                "round": offer.round,
+                "forwarder_id": offer.forwarder_id,
+                "state": "declined",
+                "declines": declines,
+            },
+            thread=group,
+        )
+
     def _append(
         self,
         kind: str,
@@ -528,15 +559,25 @@ class LiveSession:
         detail: dict[str, Any],
         sim_at: datetime | None = None,
         *,
-        thread: tuple[str, str, str] | None = None,
+        thread: tuple[str, ...] | None = None,
     ) -> None:
-        self._seq += 1
+        moment = self.engine.clock.now if sim_at is None else sim_at
         if thread is not None:
             previous = self._thread_rows.get(thread)
             if previous is not None:
-                self.journal = [item for item in self.journal if item["id"] != previous]  # запись могла выпасть из лимита
+                for item in self.journal:
+                    if item["id"] != previous:
+                        continue
+                    self._seq += 1
+                    item["sim_at"] = moment.isoformat()
+                    item["type"] = kind
+                    item["companies"] = companies
+                    item["title"] = title
+                    item["detail"] = detail
+                    return
+        self._seq += 1
+        if thread is not None:
             self._thread_rows[thread] = self._seq
-        moment = self.engine.clock.now if sim_at is None else sim_at
         self.journal.append(
             {
                 "id": self._seq,

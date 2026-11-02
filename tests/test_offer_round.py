@@ -1,7 +1,6 @@
 """Строка предложения в общем журнале: раунд, последняя ставка и время первой рассылки этой ТК."""
 
 import re
-from datetime import datetime
 
 from fastapi.testclient import TestClient
 
@@ -10,7 +9,7 @@ from tksim.web.app import create_app
 
 ROW = re.compile(
     r"^Предложение (Эксп\d) → (ТК\d) · (C-\d{4}) · раунд (\d+) · (\d{1,3}(?:\u00a0\d{3})*) ₽"
-    r" \(с ((?:\d{1,2} [а-я]{3} )?\d{2}:\d{2})\): \S"
+    r" \(с (\d{2}\.\d{2} \d{2}:\d{2})\): \S"
 )
 
 
@@ -28,16 +27,13 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
         session = client.app.state.session
         sim = session.sim
         session.set_speed(3600)
-        seen: set[int] = set()
         rounds: dict[tuple[str, str, str], list[int]] = {}
-        moved: dict[tuple[str, str, str], list[int]] = {}
-        dated = 0
+        placed: dict[tuple[str, str, str], tuple[int, int]] = {}
         for _ in range(240):
             session.tick(0.5)
-            for row in session.journal:
-                if row["type"] != "offer" or row["id"] in seen:
+            for index, row in enumerate(session.journal):
+                if row["type"] != "offer" or row["title"].startswith("Отказы"):
                     continue
-                seen.add(row["id"])
                 detail = row["detail"]
                 match = ROW.match(row["title"])
                 assert match, row["title"]
@@ -49,25 +45,28 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
                 assert int(round_no) == detail["round"] == last.envelope["round"] >= 1
                 assert rate == _money(last.envelope["rate_rub"]) and detail["rate_rub"] == last.envelope["rate_rub"]
                 assert detail["first_sent_at"] == first.sim_at.isoformat()
-                logged = datetime.fromisoformat(row["sim_at"])
-                if first.sim_at.date() == logged.date():
-                    assert since == f"{first.sim_at:%H:%M}"
-                else:
-                    assert since == _when(first.sim_at.isoformat())
-                    dated += 1
+                assert since == _when(first.sim_at.isoformat())
 
                 thread = (forwarder, carrier, cargo_id)
                 rounds.setdefault(thread, []).append(int(round_no))
-                moved.setdefault(thread, []).append(row["id"])
+                if thread in placed:
+                    assert placed[thread] == (index, row["id"])
+                placed[thread] = (index, row["id"])
 
         assert any(max(values) >= 2 for values in rounds.values())
-        assert dated
         for thread, values in rounds.items():
             assert values == sorted(values), thread
-            assert moved[thread] == sorted(moved[thread])
 
         rows = client.get("/api/events", params={"type": "offer", "limit": 2000}).json()
-        threads = [(r["detail"]["forwarder_id"], r["detail"]["carrier_id"], r["detail"]["cargo_id"]) for r in rows]
+        live = [row for row in rows if not row["title"].startswith("Отказы")]
+        threads = [(r["detail"]["forwarder_id"], r["detail"]["carrier_id"], r["detail"]["cargo_id"]) for r in live]
         assert len(threads) == len(set(threads))
-        for row in rows:
-            assert row["id"] == moved[(row["detail"]["forwarder_id"], row["detail"]["carrier_id"], row["detail"]["cargo_id"])][-1]
+        for row in live:
+            thread = (row["detail"]["forwarder_id"], row["detail"]["carrier_id"], row["detail"]["cargo_id"])
+            assert row["id"] == placed[thread][1]
+        grouped = [row for row in rows if row["title"].startswith("Отказы")]
+        assert grouped
+        assert all(row["detail"]["declines"] for row in grouped)
+        assert not any(
+            row["title"].startswith("Предложение") and row["detail"].get("state") == "declined" for row in rows
+        )

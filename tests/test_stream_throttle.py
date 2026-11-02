@@ -19,15 +19,16 @@ def _between(text: str, start: str, end: str) -> str:
     return text[head : text.index(end, head + len(start))]
 
 
-def _static(tmp_path, name: str) -> str:
+def _static(tmp_path, *names: str) -> list[str]:
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
-        return client.get(f"/static/{name}").text
+        return [client.get(f"/static/{name}").text for name in names]
 
 
 def test_dashboard_stream_goes_through_throttle(tmp_path):
-    js = _static(tmp_path, "app.js")
-    assert "function throttle(" in js
+    js, fmt = _static(tmp_path, "app.js", "format.js")
+    assert "function throttle(" in fmt
+    assert "function throttle(" not in js
     assert "applySnapshot(JSON.parse(event.data), true);" in js
     body = _between(js, "function applySnapshot(", "\nfunction ")
     for direct in ("loadEvents(", "loadDialogs(", "loadThread(", "loadCargo("):
@@ -41,8 +42,9 @@ def test_dashboard_stream_goes_through_throttle(tmp_path):
 
 
 def test_company_stream_goes_through_throttle(tmp_path):
-    js = _static(tmp_path, "company.js")
-    assert "function throttle(" in js
+    js, fmt = _static(tmp_path, "company.js", "format.js")
+    assert "function throttle(" in fmt
+    assert "function throttle(" not in js
     assert "const refreshSoon = throttle(refresh);" in js
     assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
     body = _between(js, "stream.onmessage = () => {", "};")
@@ -84,7 +86,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
-@pytest.mark.parametrize("name", ["app.js", "company.js"])
+@pytest.mark.parametrize("name", ["format.js"])
 def test_throttle_leading_trailing_no_overlap(tmp_path, name):
     script = tmp_path / "run.js"
     script.write_text(THROTTLE_RUN, encoding="utf-8")

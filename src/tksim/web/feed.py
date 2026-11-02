@@ -190,9 +190,10 @@ def _card_events(sim: WorldSim, cargo: Cargo, plan: TripPlan | None, events: lis
 
 
 def _card_time(sim_at: str, today: date) -> str:
-    """Как when/clockTime дашборда (МСК): другой день симуляции — «dd/mm hh:mm», текущий — «hh:mm»."""
+    """Везде «dd.mm hh:mm» по московскому времени. ``today`` оставлен, чтобы вызов не менять."""
+    del today
     moment = datetime.fromisoformat(sim_at).astimezone(MSK)
-    return f"{moment:%H:%M}" if moment.date() == today else f"{moment:%d/%m %H:%M}"
+    return f"{moment:%d.%m %H:%M}"
 
 
 def _card_rank(row: dict[str, Any]) -> int:

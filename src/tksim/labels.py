@@ -54,6 +54,14 @@ ENVELOPE_RU = {
 }
 
 
+def labels_payload() -> dict[str, str]:
+    """Один словарь подписей для журнала и обеих страниц."""
+    merged = dict(STATUS_RU)
+    merged.update(REASON_RU)
+    merged.update(ENVELOPE_RU)
+    return merged
+
+
 def label(value: object | None) -> str:
     if value is None or value == "":
         return "—"

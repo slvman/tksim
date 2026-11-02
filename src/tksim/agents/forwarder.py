@@ -338,7 +338,12 @@ class ForwarderAgent:
 
     def _deal_rank(self, offer: Offer) -> tuple[datetime, float, float, str]:
         """Порядок готовых ТК: раньше подача, выше рейтинг (_score), дешевле ставка (встречная обычно дороже), код ТК."""
-        return (offer.eta or self.world.engine.clock.now, -self.world._score(offer.carrier_id), offer.rate_rub, offer.carrier_id)
+        return (
+            offer.eta or self.world.engine.clock.now,
+            -self.world._score(offer.forwarder_id, offer.carrier_id),
+            offer.rate_rub,
+            offer.carrier_id,
+        )
 
     def _next_ready(self, negotiation: Negotiation) -> Offer | None:
         ready = [
@@ -386,7 +391,13 @@ class ForwarderAgent:
         system = self.world.engine.scenario.policy
         own = self.world._company(forwarder_id).policy
         carriers = [company.company_id for company in self.world._carriers_companies()]
-        carriers.sort(key=lambda carrier_id: (-self.world._score(carrier_id), self.world.ratings[carrier_id].accepted, carrier_id))
+        carriers.sort(
+            key=lambda carrier_id: (
+                -self.world._score(forwarder_id, carrier_id),
+                self.world._rating(forwarder_id, carrier_id).accepted,
+                carrier_id,
+            )
+        )
         if not carriers:
             return []
         start = self.world.rotation % len(carriers)
