@@ -1,4 +1,7 @@
-"""Груз симуляции. channel=exchange сюда не ставится."""
+"""Груз симуляции. channel=exchange сюда не ставится.
+
+channel, source, vat_basis, demo зарезервированы под биржу (фаза 4): симуляция их не читает.
+"""
 
 from __future__ import annotations
 
