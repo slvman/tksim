@@ -197,15 +197,18 @@ def test_low_rate_cuts_margin_by_ten_points_after_thirty_minutes(engine: WorldEn
     negotiation = sim.negotiations[cargo.cargo_id]
     assert negotiation.margin_pct == 15
     assert any(sim.offers[offer_id].reason == "low_rate" for offer_id in negotiation.offered.values())
-    sim.run_until(engine.clock.now + timedelta(minutes=31))
+    counters = [sim.offers[offer_id].counter_rate_rub for offer_id in negotiation.offered.values()]
+    start = engine.clock.now
+    sim.run_until(start + timedelta(minutes=31))
     assert sim.negotiations[cargo.cargo_id].margin_pct == 10
     second = [
         offer
         for offer in sim.offers.values()
         if offer.cargo_id == cargo.cargo_id and offer.round == 2
     ]
-    assert second
-    assert second[0].rate_rub == 9_000
+    assert all(rate is not None and rate > 9_000 for rate in counters)
+    assert second == []
+    assert negotiation.next_round_at == start + timedelta(minutes=30, hours=2)
 
 
 def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: WorldEngine) -> None:
