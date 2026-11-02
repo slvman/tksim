@@ -140,7 +140,7 @@ def test_forwarder_offers_the_counter_rate_at_once_and_the_deal_goes_through(eng
     engine.audit()
 
 
-def test_forwarder_ignores_a_counter_rate_above_its_margin_floor(engine: WorldEngine) -> None:
+def test_carrier_with_a_counter_above_the_margin_floor_is_not_asked_again(engine: WorldEngine) -> None:
     sim, cargo = _sim(engine, price=10_000)
     start = engine.clock.now
     sim._settle()
@@ -155,8 +155,8 @@ def test_forwarder_ignores_a_counter_rate_above_its_margin_floor(engine: WorldEn
 
     sim.run_until(start + timedelta(minutes=31))
     assert sim.negotiations[cargo.cargo_id].margin_pct == 10
-    second = [offer for offer in sim.offers.values() if offer.round == 2]
-    assert second and second[0].rate_rub == 9_000
+    assert [offer.round for offer in sim.offers.values()] == [1]
+    assert negotiation.next_round_at == start + timedelta(minutes=30, hours=2)
     assert cargo.cargo_id not in sim.deals
 
 
@@ -213,7 +213,7 @@ def test_counter_rate_goes_out_once_the_cargo_price_makes_it_acceptable(engine: 
     assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_000
 
     sim.run_until(start + timedelta(hours=8))
-    assert [rate for _at, rate in _cargo_offers(sim)] == [8_500, 9_000, 9_900, 10_800, 11_000]
+    assert [rate for _at, rate in _cargo_offers(sim)] == [8_500, 11_000]
     assert _cargo_offers(sim)[-1][0] == start + timedelta(hours=5)
     assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_000
 
@@ -225,7 +225,7 @@ def test_round_rate_does_not_jump_over_a_known_counter_rate(engine: WorldEngine)
     assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_000
 
     sim.run_until(start + timedelta(hours=4))
-    assert [rate for _at, rate in _cargo_offers(sim)] == [9_350, 10_350, 11_000]
+    assert [rate for _at, rate in _cargo_offers(sim)] == [9_350, 11_000]
     assert _cargo_offers(sim)[-1][0] == start + timedelta(minutes=150)
     assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_000
 
@@ -240,4 +240,27 @@ def test_counter_rate_is_remembered_after_a_no_truck_answer(engine: WorldEngine)
 
     cargo.price_rub = 13_000
     sim._send_round("Эксп1", cargo, negotiation)
+    assert [rate for _at, rate in _cargo_offers(sim)][-1] == 11_000
+
+
+def test_counter_is_marked_sent_only_when_the_dialog_actually_opens(engine: WorldEngine) -> None:
+    sim, cargo = _sim(engine, price=10_000)
+    sim._settle()
+    negotiation = sim.negotiations[cargo.cargo_id]
+    sim._send_round("Эксп1", cargo, negotiation)
+    assert "ТК1" not in negotiation.offered
+
+    limit = engine.scenario.policy.open_dialogs_max
+    fillers = [
+        sim.bus.start(forwarder_id="Эксп2", carrier_id="ТК1", cargo_id=f"C-FILL-{index}", title="ETK")
+        for index in range(limit - sim.bus.open_count("ТК1"))
+    ]
+    cargo.price_rub = 12_500
+    assert sim._send_counters("Эксп1", cargo, negotiation) is False
+    assert negotiation.countered == set()
+    assert "ТК1" not in negotiation.offered
+
+    sim.bus.close(fillers[0].conversation_id)
+    assert sim._send_counters("Эксп1", cargo, negotiation) is True
+    assert negotiation.countered == {"ТК1"}
     assert [rate for _at, rate in _cargo_offers(sim)][-1] == 11_000
