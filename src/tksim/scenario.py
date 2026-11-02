@@ -55,7 +55,6 @@ class Policy:
     carrier_offer_window_max: int
     open_dialogs_max: int
     forwarder_collect_floor_real_s: int
-    cost_factor: float
     margin_cut_after_min: int
     margin_cut_points: float
     next_round_hours: int
@@ -75,6 +74,7 @@ class Company:
     home_city: str
     home_city_id: int
     ati_id: str
+    cost_factor: float
     policy: Policy
 
 
@@ -293,7 +293,6 @@ def _policy(raw: dict[str, Any]) -> Policy:
         carrier_offer_window_max=window_max,
         open_dialogs_max=int(row["open_dialogs_max"]),
         forwarder_collect_floor_real_s=int(row["forwarder_collect_floor_real_s"]),
-        cost_factor=_positive_float(row["cost_factor"], "policy.cost_factor"),
         margin_cut_after_min=int(row["margin_cut_after_min"]),
         margin_cut_points=float(row["margin_cut_points"]),
         next_round_hours=int(row["next_round_hours"]),
@@ -329,6 +328,8 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
         home = _text(row, "home")
         if home not in cities:
             raise ScenarioError(f"unknown home city for {company_id}")
+        if "cost_factor" not in row:
+            raise ScenarioError(f"{company_id}.cost_factor is missing")
         companies.append(
             Company(
                 company_id=company_id,
@@ -338,6 +339,7 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
                 home_city=home,
                 home_city_id=cities[home].city_id,
                 ati_id=str(row.get("ati_id") or ""),
+                cost_factor=_positive_float(row["cost_factor"], f"{company_id}.cost_factor"),
                 policy=policy,
             )
         )
