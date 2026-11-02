@@ -110,6 +110,11 @@ class WorldEngine:
             {"seed": seed, "accel": accel, "bus_mode": bus_mode, "scenario_hash": scenario.scenario_hash},
         )
         self.audit()
+        self.flush()
+
+    def flush(self) -> None:
+        """Зафиксировать записи в SQLite. Вызывает тот, кто закончил шаг или тик; close() делает это сам."""
+        self.store.flush()
 
     def close(self) -> None:
         self.store.close()
@@ -131,6 +136,7 @@ class WorldEngine:
         state = "paused" if self.clock.paused else "running"
         self.store.update_run(self.run_id, accel=accel, state=state)
         self._log("speed_changed", {}, {"accel": accel})
+        self.flush()
 
     def pause(self) -> None:
         if self.clock.paused:
@@ -138,6 +144,7 @@ class WorldEngine:
         self.clock.pause()
         self.store.update_run(self.run_id, accel=self.clock.accel, state="paused")
         self._log("paused", {}, {})
+        self.flush()
 
     def resume(self) -> None:
         if not self.clock.paused:
@@ -145,6 +152,7 @@ class WorldEngine:
         self.clock.resume()
         self.store.update_run(self.run_id, accel=self.clock.accel, state="running")
         self._log("resumed", {}, {})
+        self.flush()
 
     def advance_real(self, real_seconds: float) -> None:
         if real_seconds < 0:
@@ -152,6 +160,7 @@ class WorldEngine:
         if not self.clock.paused:
             self.clock.advance_real(real_seconds)
         self._drain()
+        self.flush()
 
     def tick(self) -> None:
         self.advance_real(self.scenario.tick_seconds)
@@ -163,6 +172,7 @@ class WorldEngine:
         if when > self.clock.now:
             self.clock.jump_to(when)
         self._drain()
+        self.flush()
         return True
 
     def next_event_at(self) -> datetime | None:

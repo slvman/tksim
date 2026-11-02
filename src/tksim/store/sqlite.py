@@ -99,10 +99,18 @@ class Store:
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        # WAL + NORMAL: коммит не ждёт fsync. Падение процесса данные не теряет,
+        # падение ОС может потерять последние коммиты, но не портит файл.
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA synchronous = NORMAL")
         self.conn.executescript(SCHEMA)
 
-    def close(self) -> None:
+    def flush(self) -> None:
+        """Записи event/truck/binding/ledger копятся в одной транзакции до этого вызова."""
         self.conn.commit()
+
+    def close(self) -> None:
+        self.flush()
         self.conn.close()
 
     def create_run(
@@ -154,7 +162,6 @@ class Store:
                 _json(payload),
             ),
         )
-        self.conn.commit()
 
     def save_truck(
         self,
@@ -211,7 +218,6 @@ class Store:
                 for cargo_id, origin, dest, start, end in bindings
             ],
         )
-        self.conn.commit()
 
     def events(self, run_id: str) -> list[StoredEvent]:
         rows = self.conn.execute(
@@ -288,7 +294,6 @@ class Store:
                 _dump(sim_at),
             ),
         )
-        self.conn.commit()
 
     def ledger(self, run_id: str, *, company_id: str | None = None) -> list[dict]:
         if company_id:
