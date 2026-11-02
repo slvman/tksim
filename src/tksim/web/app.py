@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import tempfile
+import time
 import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +21,8 @@ from pydantic import BaseModel
 from tksim.web.session import LiveSession
 
 STATIC = Path(__file__).resolve().parent / "static"
+# Часы и машины браузер ведёт сам от якоря снимка, поэтому кадра в секунду хватает.
+FRAME_SECONDS = 1.0
 
 
 class SpeedIn(BaseModel):
@@ -168,17 +172,21 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
 
 async def _loop(session: LiveSession) -> None:
     tick = session.tick_seconds
+    published = -math.inf
     while True:
         await asyncio.sleep(tick)
         if session.error:
             continue
         try:
             session.tick(tick)
+            if not session.subscribers or time.monotonic() - published < FRAME_SECONDS:
+                continue
             payload = session.snapshot()
         except Exception as exc:
             traceback.print_exc()
             payload = session.fail(exc)
         session.publish(payload)
+        published = time.monotonic()
 
 
 def _frame(payload: dict) -> str:
