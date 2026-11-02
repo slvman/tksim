@@ -103,9 +103,9 @@ def test_expired_cargo_gives_no_profit(scenario: Scenario, tmp_path) -> None:
     )
     assert sim.deal_money(cargo.cargo_id) == []
     assert sim.expected_profit("Эксп1") == 0
-    assert sim.earned_profit("Эксп1") == -600_000
+    assert sim.earned_profit("Эксп1") == -20_000
     assert sim.expected_profit("ТК1") == 0
-    assert sim.earned_profit("ТК1") == -600_000
+    assert sim.earned_profit("ТК1") == -20_000
     engine.close()
 
 
@@ -167,20 +167,20 @@ def test_delivery_recognizes_profit_and_stores_sqlite(scenario: Scenario, tmp_pa
         created_at=now,
     )
     assert sim.expected_profit("ТК1") == 15_000 - 7_122
-    assert sim.earned_profit("ТК1") == -600_000
+    assert sim.earned_profit("ТК1") == -20_000
     cargo.state = "delivered"
     sim._recognize_profit(cargo)
     sim._recognize_profit(cargo)  # идемпотентно
-    assert sim.earned_profit("ТК1") == 15_000 - 7_122 - 600_000
+    assert sim.earned_profit("ТК1") == 15_000 - 7_122 - 20_000
     assert sim.expected_profit("ТК1") == 0
     stored = engine.store.ledger(engine.run_id, company_id="ТК1")
     deal = next(row for row in stored if row["cost_kind"] == "run_cost")
-    fixed = next(row for row in stored if row["cost_kind"] == "fixed_month")
+    fixed = next(row for row in stored if row["cost_kind"] == "fixed_day")
     assert len(stored) == 2
     assert deal["profit_rub"] == 15_000 - 7_122
     assert deal["revenue_rub"] == 15_000
     assert deal["cost_rub"] == 7_122
-    assert fixed["profit_rub"] == -600_000
+    assert fixed["profit_rub"] == -20_000
     assert fixed["revenue_rub"] == 0
-    assert fixed["cost_rub"] == 600_000
+    assert fixed["cost_rub"] == 20_000
     engine.close()

@@ -7,7 +7,7 @@ Panda и UI сюда не входят. Субподряд ТК→ТК не со
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from heapq import heappop, heappush
 from typing import Any
 
@@ -17,7 +17,7 @@ from tksim.agents.rules import deadline_seconds
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
 from tksim.cargo.model import Cargo, Claim
-from tksim.ledger import LedgerEntry, deal_profit_lines
+from tksim.ledger import LedgerEntry, daily_fixed_rub, deal_profit_lines
 from tksim.money import rubles
 from tksim.rates.provider import RateProvider
 from tksim.rates.quote import mean_spread
@@ -35,6 +35,7 @@ from tksim.sim.types import (
     _money,
     _when,
 )
+from tksim.world.clock import MSK
 from tksim.world.engine import TruckRuntime, WorldEngine
 
 __all__ = [
@@ -80,8 +81,8 @@ class WorldSim:
         self.price_raises: list[PriceRaise] = []
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
-        self._fixed_months: set[tuple[str, int, int]] = set()
-        # Месяц, в котором часы уже стоят, списывается сразу — даже без единого рейса.
+        self._fixed_days: set[tuple[str, int, int, int]] = set()
+        # Текущий день симуляции списывается сразу — даже без единого рейса.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
             city.city_id for city in engine.scenario.cities
@@ -626,24 +627,27 @@ class WorldSim:
         return sum(entry.profit_rub for entry in self.ledger if entry.company_id == company_id and entry.recognized)
 
     def _accrue_fixed_costs(self) -> None:
-        """Списать фиксированные расходы за каждый календарный месяц МСК от старта до сейчас.
+        """Списать дневную долю фиксированных расходов за каждый день МСК от старта до сегодня включительно.
 
-        Сумма месяца целиком, без пропорции по дням. Нулевая сумма проводок не пишет.
-        Повторный вызов тот же месяц не дублирует.
+        День = месячная сумма / число дней этого месяца. Дни до старта часов не списываются.
+        Уже записанный день не дублируется и не пересчитывается. Нулевая сумма проводок не пишет.
         """
-        start = self.engine.clock.start
-        now = self.engine.clock.now
+        start = self.engine.clock.start.astimezone(MSK)
+        now = self.engine.clock.now.astimezone(MSK)
         if now < start:
             now = start
-        for year, month in _calendar_months(start, now):
+        for day in _calendar_days(start.date(), now.date()):
             for company in self.engine.scenario.companies:
-                amount = company.fixed_cost_rub_per_month
-                key = (company.company_id, year, month)
-                if amount <= 0 or key in self._fixed_months:
+                monthly = company.fixed_cost_rub_per_month
+                key = (company.company_id, day.year, day.month, day.day)
+                if monthly <= 0 or key in self._fixed_days:
                     continue
-                self._fixed_months.add(key)
-                stamp = f"{year:04d}-{month:02d}"
-                when = start if (year, month) == (start.year, start.month) else _month_start(start, year, month)
+                amount = daily_fixed_rub(monthly, day.year, day.month)
+                if amount <= 0:
+                    continue
+                self._fixed_days.add(key)
+                stamp = f"{day:%Y-%m-%d}"
+                when = start if day == start.date() else datetime(day.year, day.month, day.day, tzinfo=MSK)
                 self._ledger_seq += 1
                 entry = LedgerEntry(
                     entry_id=f"L-{self._ledger_seq:04d}",
@@ -654,7 +658,7 @@ class WorldSim:
                     revenue_rub=0,
                     cost_rub=amount,
                     profit_rub=-amount,
-                    cost_kind="fixed_month",
+                    cost_kind="fixed_day",
                     recognized=True,
                     sim_at=when,
                 )
@@ -766,18 +770,12 @@ class WorldSim:
         return busy / span
 
 
-def _calendar_months(start: datetime, end: datetime) -> list[tuple[int, int]]:
-    year, month = start.year, start.month
-    last = (end.year, end.month)
-    months: list[tuple[int, int]] = []
-    while (year, month) <= last:
-        months.append((year, month))
-        if month == 12:
-            year, month = year + 1, 1
-        else:
-            month += 1
-    return months
-
-
-def _month_start(start: datetime, year: int, month: int) -> datetime:
-    return start.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)
+def _calendar_days(start: date, end: date) -> list[date]:
+    if end < start:
+        end = start
+    days: list[date] = []
+    cursor = start
+    while cursor <= end:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    return days
