@@ -72,6 +72,7 @@ class Company:
     ati_id: str
     cost_rub_per_km: float | None
     policy: Policy
+    fixed_cost_rub_per_month: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +332,10 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
             if "cost_rub_per_km" in row:
                 raise ScenarioError(f"{company_id} is a forwarder and has no cost_rub_per_km")
             cost_rub_per_km = None
+        fixed_cost = _non_negative_int(
+            row.get("fixed_cost_rub_per_month", 0),
+            f"{company_id}.fixed_cost_rub_per_month",
+        )
         companies.append(
             Company(
                 company_id=company_id,
@@ -342,6 +347,7 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
                 ati_id=str(row.get("ati_id") or ""),
                 cost_rub_per_km=cost_rub_per_km,
                 policy=policy,
+                fixed_cost_rub_per_month=fixed_cost,
             )
         )
     return tuple(companies)
@@ -479,6 +485,12 @@ def _full_truck_volume(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value != 82:
         raise ScenarioError("cargo.volume_m3 must be 82")
     return 82
+
+
+def _non_negative_int(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ScenarioError(f"{label} must be an integer >= 0")
+    return value
 
 
 def _positive_int(value: object, label: str) -> int:

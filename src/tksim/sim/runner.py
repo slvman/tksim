@@ -84,6 +84,9 @@ class WorldSim:
         self.price_raises: list[PriceRaise] = []
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
+        self._fixed_months: set[tuple[str, int, int]] = set()
+        # Месяц, в котором часы уже стоят, списывается сразу — даже без единого рейса.
+        self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
             city.city_id for city in engine.scenario.cities
         }
@@ -140,6 +143,7 @@ class WorldSim:
                 on_event()
         if horizon > self.engine.clock.now:
             self.engine.advance_to(horizon)
+            self._accrue_fixed_costs()
             self._refresh()
         self.engine.flush()
 
@@ -147,6 +151,7 @@ class WorldSim:
         self._dirty = False
         if moment > self.engine.clock.now:
             self.engine.advance_to(moment)
+        self._accrue_fixed_costs()
         self._refresh()
         self._fire_agenda()
         self._settle()
@@ -624,7 +629,56 @@ class WorldSim:
         return total
 
     def earned_profit(self, company_id: str) -> int:
+        self._accrue_fixed_costs()
         return sum(entry.profit_rub for entry in self.ledger if entry.company_id == company_id and entry.recognized)
+
+    def _accrue_fixed_costs(self) -> None:
+        """Списать фиксированные расходы за каждый календарный месяц МСК от старта до сейчас.
+
+        Сумма месяца целиком, без пропорции по дням. Нулевая сумма проводок не пишет.
+        Повторный вызов тот же месяц не дублирует.
+        """
+        start = self.engine.clock.start
+        now = self.engine.clock.now
+        if now < start:
+            now = start
+        for year, month in _calendar_months(start, now):
+            for company in self.engine.scenario.companies:
+                amount = company.fixed_cost_rub_per_month
+                key = (company.company_id, year, month)
+                if amount <= 0 or key in self._fixed_months:
+                    continue
+                self._fixed_months.add(key)
+                stamp = f"{year:04d}-{month:02d}"
+                when = start if (year, month) == (start.year, start.month) else _month_start(start, year, month)
+                self._ledger_seq += 1
+                entry = LedgerEntry(
+                    entry_id=f"L-{self._ledger_seq:04d}",
+                    company_id=company.company_id,
+                    deal_id=f"M-{stamp}",
+                    cargo_id=f"fixed:{stamp}",
+                    role="fixed",
+                    revenue_rub=0,
+                    cost_rub=amount,
+                    profit_rub=-amount,
+                    cost_kind="fixed_month",
+                    recognized=True,
+                    sim_at=when,
+                )
+                self.ledger.append(entry)
+                self.engine.store.append_ledger(
+                    self.engine.run_id,
+                    entry_id=entry.entry_id,
+                    company_id=entry.company_id,
+                    deal_id=entry.deal_id,
+                    cargo_id=entry.cargo_id,
+                    role=entry.role,
+                    revenue_rub=entry.revenue_rub,
+                    cost_rub=entry.cost_rub,
+                    profit_rub=entry.profit_rub,
+                    cost_kind=entry.cost_kind,
+                    sim_at=when,
+                )
 
     def deal_money(self, cargo_id: str) -> list[dict[str, Any]]:
         deal = self.deals.get(cargo_id)
@@ -708,3 +762,20 @@ class WorldSim:
                 if right > left:
                     busy += (right - left).total_seconds()
         return busy / span
+
+
+def _calendar_months(start: datetime, end: datetime) -> list[tuple[int, int]]:
+    year, month = start.year, start.month
+    last = (end.year, end.month)
+    months: list[tuple[int, int]] = []
+    while (year, month) <= last:
+        months.append((year, month))
+        if month == 12:
+            year, month = year + 1, 1
+        else:
+            month += 1
+    return months
+
+
+def _month_start(start: datetime, year: int, month: int) -> datetime:
+    return start.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)

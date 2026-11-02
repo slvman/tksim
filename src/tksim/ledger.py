@@ -38,6 +38,28 @@ class LedgerEntry:
     sim_at: datetime | None
 
 
+_MONTHS_RU = (
+    "",
+    "январь",
+    "февраль",
+    "март",
+    "апрель",
+    "май",
+    "июнь",
+    "июль",
+    "август",
+    "сентябрь",
+    "октябрь",
+    "ноябрь",
+    "декабрь",
+)
+
+
+def fixed_month_label(moment: datetime) -> str:
+    """Подпись проводки фиксированных расходов: месяц симуляции, МСК."""
+    return f"фиксированные расходы, {_MONTHS_RU[moment.month]} {moment.year}"
+
+
 def deal_profit_lines(
     *,
     kind: str,

@@ -66,6 +66,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
                 "home": company.home_city,
                 "earned_rub": sim.earned_profit(company.company_id),
                 "expected_rub": sim.expected_profit(company.company_id),
+                "fixed_cost_rub_per_month": company.fixed_cost_rub_per_month,
                 "dialogs_in": incoming,
                 "dialogs_out": outgoing,
                 "counts": {
