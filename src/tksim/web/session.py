@@ -24,7 +24,7 @@ class LiveSession:
         self.db_path = Path(db_path)
         self.seed = seed
         self._lock = threading.Lock()
-        self.subscribers: list[asyncio.Queue] = []
+        self.subscribers: dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
         self._boot()
 
@@ -48,6 +48,7 @@ class LiveSession:
         self._delivered_rows: dict[str, dict] = {}
         self._truck_state: dict[str, str] = {}
         self._bus_seen: set[str] = set()
+        self.error: str | None = None
         self.pulse.reset()
         self._remember()
 
@@ -57,12 +58,16 @@ class LiveSession:
 
     def tick(self, real_seconds: float) -> None:
         with self._lock:
+            if self.error:
+                return
             self.sim.tick(real_seconds, on_event=self._capture)
             self._capture()
             self._index_cargo_rows()
 
     def step(self) -> bool:
         with self._lock:
+            if self.error:
+                return False
             was_paused = self.engine.clock.paused
             self.engine.pause()
             moved = self.sim.step()
@@ -86,7 +91,18 @@ class LiveSession:
             payload = build_snapshot(self.sim, pulse=self.pulse)
             payload["journal_seq"] = self._seq
             payload["dialogs_seq"] = dialogs_seq(self.sim)
+            payload["error"] = self.error
             return payload
+
+    def fail(self, exc: Exception) -> dict:
+        """Мир после исключения может быть несогласован: стоит на паузе до сброса, кадр несёт текст ошибки."""
+        with self._lock:
+            self.error = f"{type(exc).__name__}: {exc}"
+            self.engine.clock.pause()
+        try:
+            return self.snapshot()
+        except Exception:
+            return {"error": self.error}
 
     def dialogs(self, *, company: str | None, cargo: str | None, with_deal: bool = False) -> list[dict]:
         with self._lock:
@@ -137,28 +153,24 @@ class LiveSession:
             return list(reversed(rows[-limit:]))
 
     def subscribe(self) -> asyncio.Queue:
+        """Вызывать из корутины: очередь привязана к её event loop."""
         queue: asyncio.Queue = asyncio.Queue(maxsize=1)
         with self._lock:
-            self.subscribers.append(queue)
+            self.subscribers[queue] = asyncio.get_running_loop()
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue) -> None:
         with self._lock:
-            if queue in self.subscribers:
-                self.subscribers.remove(queue)
+            self.subscribers.pop(queue, None)
 
     def publish(self, payload: dict) -> None:
+        """Из любого потока: синхронные эндпоинты FastAPI работают в threadpool, а asyncio.Queue не потокобезопасна."""
         with self._lock:
-            queues = list(self.subscribers)
-        for queue in queues:
-            if queue.full():
-                try:
-                    queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
+            targets = list(self.subscribers.items())
+        for queue, loop in targets:
             try:
-                queue.put_nowait(payload)
-            except asyncio.QueueFull:
+                loop.call_soon_threadsafe(_offer, queue, payload)
+            except RuntimeError:
                 continue
 
     def set_speed(self, accel: int) -> None:
@@ -173,6 +185,8 @@ class LiveSession:
 
     def resume(self) -> None:
         with self._lock:
+            if self.error:
+                return
             self.engine.resume()
             self._append("clock", [], "Пуск", {"paused": False})
 
@@ -409,6 +423,13 @@ class LiveSession:
         )
         if len(self.journal) > 2000:
             self.journal = self.journal[-2000:]
+
+
+def _offer(queue: asyncio.Queue, payload: dict) -> None:
+    """Подписчику нужен только последний кадр: старый, если не забран, выбрасывается."""
+    if queue.full():
+        queue.get_nowait()
+    queue.put_nowait(payload)
 
 
 def _truck_cargo(truck: TruckRuntime) -> str | None:

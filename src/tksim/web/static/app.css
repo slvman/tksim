@@ -59,6 +59,19 @@ button.is-on, button.pause.is-paused {
 
 .speeds { display: flex; gap: 4px; }
 .bus { margin-left: auto; color: var(--muted); }
+.sim-error {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--danger);
+  color: var(--ink);
+  font-weight: 600;
+}
+.sim-error[hidden] { display: none; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .board {
   display: grid;

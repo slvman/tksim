@@ -147,8 +147,12 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
 
     @app.post("/api/sim/step")
     def step() -> dict:
-        session.step()
-        payload = session.snapshot()
+        try:
+            session.step()
+            payload = session.snapshot()
+        except Exception as exc:
+            traceback.print_exc()
+            payload = session.fail(exc)
         session.publish(payload)
         return payload
 
@@ -166,11 +170,15 @@ async def _loop(session: LiveSession) -> None:
     tick = session.tick_seconds
     while True:
         await asyncio.sleep(tick)
+        if session.error:
+            continue
         try:
             session.tick(tick)
-            session.publish(session.snapshot())
-        except Exception:
+            payload = session.snapshot()
+        except Exception as exc:
             traceback.print_exc()
+            payload = session.fail(exc)
+        session.publish(payload)
 
 
 def _frame(payload: dict) -> str:
