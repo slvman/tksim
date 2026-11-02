@@ -238,6 +238,7 @@ class WorldSim:
         if nxt is None:
             return False
         self._process(nxt)
+        self.engine.flush()
         return True
 
     def _run_to(self, horizon: datetime, on_event: Callable[[], None] | None = None) -> None:
@@ -256,6 +257,7 @@ class WorldSim:
         if horizon > self.engine.clock.now:
             self.engine.advance_to(horizon)
             self._refresh()
+        self.engine.flush()
 
     def _process(self, moment: datetime) -> None:
         self._dirty = False
