@@ -334,10 +334,11 @@ function applySnapshot(next, live = false) {
   renderTrips();
   renderCargos();
   fillCompanyFilter();
+  let cargoStale = false;
   if (next.journal_seq !== journalSeq || !live) {
     journalSeq = next.journal_seq;
     eventsSoon(!live);
-    if (openCargoId && cargoDialog.open) cargoSoon(!live);
+    cargoStale = true;
   } else if (journalRows.length === 0 && next.journal_seq > 0) {
     eventsSoon(!live);
   }
@@ -345,10 +346,11 @@ function applySnapshot(next, live = false) {
     dialogsSeq = next.dialogs_seq;
     dialogsSoon(!live);
     if (openThreadId && threadDialog.open) threadSoon(!live);
-    if (openCargoId && cargoDialog.open) cargoSoon(!live);
+    cargoStale = true;
   } else if (dialogRows.length === 0 && next.dialogs_seq > 0) {
     dialogsSoon(!live);
   }
+  if (cargoStale && openCargoId && cargoDialog.open) cargoSoon(!live);
 }
 
 // Пересборка списка сбрасывает hover и выделение текста — без изменений список не трогаем.
@@ -1086,20 +1088,12 @@ function pollsBlock(card, open) {
   return block;
 }
 
-async function loadCargo(cargoId) {
-  const response = await api(`/api/cargos/${cargoId}`);
-  if (!response || !response.ok) return;
-  const card = await response.json();
-  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
-  openCargoId = cargoId;
-  document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
-  document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
-  const life = document.querySelector("#cargo-life");
-  const lines = [
+function cargoLines(card, polls) {
+  return [
     `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
-    pollsBlock(card, pollsOpen),
-    `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ") || "нет"}.`,
-    card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : "Сделки нет.",
+    polls,
+    card.ready.length ? `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ")}.` : null,
+    card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : null,
     ...(card.deal && card.deal.money && card.deal.money.length
       ? card.deal.money.map((row) => {
           const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
@@ -1107,24 +1101,88 @@ async function loadCargo(cargoId) {
           return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark}).`;
         })
       : []),
-    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}.` : "Рейса нет.",
+    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}.` : null,
     card.close_reason ? `Снят: ${label(card.close_reason)}.` : `Сейчас: ${label(card.state)}.`,
-  ];
-  life.replaceChildren(...lines.map((line) => {
+  ].filter(Boolean);
+}
+
+// Переписка раунда сворачивается в одну группу на месте первого сообщения; остальные записи остаются строками.
+function groupRounds(events) {
+  const groups = new Map();
+  const items = [];
+  for (const row of events) {
+    const round = row.type === "message" && row.detail ? row.detail.round : null;
+    if (round == null) {
+      items.push({ row });
+    } else if (groups.has(round)) {
+      groups.get(round).rows.push(row);
+    } else {
+      const group = { round, rows: [row] };
+      groups.set(round, group);
+      items.push(group);
+    }
+  }
+  return items;
+}
+
+function roundSummary(group) {
+  const count = (kind) => group.rows.filter((row) => row.detail.kind === kind).length;
+  const bits = [`Раунд ${group.round}`, group.rows[0].card_time, `сообщений: ${group.rows.length}`];
+  if (count("ready")) bits.push(`готовы: ${count("ready")}`);
+  if (count("decline")) bits.push(`отказы: ${count("decline")}`);
+  return bits.join(" · ");
+}
+
+let roundChoice = { cargoId: null, open: new Map() };
+
+function eventButton(row) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish";
+  button.textContent = `${row.card_time} ${cityText(row.card_title || row.title)}`;
+  button.addEventListener("click", () => openEvent(row));
+  return button;
+}
+
+function roundBlock(group, open) {
+  const block = document.createElement("details");
+  block.className = "cargo-round";
+  block.open = open;
+  const head = document.createElement("summary");
+  head.textContent = roundSummary(group);
+  head.addEventListener("click", () => roundChoice.open.set(group.round, !block.open));
+  const list = document.createElement("ul");
+  list.replaceChildren(...group.rows.map((row) => {
+    const item = document.createElement("li");
+    item.append(eventButton(row));
+    return item;
+  }));
+  block.append(head, list);
+  return block;
+}
+
+async function loadCargo(cargoId) {
+  const response = await api(`/api/cargos/${cargoId}`);
+  if (!response || !response.ok) return;
+  const card = await response.json();
+  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
+  openCargoId = cargoId;
+  if (roundChoice.cargoId !== cargoId) roundChoice = { cargoId, open: new Map() };
+  document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
+  document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
+  const life = document.querySelector("#cargo-life");
+  life.replaceChildren(...cargoLines(card, pollsBlock(card, pollsOpen)).map((line) => {
     const item = document.createElement("li");
     if (typeof line === "string") item.textContent = line;
     else item.append(line);
     return item;
   }));
-  const eventLinks = document.querySelector("#cargo-events");
-  eventLinks.replaceChildren(...card.events.map((row) => {
+  const items = groupRounds(card.events);
+  const lastRound = Math.max(0, ...items.filter((item) => item.round != null).map((item) => item.round));
+  document.querySelector("#cargo-events").replaceChildren(...items.map((entry) => {
     const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "linkish";
-    button.textContent = `${row.card_time} ${cityText(row.card_title || row.title)}`;
-    button.addEventListener("click", () => openEvent(row));
-    item.append(button);
+    if (entry.row) item.append(eventButton(entry.row));
+    else item.append(roundBlock(entry, roundChoice.open.get(entry.round) ?? entry.round === lastRound));
     return item;
   }));
 }

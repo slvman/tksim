@@ -204,11 +204,16 @@ class LiveSession:
         self._bus_seen = set(self.sim.bus.messages)
 
     def _note_dialogs(self) -> None:
+        """Старт диалога помечается временем симуляции первого сообщения и второй раз не пишется."""
+        now = self.engine.clock.now
         for conversation in self.sim.bus.conversations.values():
+            messages = self.sim.bus.messages_in(conversation.conversation_id)
+            started = messages[0].sim_at if messages else None
             self.pulse.note_start(
                 conversation.conversation_id,
                 forwarder_id=conversation.forwarder_id,
                 carrier_id=conversation.carrier_id,
+                sim_at=now if started is None else started,
             )
 
     def _capture(self) -> None:

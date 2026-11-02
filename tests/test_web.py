@@ -236,7 +236,21 @@ def test_dialogs_and_cargo_card(tmp_path):
         assert all(row.get("has_deal") and row.get("deal_kind") == "carriage" for row in dealt)
         assert len(dealt) <= len(dialogs)
         pulse = client.get("/api/companies").json()
-        assert any(row["dialogs_in"] or row["dialogs_out"] for row in pulse)
+        # Окно ↓/↑ — последний час симуляции, не все диалоги длинного тика.
+        sim = client.app.state.session.sim
+        cutoff = sim.engine.clock.now - timedelta(hours=1)
+        expected_in: dict[str, int] = {}
+        expected_out: dict[str, int] = {}
+        for conversation in sim.bus.conversations.values():
+            messages = sim.bus.messages_in(conversation.conversation_id)
+            started = messages[0].sim_at if messages else None
+            if started is None or started < cutoff:
+                continue
+            expected_in[conversation.carrier_id] = expected_in.get(conversation.carrier_id, 0) + 1
+            expected_out[conversation.forwarder_id] = expected_out.get(conversation.forwarder_id, 0) + 1
+        for row in pulse:
+            assert row["dialogs_in"] == expected_in.get(row["id"], 0)
+            assert row["dialogs_out"] == expected_out.get(row["id"], 0)
         detail = client.get(f"/api/dialogs/{head['id']}").json()
         assert detail["messages"]
         message = detail["messages"][0]
@@ -412,7 +426,7 @@ def test_offer_event_opens_its_dialog(tmp_path):
         assert "threadBtn.onclick = () => conversationId && openThread(conversationId);" in company_js
         for js in (app_js, company_js):
             assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
-            assert "if (openCargoId && cargoDialog.open) cargoSoon(" in js
+            assert "openCargoId && cargoDialog.open) cargoSoon(" in js
             assert "cargoDialog.open) openCargo(" not in js
             assert "cargoDialog.open && openCargo(" not in js
             loop = js[js.index("function openEvent(") : js.index("function openEvent(") + 400]

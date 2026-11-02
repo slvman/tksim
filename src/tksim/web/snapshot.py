@@ -56,7 +56,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             and sim.cargos.get(deal.cargo_id) is not None
             and sim.cargos[deal.cargo_id].state in running
         )
-        incoming, outgoing = (0, 0) if pulse is None else pulse.counts(company.company_id)
+        incoming, outgoing = (0, 0) if pulse is None else pulse.counts(company.company_id, sim_now=now)
         companies.append(
             {
                 "id": company.company_id,

@@ -238,6 +238,7 @@ class WorldSim:
         if nxt is None:
             return False
         self._process(nxt)
+        self.engine.flush()
         return True
 
     def _run_to(self, horizon: datetime, on_event: Callable[[], None] | None = None) -> None:
@@ -256,6 +257,7 @@ class WorldSim:
         if horizon > self.engine.clock.now:
             self.engine.advance_to(horizon)
             self._refresh()
+        self.engine.flush()
 
     def _process(self, moment: datetime) -> None:
         self._dirty = False
@@ -539,7 +541,7 @@ class WorldSim:
             self._decline(offer, reason or "no_truck")
             return True
         policy = self.engine.scenario.policy
-        cost = self._cost(cargo)
+        cost = self._cost(cargo, carrier_id)
         if cost is not None and instant_take(rate, cost, policy.instant_accept_profit_pct):
             return self._ready(offer, plan)
         now = self.engine.clock.now
@@ -598,7 +600,7 @@ class WorldSim:
         avoid: frozenset[str] | set[str] = frozenset(),
     ) -> tuple[str | None, TripPlan | None]:
         """Причина отказа либо план; машины из ``avoid`` (уже названы в других диалогах) берутся в последнюю очередь."""
-        cost = self._cost(cargo)
+        cost = self._cost(cargo, carrier_id)
         if cost is None:
             return ("low_rate", None)
         plans = self._ranked_plans(carrier_id, cargo)
@@ -653,7 +655,7 @@ class WorldSim:
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
         """Минимальная целая ставка, которую ТК принял бы для этого груза (та же проверка, что в _decide)."""
-        cost = self._cost(cargo)
+        cost = self._cost(cargo, carrier_id)
         if cost is None:
             return None
         company = self._company(carrier_id)
@@ -741,7 +743,7 @@ class WorldSim:
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.deals:
             return False
         carrier_id = offer.carrier_id
-        cost = self._cost(cargo)
+        cost = self._cost(cargo, carrier_id)
         if cost is None or not self._rate_ok(carrier_id, cargo, offer.rate_rub, cost):
             self._decline(offer, "low_rate")
             return True
@@ -786,7 +788,7 @@ class WorldSim:
             if not patient:
                 continue
             other_cargo = self.cargos.get(other.cargo_id)
-            other_cost = None if other_cargo is None else self._cost(other_cargo)
+            other_cost = None if other_cargo is None else self._cost(other_cargo, other.carrier_id)
             if other_cargo is None or other_cost is None or other_cargo.state not in {"new", "searching"}:
                 continue
             if other.rate_rub - other_cost > profit + 1e-6:
@@ -873,7 +875,7 @@ class WorldSim:
             busy = truck is not None and any(binding.end > self.engine.clock.now for binding in truck.bindings)
             self._decline(offer, "truck_busy" if busy else "late")
             return True
-        cost = self._cost(cargo)
+        cost = self._cost(cargo, offer.carrier_id)
         if cost is None or not self._rate_plans(offer.carrier_id, cargo, offer.rate_rub, cost, [plan]):
             # Встречный рейс, ради которого ТК согласилась «в круг», к брони уже завершён.
             self._decline(offer, "low_rate")
@@ -1258,7 +1260,7 @@ class WorldSim:
     def _best_plan(self, carrier_id: str, cargo: Cargo, *, external: bool) -> TripPlan | None:
         """Машина своего парка под груз; при известной цене — только если цена проходит порог ставки ТК."""
         plans = self._ranked_plans(carrier_id, cargo)
-        cost = self._cost(cargo)
+        cost = self._cost(cargo, carrier_id)
         if cost is not None and cargo.price_rub is not None:
             plans = self._rate_plans(carrier_id, cargo, cargo.price_rub, cost, plans)
         for plan in plans:
@@ -1314,7 +1316,9 @@ class WorldSim:
                 continue
             if other.dest != cargo.origin or cargo.dest != other.origin:
                 continue
-            other_cost = cost_rub(other.ladder.average_rub, self.engine.scenario.policy.cost_factor)
+            other_cost = self._cost(other, carrier_id)
+            if other_cost is None:
+                continue
             legs.append((truck.truck_id, deal.carrier_rate_rub, other_cost))
         return legs
 
@@ -1425,7 +1429,7 @@ class WorldSim:
             customer_price_rub=deal.customer_price_rub,
             carrier_rate_rub=deal.carrier_rate_rub,
             average_rub=average,
-            cost_factor=self.engine.scenario.policy.cost_factor,
+            cost_factor=self._cost_factor(deal.carrier_id),
         )
         now = self.engine.clock.now
         for line in lines:
@@ -1472,7 +1476,7 @@ class WorldSim:
                 customer_price_rub=deal.customer_price_rub,
                 carrier_rate_rub=deal.carrier_rate_rub,
                 average_rub=average,
-                cost_factor=self.engine.scenario.policy.cost_factor,
+                cost_factor=self._cost_factor(deal.carrier_id),
             ):
                 if line.company_id == company_id:
                     total += line.profit_rub
@@ -1507,7 +1511,7 @@ class WorldSim:
                 customer_price_rub=deal.customer_price_rub,
                 carrier_rate_rub=deal.carrier_rate_rub,
                 average_rub=average,
-                cost_factor=self.engine.scenario.policy.cost_factor,
+                cost_factor=self._cost_factor(deal.carrier_id),
             )
         ]
 
@@ -1521,10 +1525,14 @@ class WorldSim:
         cargo.claims.append(claim)
         return claim
 
-    def _cost(self, cargo: Cargo) -> float | None:
+    def _cost_factor(self, carrier_id: str) -> float:
+        """Себестоимость считает ТК, которая везёт, а не общий коэффициент сценария."""
+        return self._company(carrier_id).cost_factor
+
+    def _cost(self, cargo: Cargo, carrier_id: str) -> float | None:
         if cargo.ladder is None:
             return None
-        return cost_rub(cargo.ladder.average_rub, self.engine.scenario.policy.cost_factor)
+        return cost_rub(cargo.ladder.average_rub, self._cost_factor(carrier_id))
 
     def _visible(self, company_id: str) -> list[Cargo]:
         return [cargo for cargo in self.cargos.values() if company_id in cargo.visibility]
