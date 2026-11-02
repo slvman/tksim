@@ -305,20 +305,22 @@ function renderAll() {
   const moneyInfo = payload.money || { earned_rub: 0, expected_rub: 0, total_rub: 0, history: [] };
   moneySummaryEl.replaceChildren();
   for (const [name, value] of [
-    ["заработано", moneyInfo.earned_rub],
-    ["ожидается", moneyInfo.expected_rub],
-    ["итого", moneyInfo.total_rub],
+    ["заработано", `${money(moneyInfo.earned_rub)} ₽`],
+    ["ожидается", `${money(moneyInfo.expected_rub)} ₽`],
+    ["итого", `${money(moneyInfo.total_rub)} ₽`],
+    ["фиксированные", `${money(moneyInfo.fixed_cost_rub_per_month)} ₽/мес`],
   ]) {
     const item = document.createElement("span");
     const strong = document.createElement("b");
-    strong.textContent = `${money(value)} ₽`;
+    strong.textContent = value;
     item.append(strong, ` ${name}`);
     moneySummaryEl.append(item);
   }
   moneyHistoryEl.replaceChildren(
     ...(moneyInfo.history || []).map((row) => {
       const item = document.createElement("li");
-      item.textContent = `${when(row.sim_at)} ${row.cargo_id}: ${money(row.profit_rub)} ₽ → накопл. ${money(row.cumulative_rub)} ₽`;
+      const title = row.cost_kind === "fixed_month" ? row.title || "фиксированные расходы" : row.cargo_id;
+      item.textContent = `${when(row.sim_at)} ${title}: ${money(row.profit_rub)} ₽ → накопл. ${money(row.cumulative_rub)} ₽`;
       return item;
     }),
   );

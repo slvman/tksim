@@ -57,7 +57,11 @@ def test_cost_rub_per_km_is_required_on_carriers_only(tmp_path: Path) -> None:
 
     forwarder = tmp_path / "forwarder.toml"
     forwarder.write_text(
-        source.replace('home = "msk"\n\n[[company]]\nid = "ТК1"', 'home = "msk"\ncost_rub_per_km = 75\n\n[[company]]\nid = "ТК1"', 1),
+        source.replace(
+            'home = "msk"\nfixed_cost_rub_per_month = 600000\n\n[[company]]\nid = "ТК1"',
+            'home = "msk"\nfixed_cost_rub_per_month = 600000\ncost_rub_per_km = 75\n\n[[company]]\nid = "ТК1"',
+            1,
+        ),
         encoding="utf-8",
     )
     with pytest.raises(ScenarioError, match=r"Эксп1 is a forwarder"):

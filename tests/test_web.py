@@ -474,10 +474,16 @@ def test_company_page_and_api(tmp_path):
         assert detail["company"]["id"] == "ТК2"
         assert detail["company"]["home"] == "vlg"
         assert detail["home_name"] == "Волгоград"
-        assert detail["company"]["earned_rub"] == 0
-        assert detail["money"]["earned_rub"] == 0
+        assert detail["company"]["earned_rub"] == -600_000
+        assert detail["company"]["fixed_cost_rub_per_month"] == 600_000
+        assert detail["money"]["earned_rub"] == -600_000
         assert detail["money"]["expected_rub"] == 0
-        assert detail["money"]["history"] == []
+        assert detail["money"]["fixed_cost_rub_per_month"] == 600_000
+        assert detail["money"]["total_rub"] == -600_000
+        assert len(detail["money"]["history"]) == 1
+        assert detail["money"]["history"][0]["profit_rub"] == -600_000
+        assert detail["money"]["history"][0]["cost_kind"] == "fixed_month"
+        assert "ноябрь 2026" in detail["money"]["history"][0]["title"]
         assert len(detail["trucks"]) == 5
         codes = {city.sim_code for city in client.app.state.session.engine.scenario.cities}
         assert all(truck["city"] in codes for truck in detail["trucks"])

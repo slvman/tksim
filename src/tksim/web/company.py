@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tksim.labels import label
+from tksim.ledger import fixed_month_label
 from tksim.sim.runner import WorldSim
 from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
@@ -109,6 +110,7 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
             "earned_rub": earned,
             "expected_rub": expected,
             "total_rub": earned + expected,
+            "fixed_cost_rub_per_month": company.fixed_cost_rub_per_month,
             "history": history,
         },
         "trips": _company_trips(sim, snap["trips"], company_id),
@@ -154,6 +156,8 @@ def _profit_history(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
                 "deal_id": entry.deal_id,
                 "profit_rub": entry.profit_rub,
                 "cumulative_rub": cumulative,
+                "cost_kind": entry.cost_kind,
+                "title": fixed_month_label(entry.sim_at) if entry.cost_kind == "fixed_month" else entry.cargo_id,
             }
         )
     return history
