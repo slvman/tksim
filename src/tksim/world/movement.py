@@ -95,38 +95,3 @@ def add_movement(
         cursor += timedelta(microseconds=step_us)
         left_us -= step_us
     return cursor
-
-
-def movement_elapsed_seconds(
-    start: datetime,
-    end: datetime,
-    *,
-    night_start: time,
-    night_end: time,
-) -> float:
-    """Сколько секунд движения между двумя моментами часов. Ночь не считается."""
-    if end <= start:
-        return 0.0
-    cursor = start
-    elapsed_us = 0
-    guard = 0
-    while cursor < end:
-        guard += 1
-        if guard > 100_000:
-            raise RuntimeError("movement elapsed did not converge")
-        if is_night(cursor, night_start, night_end):
-            opening = next_day_opening(cursor, night_end)
-            cursor = end if opening >= end else opening
-            continue
-        day_end = cursor.replace(
-            hour=night_start.hour,
-            minute=night_start.minute,
-            second=night_start.second,
-            microsecond=0,
-        )
-        if day_end <= cursor:
-            day_end += timedelta(days=1)
-        stop = end if day_end >= end else day_end
-        elapsed_us += (stop - cursor) // timedelta(microseconds=1)
-        cursor = stop
-    return elapsed_us / 1_000_000

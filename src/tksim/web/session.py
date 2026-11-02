@@ -118,7 +118,10 @@ class LiveSession:
             return cargo_card(self.sim, cargo_id, list(self._cargo_rows.get(cargo_id, [])))
 
     def _index_cargo_rows(self) -> None:
-        """Записи по грузу для карточки: общий журнал режется до 2000 и схлопывает переписку."""
+        """Записи по грузу для карточки.
+
+        Общий журнал режется до 2000 и схлопывает переписку, а этот индекс копится отдельно и не режется.
+        """
         fresh = []
         for item in reversed(self.journal):
             if item["id"] <= self._indexed_seq:
