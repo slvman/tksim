@@ -593,8 +593,8 @@ def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
         session = client.app.state.session
         session.set_speed(3600)
         carriage = set()
-        for _ in range(40):
-            session.tick(120)
+        for _ in range(4800):
+            session.tick(1)
             carriage = {
                 deal.cargo_id
                 for deal in session.sim.deals.values()
@@ -606,7 +606,7 @@ def test_journal_shows_trip_from_engine_without_a2a_notices(tmp_path):
         rows = client.get("/api/events", params={"limit": 2000}).json()
         assert not any(row["type"] == "status" for row in rows)
         assert not any(row["title"].startswith("A2A") for row in rows)
-        cargo_id = next(iter(carriage))
+        cargo_id = min(carriage)
         states = {row["detail"].get("state") for row in rows if row["type"] == "cargo" and row["detail"].get("cargo_id") == cargo_id}
         assert "delivered" in states
         assert any(
