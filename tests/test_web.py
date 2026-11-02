@@ -783,3 +783,26 @@ def test_map_city_counts_and_moving_trucks_only(tmp_path):
         assert "truckLayer.addLayer(marker);\n  }\n  for (const [id, marker] of truckMarkers)" not in js
         css = client.get("/static/app.css").text
         assert ".city-count .is-zero" in css
+
+
+def test_map_fit_leaves_room_for_city_labels(tmp_path):
+    """Padding кадра — по замеру бейджей и подписей городов; maxBounds — после fit, иначе кадр центрируется."""
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        js = client.get("/static/app.js").text
+
+    def body(head: str) -> str:
+        part = js[js.index(head) :]
+        return part[: part.index("\n}\n")]
+
+    assert "paddingTopLeft: [22, 24]" not in js
+    overflow = body("function pinOverflow(")
+    assert '".city-count, .city-name"' in overflow and "getBoundingClientRect" in overflow
+    fit = body("function fitFrame(")
+    assert "pinOverflow(PIN_EDGE)" in fit
+    assert fit.index("map.fitBounds(frame") < fit.index("lockMapLimits(cities)")
+    assert "map.setMaxBounds(null)" in body("function applyMapLimits(")
+    lock = body("function lockMapLimits(")
+    assert "map.getBounds()" in lock and "map.setMaxBounds(limit)" in lock
+    cities = body("function fitCities(")
+    assert "map.fitBounds" not in cities and cities.count("fitFrame(frame, cities)") == 2
