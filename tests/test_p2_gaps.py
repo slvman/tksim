@@ -64,7 +64,7 @@ def test_finished_binding_is_not_a_round_partner(engine: WorldEngine) -> None:
     cargo = _cargo(now)
     plan = plan_trip(engine, truck, cargo)
     assert plan is not None
-    assert sim.carrier._round_partners("ТК1", cargo, truck, plan) == []
+    assert sim.carrier._partner_quotes("ТК1", cargo, plan) == []
 
 
 def test_own_fleet_does_not_haul_below_cost(engine: WorldEngine) -> None:

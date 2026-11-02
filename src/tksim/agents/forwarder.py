@@ -101,6 +101,7 @@ class ForwarderAgent:
             self.world.carrier.decline_unassigned(offer, reason)
             return True
         offer.state = "confirmed"
+        self.world._offer_epoch += 1
         offer.truck_id = plan.truck_id
         offer.eta = plan.load_start
         deal = self.world.deals[cargo.cargo_id]
@@ -273,6 +274,7 @@ class ForwarderAgent:
             if offer.state in {"sent", "ready", "proposed"}:
                 self.world._stop_stall(offer)
                 offer.state = "released"
+                self.world._offer_epoch += 1
             if offer.conversation_id and offer.state in {"declined", "released"}:
                 self.world.bus.close(offer.conversation_id)
         negotiation.round += 1
@@ -366,9 +368,11 @@ class ForwarderAgent:
     def _propose_deal(self, forwarder_id: str, negotiation: Negotiation, offer: Offer) -> None:
         if not self.world._conversation_open(offer.conversation_id):
             offer.state = "released"
+            self.world._offer_epoch += 1
             return
         policy = self.world._company(forwarder_id).policy
         offer.state = "proposed"
+        self.world._offer_epoch += 1
         negotiation.proposed.append(offer.offer_id)
         seconds = self.world._deadline(policy.forwarder_deal_wait_min, policy.forwarder_deal_wait_floor_real_s)
         negotiation.deal_wait_until = self.world._later(self.world.engine.clock.now, seconds)
@@ -382,6 +386,7 @@ class ForwarderAgent:
     def _send_release(self, offer: Offer) -> None:
         self.world._stop_stall(offer)
         offer.state = "released"
+        self.world._offer_epoch += 1
         self._post_forwarder(offer, "release", {}, "Снимаю.")
 
     def _post_forwarder(self, offer: Offer, kind: str, fields: dict[str, Any], text: str) -> None:

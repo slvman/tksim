@@ -90,6 +90,8 @@ class WorldSim:
         self._expire_at: dict[str, datetime] = {}
         self._ladder_due: dict[str, datetime] = {}
         self._schedule_stamp: tuple[object, ...] | None = None
+        # Живые ставки опросов. Круг читает их пачкой; номер растёт при смене опроса.
+        self._offer_epoch = 0
         # Текущий день симуляции списывается сразу — даже без единого рейса.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -406,9 +408,9 @@ class WorldSim:
         return self.carrier._decide(carrier_id, cargo, rate, avoid=avoid)
 
     def _rate_plans(
-        self, carrier_id: str, cargo: Cargo, rate: float, cost: float, plans: list[TripPlan]
+        self, carrier_id: str, cargo: Cargo, rate: float, plans: list[TripPlan]
     ) -> list[TripPlan]:
-        return self.carrier._rate_plans(carrier_id, cargo, rate, cost, plans)
+        return self.carrier._rate_plans(carrier_id, cargo, rate, plans)
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
         return self.carrier._min_rate(carrier_id, cargo)
@@ -744,19 +746,53 @@ class WorldSim:
         ]
 
     def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:
-        cost = self._cost(cargo, carrier_id)
-        return 0 if cost is None else cost
+        """Себестоимость в прибыли: гружёное плечо и порожний подгон плана, по которому рейс забронирован.
+
+        Километры порожнего — из плана. Рубли — по текущим ₽/км и доле, как и гружёное плечо.
+        """
+        loaded = self._cost(cargo, carrier_id)
+        if loaded is None:
+            return 0
+        plan = self.plans.get(cargo.cargo_id)
+        deadhead = 0 if plan is None else plan.deadhead_km
+        empty = self._empty_cost(carrier_id, deadhead)
+        return loaded if empty is None else loaded + empty
 
     def _cost(self, cargo: Cargo, carrier_id: str) -> int | None:
-        """Себестоимость рейса: ₽/км той ТК, которая везёт, × километры плеча сценария.
+        """Гружёное плечо: ₽/км той ТК, которая везёт, × километры направления сценария.
 
-        Средняя ATI и коэффициент к ней не участвуют. У экспедитора ₽/км нет.
+        Порожний подгон сюда не входит. Средняя ATI и коэффициент к ней не участвуют.
+        У экспедитора ₽/км нет.
         """
         rate = self._company(carrier_id).cost_rub_per_km
         if rate is None:
             return None
         km = self.engine.scenario.lane(cargo.origin, cargo.dest).km
         return rubles(rate * km)
+
+    def _empty_cost(self, carrier_id: str, deadhead_km: int) -> int | None:
+        """Порожний подгон: доля empty_cost_factor от ₽/км этой ТК × километры. Ноль километров — 0 ₽."""
+        rate = self._company(carrier_id).cost_rub_per_km
+        if rate is None:
+            return None
+        if deadhead_km <= 0:
+            return 0
+        return rubles(rate * self.engine.scenario.empty_cost_factor * deadhead_km)
+
+    def _trip_cost(self, cargo: Cargo, carrier_id: str, deadhead_km: int) -> int | None:
+        """Гружёное плечо плюс порожний подгон. Каждая сумма округляется отдельно, затем они складываются."""
+        loaded = self._cost(cargo, carrier_id)
+        if loaded is None:
+            return None
+        empty = self._empty_cost(carrier_id, deadhead_km)
+        if empty is None:
+            return None
+        return loaded + empty
+
+    def _empty_km(self, origin: str, dest: str) -> int:
+        if origin == dest:
+            return 0
+        return self.engine.scenario.lane(origin, dest).km
 
     def _visible(self, company_id: str) -> list[Cargo]:
         return [cargo for cargo in self.cargos.values() if company_id in cargo.visibility]
@@ -858,6 +894,7 @@ class WorldSim:
                 continue
             self._stop_stall(offer)
             offer.state = "released"
+            self._offer_epoch += 1
             offer.reason = "day_end"
             self.closed_at[offer.offer_id] = at
             if offer.conversation_id:

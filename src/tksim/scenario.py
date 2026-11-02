@@ -139,6 +139,7 @@ class Scenario:
     km_per_day: int
     load_hours: int
     unload_hours: int
+    empty_cost_factor: float
 
     def city(self, sim_code: str) -> City:
         for city in self.cities:
@@ -207,6 +208,7 @@ def load_scenario(path: Path | None = None) -> Scenario:
         km_per_day=_positive_int(raw["movement"]["km_per_day"], "movement.km_per_day"),
         load_hours=_positive_int(raw["movement"]["load_hours"], "movement.load_hours"),
         unload_hours=_positive_int(raw["movement"]["unload_hours"], "movement.unload_hours"),
+        empty_cost_factor=_non_negative_float(raw["movement"]["empty_cost_factor"], "movement.empty_cost_factor"),
     )
 
 
@@ -550,4 +552,10 @@ def _positive_int(value: object, label: str) -> int:
 def _positive_float(value: object, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
         raise ScenarioError(f"{label} must be positive")
+    return float(value)
+
+
+def _non_negative_float(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
+        raise ScenarioError(f"{label} must be a number >= 0")
     return float(value)

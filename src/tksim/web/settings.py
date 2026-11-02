@@ -35,6 +35,7 @@ class SystemSettings:
     km_per_day: int
     load_hours: int
     unload_hours: int
+    empty_cost_factor: float
     open_dialogs_max: int
     carrier_per_day: float
     forwarder_per_day: float
@@ -65,6 +66,7 @@ class SystemSettings:
             km_per_day=scenario.km_per_day,
             load_hours=scenario.load_hours,
             unload_hours=scenario.unload_hours,
+            empty_cost_factor=scenario.empty_cost_factor,
             open_dialogs_max=scenario.policy.open_dialogs_max,
             carrier_per_day=cargo.carrier_per_day,
             forwarder_per_day=cargo.forwarder_per_day,
@@ -137,6 +139,10 @@ class SystemSettings:
             km_per_day=_positive_int(_need(movement, "km_per_day", "Километров в сутки"), "Километров в сутки"),
             load_hours=_positive_int(_need(movement, "load_hours", "Погрузка, часы"), "Погрузка, часы"),
             unload_hours=_positive_int(_need(movement, "unload_hours", "Выгрузка, часы"), "Выгрузка, часы"),
+            empty_cost_factor=_non_negative_float(
+                _need(movement, "empty_cost_factor", "Порожний, доля ₽/км"),
+                "Порожний, доля ₽/км",
+            ),
             open_dialogs_max=_positive_int(
                 _need(policy, "open_dialogs_max", "Открытых диалогов"),
                 "Открытых диалогов",
@@ -196,6 +202,7 @@ class SystemSettings:
                 "km_per_day": self.km_per_day,
                 "load_hours": self.load_hours,
                 "unload_hours": self.unload_hours,
+                "empty_cost_factor": self.empty_cost_factor,
             },
             "policy": {
                 "open_dialogs_max": self.open_dialogs_max,
@@ -291,6 +298,7 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         km_per_day=settings.km_per_day,
         load_hours=settings.load_hours,
         unload_hours=settings.unload_hours,
+        empty_cost_factor=settings.empty_cost_factor,
     )
 
 
@@ -324,6 +332,12 @@ def _non_negative_int(value: Any, label: str) -> int:
 def _positive_float(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
         raise SettingsError(f"{label}: нужно число больше 0")
+    return float(value)
+
+
+def _non_negative_float(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
+        raise SettingsError(f"{label}: нужно число от 0")
     return float(value)
 
 
