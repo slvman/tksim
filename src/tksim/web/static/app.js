@@ -329,8 +329,18 @@ function applySnapshot(next, live = false) {
   }
 }
 
+// Пересборка списка сбрасывает hover и выделение текста — без изменений список не трогаем.
+const renderSigs = new Map();
+function unchanged(key, value) {
+  const sig = JSON.stringify(value);
+  if (renderSigs.get(key) === sig) return true;
+  renderSigs.set(key, sig);
+  return false;
+}
+
 function renderSpeeds() {
   const presets = state.clock.presets;
+  if (unchanged("speeds", [presets, state.clock.accel, state.clock.paused])) return;
   speedsEl.replaceChildren(
     ...presets.map((accel) => {
       const button = document.createElement("button");
@@ -346,6 +356,8 @@ function renderSpeeds() {
 }
 
 function renderCompanies() {
+  const shown = state.companies.map((c) => [c.id, c.name, c.color, c.kind, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out]);
+  if (unchanged("companies", shown)) return;
   companiesEl.replaceChildren(
     ...state.companies.map((company) => {
       const card = document.createElement("button");
@@ -699,6 +711,7 @@ function tripExceptionNote(trip) {
 function renderTrips() {
   if (!tripList || !state) return;
   const rows = state.trips || [];
+  if (unchanged("trips", rows.map((t) => [t.truck_id, t.origin, t.dest, t.cargo_id, t.status, t.empty]))) return;
   tripList.replaceChildren(
     ...rows.map((trip) => {
       const item = document.createElement("li");
@@ -727,6 +740,7 @@ function renderCargos() {
   // поиск/новый без слова; остальные — цветом класса, без дат и «погрузка».
   const order = { searching: 0, new: 1, assigned: 2, loading: 3, in_transit: 4, delivered: 5, expired: 6 };
   const rows = [...state.cargos].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
+  if (unchanged("cargos", rows.map((c) => [c.id, c.origin, c.dest, c.price_rub, c.state]))) return;
   cargoList.replaceChildren(
     ...rows.map((cargo) => {
       const item = document.createElement("li");
