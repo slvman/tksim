@@ -99,6 +99,7 @@ class CargoParams:
     expire_days: int
     shared_per_day: float
     home_origin_bias: float
+    ladder_step_hours: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,6 +385,10 @@ def _trucks(companies: tuple[Company, ...], fleet: dict[str, Any]) -> tuple[Truc
 
 def _cargo(raw: dict[str, Any]) -> CargoParams:
     row = raw["cargo"]
+    if "ladder_step_hours" in row:
+        ladder_step_hours = _positive_int(row["ladder_step_hours"], "cargo.ladder_step_hours")
+    else:
+        ladder_step_hours = 1
     return CargoParams(
         carrier_per_day=float(row["carrier_per_day"]),
         forwarder_per_day=float(row["forwarder_per_day"]),
@@ -396,6 +401,7 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         expire_days=int(row["expire_days"]),
         shared_per_day=_positive_float(row["shared_per_day"], "cargo.shared_per_day"),
         home_origin_bias=_positive_float(row["home_origin_bias"], "cargo.home_origin_bias"),
+        ladder_step_hours=ladder_step_hours,
     )
 
 

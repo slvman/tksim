@@ -191,8 +191,9 @@ class WorldSim:
                 continue
             mark = cargo.created_at + limit
             if cargo.ladder is not None:
-                hours = int((now - cargo.created_at).total_seconds() // 3600) + 1
-                hourly = cargo.created_at + timedelta(hours=hours)
+                step = self._ladder_step_seconds()
+                steps = int((now - cargo.created_at).total_seconds() // step) + 1
+                hourly = cargo.created_at + timedelta(seconds=steps * step)
                 mark = min(mark, hourly)
             if mark <= now:
                 continue
@@ -242,7 +243,7 @@ class WorldSim:
         expire_after = timedelta(days=self.engine.scenario.cargo.expire_days)
         for cargo in self.cargos.values():
             if cargo.ladder is not None and cargo.state in {"new", "searching"}:
-                hours = int((now - cargo.created_at).total_seconds() // 3600)
+                hours = int((now - cargo.created_at).total_seconds() // self._ladder_step_seconds())
                 self._record_price_steps(cargo, hours)
                 cargo.price_rub = cargo.ladder.price_after(hours)
             plan = self.plans.get(cargo.cargo_id)
@@ -261,8 +262,11 @@ class WorldSim:
                 cargo.close_reason = "expired"
                 self._release_others(cargo.cargo_id, keep=None)
 
+    def _ladder_step_seconds(self) -> int:
+        return self.engine.scenario.cargo.ladder_step_hours * 3600
+
     def _record_price_steps(self, cargo: Cargo, hours: int) -> None:
-        """Каждый час, где ставка реально выросла, — отдельное событие журнала."""
+        """Каждый шаг лестницы, где ставка реально выросла, — отдельное событие журнала."""
         ladder = cargo.ladder
         old = cargo.price_rub
         if ladder is None or ladder.step_pct <= 0 or old is None or hours <= 0:
@@ -275,6 +279,7 @@ class WorldSim:
         prev_h = int(round((old - ladder.start_rub) / step))
         if prev_h < 0:
             prev_h = 0
+        step_hours = self.engine.scenario.cargo.ladder_step_hours
         for hour in range(prev_h + 1, hours + 1):
             previous = ladder.price_after(hour - 1)
             price = ladder.price_after(hour)
@@ -285,7 +290,7 @@ class WorldSim:
                     cargo_id=cargo.cargo_id,
                     previous_rub=previous,
                     price_rub=price,
-                    sim_at=cargo.created_at + timedelta(hours=hour),
+                    sim_at=cargo.created_at + timedelta(hours=hour * step_hours),
                 )
             )
 

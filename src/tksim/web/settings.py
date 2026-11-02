@@ -1,0 +1,323 @@
+"""Настройки системы дашборда: оверлей JSON поверх ``scenario.toml``.
+
+Файл ``system_settings.json`` лежит рядом со сценарием, в git не входит.
+``load_scenario`` его не читает: без явного оверлея тесты видят только toml.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, replace
+from datetime import time
+from pathlib import Path
+from typing import Any, cast
+
+from tksim.scenario import START_TRUCKS, Scenario, scenario_path
+
+JOURNAL_QUERY_LIMIT = 80
+JOURNAL_LIMIT = 100
+JOURNAL_LIMIT_MAX = 500
+JOURNAL_CAP = 2000
+COMPANY_EVENTS_LIMIT = 200
+SIM_HOUR_SECONDS = 3600
+
+
+class SettingsError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class SystemSettings:
+    night_start: str
+    night_end: str
+    default_local: int
+    km_per_day: int
+    load_hours: int
+    unload_hours: int
+    open_dialogs_max: int
+    carrier_per_day: float
+    forwarder_per_day: float
+    shared_per_day: float
+    home_origin_bias: float
+    shared_min: int
+    shared_max: int
+    expire_days: int
+    load_window_days_min: int
+    load_window_days_max: int
+    ladder_step_hours: int
+    journal_query_limit: int
+    journal_limit_max: int
+    journal_limit: int
+    journal_cap: int
+    company_events_limit: int
+    sim_hour_seconds: int
+    start_trucks: str
+
+    @classmethod
+    def from_scenario(cls, scenario: Scenario) -> SystemSettings:
+        cargo = scenario.cargo
+        return cls(
+            night_start=scenario.night_start.strftime("%H:%M"),
+            night_end=scenario.night_end.strftime("%H:%M"),
+            default_local=scenario.speed.default_local,
+            km_per_day=scenario.km_per_day,
+            load_hours=scenario.load_hours,
+            unload_hours=scenario.unload_hours,
+            open_dialogs_max=scenario.policy.open_dialogs_max,
+            carrier_per_day=cargo.carrier_per_day,
+            forwarder_per_day=cargo.forwarder_per_day,
+            shared_per_day=cargo.shared_per_day,
+            home_origin_bias=cargo.home_origin_bias,
+            shared_min=cargo.shared_min,
+            shared_max=cargo.shared_max,
+            expire_days=cargo.expire_days,
+            load_window_days_min=cargo.load_window_days_min,
+            load_window_days_max=cargo.load_window_days_max,
+            ladder_step_hours=cargo.ladder_step_hours,
+            journal_query_limit=JOURNAL_QUERY_LIMIT,
+            journal_limit_max=JOURNAL_LIMIT_MAX,
+            journal_limit=JOURNAL_LIMIT,
+            journal_cap=JOURNAL_CAP,
+            company_events_limit=COMPANY_EVENTS_LIMIT,
+            sim_hour_seconds=SIM_HOUR_SECONDS,
+            start_trucks=scenario.policy.start_trucks,
+        )
+
+    @classmethod
+    def parse(cls, payload: Any, *, company_count: int, presets: frozenset[int]) -> SystemSettings:
+        if not isinstance(payload, dict):
+            raise SettingsError("Ожидается объект JSON")
+        data = cast(dict[str, Any], payload)
+        night = _object(data, "night", "Ночь")
+        speed = _object(data, "speed", "Скорость")
+        movement = _object(data, "movement", "Движение")
+        policy = _object(data, "policy", "Диалоги")
+        cargo = _object(data, "cargo", "Грузы")
+        journal = _object(data, "journal", "Журнал")
+        night_start = _hhmm(_need(night, "start", "Начало ночи"), "Начало ночи")
+        night_end = _hhmm(_need(night, "end", "Конец ночи"), "Конец ночи")
+        if night_start == night_end:
+            raise SettingsError("Ночь: начало и конец совпадают, длина дня 0")
+        default_local = _preset(
+            _need(speed, "default_local", "Скорость по умолчанию"),
+            presets,
+        )
+        shared_min = _positive_int(_need(cargo, "shared_min", "Общий лот, минимум компаний"), "Общий лот, минимум компаний")
+        shared_max = _positive_int(_need(cargo, "shared_max", "Общий лот, максимум компаний"), "Общий лот, максимум компаний")
+        if not 1 <= shared_min <= shared_max <= company_count:
+            raise SettingsError(f"Общий лот: нужно 1 ≤ минимум ≤ максимум ≤ {company_count}")
+        window_min = _positive_int(
+            _need(cargo, "load_window_days_min", "Окно погрузки, от"),
+            "Окно погрузки, от",
+        )
+        window_max = _positive_int(
+            _need(cargo, "load_window_days_max", "Окно погрузки, до"),
+            "Окно погрузки, до",
+        )
+        if window_min > window_max:
+            raise SettingsError("Окно погрузки: минимум больше максимума")
+        start_trucks = _need(policy, "start_trucks", "Расстановка машин")
+        if not isinstance(start_trucks, str) or start_trucks not in START_TRUCKS:
+            raise SettingsError("Расстановка машин: нужно random или home")
+        return cls(
+            night_start=night_start,
+            night_end=night_end,
+            default_local=default_local,
+            km_per_day=_positive_int(_need(movement, "km_per_day", "Километров в сутки"), "Километров в сутки"),
+            load_hours=_positive_int(_need(movement, "load_hours", "Погрузка, часы"), "Погрузка, часы"),
+            unload_hours=_positive_int(_need(movement, "unload_hours", "Выгрузка, часы"), "Выгрузка, часы"),
+            open_dialogs_max=_positive_int(
+                _need(policy, "open_dialogs_max", "Открытых диалогов"),
+                "Открытых диалогов",
+            ),
+            carrier_per_day=_positive_float(_need(cargo, "carrier_per_day", "Грузов ТК в сутки"), "Грузов ТК в сутки"),
+            forwarder_per_day=_positive_float(
+                _need(cargo, "forwarder_per_day", "Грузов экспедитора в сутки"),
+                "Грузов экспедитора в сутки",
+            ),
+            shared_per_day=_positive_float(_need(cargo, "shared_per_day", "Общих лотов в сутки"), "Общих лотов в сутки"),
+            home_origin_bias=_positive_float(
+                _need(cargo, "home_origin_bias", "Вес домашнего города"),
+                "Вес домашнего города",
+            ),
+            shared_min=shared_min,
+            shared_max=shared_max,
+            expire_days=_positive_int(_need(cargo, "expire_days", "Срок снятия, сутки"), "Срок снятия, сутки"),
+            load_window_days_min=window_min,
+            load_window_days_max=window_max,
+            ladder_step_hours=_positive_int(
+                _need(cargo, "ladder_step_hours", "Шаг лестницы, часы"),
+                "Шаг лестницы, часы",
+            ),
+            journal_query_limit=_positive_int(
+                _need(journal, "journal_query_limit", "Запрос журнала на главной"),
+                "Запрос журнала на главной",
+            ),
+            journal_limit_max=_positive_int(
+                _need(journal, "journal_limit_max", "Потолок журнала"),
+                "Потолок журнала",
+            ),
+            journal_limit=_positive_int(
+                _need(journal, "journal_limit", "Лимит журнала по умолчанию"),
+                "Лимит журнала по умолчанию",
+            ),
+            journal_cap=_positive_int(_need(journal, "journal_cap", "Журнал сессии, строк"), "Журнал сессии, строк"),
+            company_events_limit=_positive_int(
+                _need(journal, "company_events_limit", "Журнал компании, строк"),
+                "Журнал компании, строк",
+            ),
+            sim_hour_seconds=_positive_int(
+                _need(data, "sim_hour_seconds", "Час диалогов, секунды"),
+                "Час диалогов, секунды",
+            ),
+            start_trucks=start_trucks,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "night": {"start": self.night_start, "end": self.night_end},
+            "speed": {"default_local": self.default_local},
+            "movement": {
+                "km_per_day": self.km_per_day,
+                "load_hours": self.load_hours,
+                "unload_hours": self.unload_hours,
+            },
+            "policy": {
+                "open_dialogs_max": self.open_dialogs_max,
+                "start_trucks": self.start_trucks,
+            },
+            "cargo": {
+                "carrier_per_day": self.carrier_per_day,
+                "forwarder_per_day": self.forwarder_per_day,
+                "shared_per_day": self.shared_per_day,
+                "home_origin_bias": self.home_origin_bias,
+                "shared_min": self.shared_min,
+                "shared_max": self.shared_max,
+                "expire_days": self.expire_days,
+                "load_window_days_min": self.load_window_days_min,
+                "load_window_days_max": self.load_window_days_max,
+                "ladder_step_hours": self.ladder_step_hours,
+            },
+            "journal": {
+                "journal_query_limit": self.journal_query_limit,
+                "journal_limit_max": self.journal_limit_max,
+                "journal_limit": self.journal_limit,
+                "journal_cap": self.journal_cap,
+                "company_events_limit": self.company_events_limit,
+            },
+            "sim_hour_seconds": self.sim_hour_seconds,
+        }
+
+
+def system_settings_path() -> Path:
+    return scenario_path().with_name("system_settings.json")
+
+
+def load_system_settings(scenario: Scenario, path: Path) -> SystemSettings:
+    if not path.is_file():
+        return SystemSettings.from_scenario(scenario)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SettingsError("Файл настроек повреждён") from exc
+    return SystemSettings.parse(
+        raw,
+        company_count=len(scenario.companies),
+        presets=scenario.speed.presets,
+    )
+
+
+def write_system_settings(path: Path, settings: SystemSettings) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(settings.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scenario:
+    """Новый замороженный сценарий. У каждой компании та же Policy, что у сценария."""
+    policy = replace(
+        scenario.policy,
+        open_dialogs_max=settings.open_dialogs_max,
+        start_trucks=settings.start_trucks,
+    )
+    companies = tuple(replace(company, policy=policy) for company in scenario.companies)
+    cargo = replace(
+        scenario.cargo,
+        carrier_per_day=settings.carrier_per_day,
+        forwarder_per_day=settings.forwarder_per_day,
+        shared_per_day=settings.shared_per_day,
+        home_origin_bias=settings.home_origin_bias,
+        shared_min=settings.shared_min,
+        shared_max=settings.shared_max,
+        expire_days=settings.expire_days,
+        load_window_days_min=settings.load_window_days_min,
+        load_window_days_max=settings.load_window_days_max,
+        ladder_step_hours=settings.ladder_step_hours,
+    )
+    speed = replace(scenario.speed, default_local=settings.default_local)
+    return replace(
+        scenario,
+        policy=policy,
+        companies=companies,
+        cargo=cargo,
+        speed=speed,
+        night_start=_clock(settings.night_start),
+        night_end=_clock(settings.night_end),
+        km_per_day=settings.km_per_day,
+        load_hours=settings.load_hours,
+        unload_hours=settings.unload_hours,
+    )
+
+
+def _object(payload: dict[str, Any], key: str, label: str) -> dict[str, Any]:
+    if key not in payload:
+        raise SettingsError(f"Нет блока «{label}»")
+    value = payload[key]
+    if not isinstance(value, dict):
+        raise SettingsError(f"Блок «{label}» должен быть объектом")
+    return cast(dict[str, Any], value)
+
+
+def _need(row: dict[str, Any], key: str, label: str) -> Any:
+    if key not in row:
+        raise SettingsError(f"Нет поля «{label}»")
+    return row[key]
+
+
+def _positive_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise SettingsError(f"{label}: нужно целое число больше 0")
+    return value
+
+
+def _positive_float(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
+        raise SettingsError(f"{label}: нужно число больше 0")
+    return float(value)
+
+
+def _preset(value: Any, presets: frozenset[int]) -> int:
+    allowed = ", ".join(str(item) for item in sorted(presets))
+    if isinstance(value, bool) or not isinstance(value, int) or value not in presets:
+        raise SettingsError(f"Скорость по умолчанию: нужно одно из {allowed}")
+    return value
+
+
+def _hhmm(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise SettingsError(f"{label}: ожидается ЧЧ:ММ")
+    try:
+        hour, minute = value.split(":")
+        parsed = time(int(hour), int(minute))
+    except (ValueError, TypeError):
+        raise SettingsError(f"{label}: ожидается ЧЧ:ММ") from None
+    if parsed.isoformat(timespec="minutes") != value:
+        raise SettingsError(f"{label}: ожидается ЧЧ:ММ")
+    return value
+
+
+def _clock(value: str) -> time:
+    hour, minute = value.split(":")
+    return time(int(hour), int(minute))

@@ -1,7 +1,8 @@
 """Потоки входящих грузов. Свой поток компании и общий лот — разные случаи.
 
-Общий лот виден 2–4 компаниям и не является биржей. Окно погрузки длится
-от 1 до 3 суток, границы включены. Каждый груз — полная машина: 20 т, 82 м³, тент.
+Общий лот виден 2–4 компаниям и не является биржей. Окно погрузки берётся
+из сценария: ``low + roll * (high - low)``, границы включены. По умолчанию
+это 1 и 3 суток. Каждый груз — полная машина: 20 т, 82 м³, тент.
 """
 
 from __future__ import annotations
@@ -17,10 +18,10 @@ from tksim.rates.provider import RateProvider
 from tksim.scenario import Company, Scenario
 
 
-def window_days(roll: float) -> float:
+def window_days(roll: float, low: float = 1, high: float = 3) -> float:
     if not 0 <= roll <= 1:
         raise ValueError("roll must be inside [0, 1]")
-    return 1 + roll * 2
+    return float(low + roll * (high - low))
 
 
 def visibility_count(roll: float, low: int, high: int) -> int:
@@ -76,6 +77,17 @@ class CargoGenerator:
                 stream.next_at += _gap(stream.rng, stream.per_day)
         return born
 
+    def sync_rates(self) -> None:
+        """Новая скорость потока — со следующего интервала. Уже назначенный ``next_at`` не трогаем."""
+        cargo = self.scenario.cargo
+        by_id = {company.company_id: company for company in self.scenario.companies}
+        for stream in self._streams:
+            if stream.salt == "shared":
+                stream.per_day = cargo.shared_per_day
+                continue
+            company = by_id[stream.salt]
+            stream.per_day = cargo.carrier_per_day if company.kind == "carrier" else cargo.forwarder_per_day
+
     def _make(self, stream: _Stream, created: datetime) -> Cargo:
         self._seq += 1
         rng = stream.rng
@@ -93,9 +105,10 @@ class CargoGenerator:
             home = owner_company
         origin = _pick_city(self.scenario, rng, home=home, exclude=None)
         dest = _pick_city(self.scenario, rng, home=None, exclude=origin)
-        weight = self.scenario.cargo.weight_t
-        volume = self.scenario.cargo.volume_m3
-        length = timedelta(days=window_days(rng.random()))
+        params = self.scenario.cargo
+        weight = params.weight_t
+        volume = params.volume_m3
+        length = timedelta(days=window_days(rng.random(), params.load_window_days_min, params.load_window_days_max))
         load_from = created
         load_to = created + length
         origin_city = self.scenario.city(origin)

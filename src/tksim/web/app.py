@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from tksim.web.session import LiveSession
+from tksim.web.settings import SettingsError
 
 STATIC = Path(__file__).resolve().parent / "static"
 # Часы и машины браузер ведёт сам от якоря снимка, поэтому кадра в секунду хватает.
@@ -30,9 +31,15 @@ class SpeedIn(BaseModel):
     accel: int
 
 
-def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = True) -> FastAPI:
+def create_app(
+    *,
+    db_path: Path | None = None,
+    seed: int = 4,
+    autostart: bool = True,
+    settings_path: Path | None = None,
+) -> FastAPI:
     path = db_path or Path(tempfile.gettempdir()) / "tksim-live.sqlite"
-    session = LiveSession(path, seed=seed)
+    session = LiveSession(path, seed=seed, settings_path=settings_path)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -53,6 +60,10 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/settings")
+    def settings_page() -> FileResponse:
+        return FileResponse(STATIC / "settings.html")
 
     @app.get("/company/{company_id}")
     def company_page(company_id: str) -> FileResponse:
@@ -81,8 +92,28 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         return payload
 
     @app.get("/api/events")
-    def events(company: str | None = None, type: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        return session.events(company=company or None, kind=type or None, limit=max(1, min(limit, 500)))
+    def events(company: str | None = None, type: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
+        chosen = session.system.journal_limit if limit is None else limit
+        return session.events(
+            company=company or None,
+            kind=type or None,
+            limit=max(1, min(chosen, session.system.journal_limit_max)),
+        )
+
+    @app.get("/api/settings")
+    def read_settings() -> dict[str, Any]:
+        return session.system_payload()
+
+    @app.post("/api/settings")
+    async def write_settings(request: Request) -> dict[str, Any]:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
+        try:
+            return session.update_system(payload)
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/dialogs")
     def dialogs(

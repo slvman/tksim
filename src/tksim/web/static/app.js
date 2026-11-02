@@ -1,6 +1,7 @@
 const MSK = 3 * 60 * 60 * 1000;
-const NIGHT_START = 22 * 3600;
-const NIGHT_END = 6 * 3600;
+// До первого снимка — ночь сценария. Дальше границы приходят в clock.night_*.
+let nightStartSec = 22 * 3600;
+let nightEndSec = 6 * 3600;
 
 const STATE_RU = {
   free: "свободна",
@@ -144,15 +145,32 @@ function sodSeconds(ms) {
   );
 }
 
+function clockParts(seconds) {
+  return {
+    hour: Math.floor(seconds / 3600),
+    minute: Math.floor((seconds % 3600) / 60),
+    second: seconds % 60,
+  };
+}
+
 function isNight(ms) {
   const sod = sodSeconds(ms);
-  return sod >= NIGHT_START || sod < NIGHT_END;
+  if (nightStartSec < nightEndSec) return sod >= nightStartSec && sod < nightEndSec;
+  return sod >= nightStartSec || sod < nightEndSec;
 }
 
 function nextOpening(ms) {
   const day = new Date(ms + MSK);
-  const opening = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 6, 0, 0) - MSK;
-  if (sodSeconds(ms) < NIGHT_END) return opening;
+  const end = clockParts(nightEndSec);
+  const opening = Date.UTC(
+    day.getUTCFullYear(),
+    day.getUTCMonth(),
+    day.getUTCDate(),
+    end.hour,
+    end.minute,
+    end.second,
+  ) - MSK;
+  if (sodSeconds(ms) < nightEndSec) return opening;
   return opening + 86400000;
 }
 
@@ -170,7 +188,15 @@ function movementElapsed(startMs, endMs) {
       continue;
     }
     const day = new Date(cursor + MSK);
-    let dayEnd = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 22, 0, 0) - MSK;
+    const start = clockParts(nightStartSec);
+    let dayEnd = Date.UTC(
+      day.getUTCFullYear(),
+      day.getUTCMonth(),
+      day.getUTCDate(),
+      start.hour,
+      start.minute,
+      start.second,
+    ) - MSK;
     if (dayEnd <= cursor) dayEnd += 86400000;
     const stop = dayEnd >= endMs ? endMs : dayEnd;
     elapsed += stop - cursor;
@@ -321,6 +347,17 @@ function applySnapshot(next, live = false) {
     return;
   }
   const previousNow = state ? state.clock.sim_now : null;
+  // Границы ночи из снимка. Разбор здесь, а не вызовом: тест карточки вырезает только эту функцию.
+  const nightStartMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.night_start || "");
+  const nightEndMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.night_end || "");
+  if (nightStartMatch && nightEndMatch) {
+    const nightStart = Number(nightStartMatch[1]) * 3600 + Number(nightStartMatch[2]) * 60;
+    const nightEnd = Number(nightEndMatch[1]) * 3600 + Number(nightEndMatch[2]) * 60;
+    if (nightStart !== nightEnd) {
+      nightStartSec = nightStart;
+      nightEndSec = nightEnd;
+    }
+  }
   state = next;
   if (previousNow !== next.clock.sim_now) anchorPerf = performance.now();
   cityByCode.clear();
@@ -858,7 +895,8 @@ function placeTrucks() {
 }
 
 async function loadEvents() {
-  const params = new URLSearchParams({ limit: "80" });
+  const limit = state && state.journal_query_limit != null ? state.journal_query_limit : 80;
+  const params = new URLSearchParams({ limit: String(limit) });
   if (filterCompany.value) params.set("company", filterCompany.value);
   if (filterType.value) params.set("type", filterType.value);
   const response = await api(`/api/events?${params}`);

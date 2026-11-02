@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -17,21 +17,40 @@ from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
+from tksim.web.settings import (
+    SystemSettings,
+    apply_system_settings,
+    load_system_settings,
+    system_settings_path,
+    write_system_settings,
+)
 from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import TruckRuntime, WorldEngine
 
 
 class LiveSession:
-    def __init__(self, db_path: Path, *, seed: int, pulse: DialogPulse | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        seed: int,
+        pulse: DialogPulse | None = None,
+        settings_path: Path | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self.seed = seed
+        self.settings_path = Path(settings_path) if settings_path is not None else system_settings_path()
         self._lock = threading.Lock()
         self.subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
+        self.system = SystemSettings.from_scenario(load_scenario())
         self._boot()
 
     def _boot(self) -> None:
         scenario = load_scenario()
+        self.system = load_system_settings(scenario, self.settings_path)
+        scenario = apply_system_settings(scenario, self.system)
+        self.pulse.window = timedelta(seconds=self.system.sim_hour_seconds)
         self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
         provider = open_default_provider()
         self.sim = WorldSim(self.engine, provider, seed=self.seed)
@@ -92,6 +111,7 @@ class LiveSession:
             self._note_dialogs()
             payload = build_snapshot(self.sim, pulse=self.pulse)
             payload["journal_seq"] = self._seq
+            payload["journal_query_limit"] = self.system.journal_query_limit
             payload["dialogs_seq"] = dialogs_seq(self.sim)
             payload["error"] = self.error
             return payload
@@ -122,7 +142,7 @@ class LiveSession:
     def _index_cargo_rows(self) -> None:
         """Записи по грузу для карточки.
 
-        Общий журнал режется до 2000 и схлопывает переписку, а этот индекс копится отдельно и не режется.
+        Общий журнал режется до journal_cap и схлопывает переписку, а этот индекс копится отдельно и не режется.
         """
         fresh = []
         for item in reversed(self.journal):
@@ -145,7 +165,7 @@ class LiveSession:
             return build_company(
                 self.sim,
                 company_id,
-                events=list(reversed(events[-200:])),
+                events=list(reversed(events[-self.system.company_events_limit :])),
             )
 
     def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict[str, Any]]:
@@ -194,6 +214,33 @@ class LiveSession:
                 return
             self.engine.resume()
             self._append("clock", [], "Пуск", {"paused": False})
+
+    def system_payload(self) -> dict[str, Any]:
+        with self._lock:
+            return self.system.to_dict()
+
+    def update_system(self, payload: Any) -> dict[str, Any]:
+        """Проверить, применить к живому миру и записать оверлей. При ошибке файл не трогаем."""
+        with self._lock:
+            settings = SystemSettings.parse(
+                payload,
+                company_count=len(self.engine.scenario.companies),
+                presets=self.engine.scenario.speed.presets,
+            )
+            old_default = self.engine.scenario.speed.default_local
+            scenario = apply_system_settings(self.engine.scenario, settings)
+            self.engine.scenario = scenario
+            self.sim.generator.scenario = scenario
+            self.sim.generator.sync_rates()
+            self.sim.bus.dialog_limit = scenario.policy.open_dialogs_max
+            self.pulse.window = timedelta(seconds=settings.sim_hour_seconds)
+            self.system = settings
+            if len(self.journal) > settings.journal_cap:
+                self.journal = self.journal[-settings.journal_cap :]
+            if self.engine.clock.accel == old_default:
+                self.engine.set_accel(settings.default_local)
+            write_system_settings(self.settings_path, settings)
+            return settings.to_dict()
 
     def _remember(self) -> None:
         self._cargo_state = {cargo.cargo_id: cargo.state for cargo in self.sim.cargos.values()}
@@ -431,8 +478,8 @@ class LiveSession:
                 "detail": detail,
             }
         )
-        if len(self.journal) > 2000:
-            self.journal = self.journal[-2000:]
+        if len(self.journal) > self.system.journal_cap:
+            self.journal = self.journal[-self.system.journal_cap :]
 
 
 def _offer(queue: asyncio.Queue[dict[str, Any]], payload: dict[str, Any]) -> None:
