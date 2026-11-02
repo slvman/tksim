@@ -296,8 +296,8 @@ def test_earliest_eta_gets_the_deal_and_the_other_ready_carrier_is_released(engi
         dest_city_id=3611,
     )
     sim.add_cargo(cargo)
-    sim._on_offer("ТК2", _offer(cargo, "near", "ТК2", 11_200), None)
-    sim._on_offer("ТК1", _offer(cargo, "far", "ТК1", 11_300), None)
+    sim._on_offer("ТК2", _offer(cargo, "near", "ТК2", 16_000), None)
+    sim._on_offer("ТК1", _offer(cargo, "far", "ТК1", 16_100), None)
     sim._close_board("ТК2")
     sim._close_board("ТК1")
     near = sim.offers["near"]

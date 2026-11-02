@@ -24,8 +24,7 @@ def test_own_fleet_profit_is_price_minus_cost() -> None:
         carrier_id="ТК1",
         customer_price_rub=12_000,
         carrier_rate_rub=12_000,
-        average_rub=10_000,
-        cost_factor=1.0,
+        run_cost_rub=10_000,
     )
     assert len(lines) == 1
     assert lines[0].company_id == "ТК1"
@@ -43,8 +42,7 @@ def test_forwarder_to_carrier_splits_margin_and_run_cost() -> None:
         carrier_id="ТК3",
         customer_price_rub=11_500,
         carrier_rate_rub=9_800,
-        average_rub=10_000,
-        cost_factor=0.9,
+        run_cost_rub=9_000,
     )
     by_company = {line.company_id: line for line in lines}
     assert set(by_company) == {"Эксп1", "ТК3"}
@@ -119,8 +117,7 @@ def test_profit_rounds_half_up_to_whole_rubles() -> None:
         carrier_id="ТК2",
         customer_price_rub=10_000.5,
         carrier_rate_rub=10_000.5,
-        average_rub=9_000.5,
-        cost_factor=1.0,
+        run_cost_rub=9_001,
     )
     assert lines[0].revenue_rub == 10_001
     assert lines[0].cost_rub == 9_001
@@ -168,16 +165,16 @@ def test_delivery_recognizes_profit_and_stores_sqlite(scenario: Scenario, tmp_pa
         vat_basis="without_vat",
         created_at=now,
     )
-    assert sim.expected_profit("ТК1") == 3_000
+    assert sim.expected_profit("ТК1") == 15_000 - 7_122
     assert sim.earned_profit("ТК1") == 0
     cargo.state = "delivered"
     sim._recognize_profit(cargo)
     sim._recognize_profit(cargo)  # идемпотентно
-    assert sim.earned_profit("ТК1") == 3_000
+    assert sim.earned_profit("ТК1") == 15_000 - 7_122
     assert sim.expected_profit("ТК1") == 0
     stored = engine.store.ledger(engine.run_id, company_id="ТК1")
     assert len(stored) == 1
-    assert stored[0]["profit_rub"] == 3_000
+    assert stored[0]["profit_rub"] == 15_000 - 7_122
     assert stored[0]["revenue_rub"] == 15_000
-    assert stored[0]["cost_rub"] == 12_000
+    assert stored[0]["cost_rub"] == 7_122
     engine.close()

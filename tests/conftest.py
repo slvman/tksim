@@ -8,14 +8,17 @@ import pytest
 from tksim.scenario import Scenario, load_scenario
 from tksim.world.engine import WorldEngine
 
+# Логические тесты держат цену груза около 10 000 ₽ на Москве—Казани (820 км).
+# Боевые 75/77/79 ₽/км туда не подставляются: иначе порог уезжает к ~68 000 ₽.
+LOGIC_RUB_PER_KM = 10_000 / 820
+
 
 def home_start(scenario: Scenario) -> Scenario:
-    """Машины в доме ТК; себестоимость в тестах логики равна средней (коэффициент 1).
-
-    Боевой scenario.toml задаёт cost_factor 0,85 у каждой компании. Здесь коэффициент 1,
-    чтобы пороги в рублях не зависели от этого числа.
-    """
-    companies = tuple(replace(company, cost_factor=1.0) for company in scenario.companies)
+    """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽."""
+    companies = tuple(
+        replace(company, cost_rub_per_km=LOGIC_RUB_PER_KM) if company.kind == "carrier" else company
+        for company in scenario.companies
+    )
     return replace(scenario, policy=replace(scenario.policy, start_trucks="home"), companies=companies)
 
 
