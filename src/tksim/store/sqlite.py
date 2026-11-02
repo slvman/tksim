@@ -295,6 +295,16 @@ class Store:
             ),
         )
 
+    def delete_truck(self, run_id: str, truck_id: str) -> None:
+        self.conn.execute(
+            "DELETE FROM binding WHERE run_id = ? AND truck_id = ?",
+            (run_id, truck_id),
+        )
+        self.conn.execute(
+            "DELETE FROM truck_snapshot WHERE run_id = ? AND truck_id = ?",
+            (run_id, truck_id),
+        )
+
     def ledger(self, run_id: str, *, company_id: str | None = None) -> list[dict[str, Any]]:
         if company_id:
             rows = self.conn.execute(

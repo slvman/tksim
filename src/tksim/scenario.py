@@ -59,6 +59,7 @@ class Policy:
     carrier_stall_max_min: int = 40
     carrier_stall_floor_real_s: int = 20
     start_trucks: str = "random"
+    max_open_trips: int = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +74,7 @@ class Company:
     cost_rub_per_km: float | None
     policy: Policy
     fixed_cost_rub_per_month: int = 0
+    fleet_size: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +151,12 @@ class Scenario:
                 return lane
         raise KeyError((origin, dest))
 
+    def find_company(self, company_id: str) -> Company:
+        for company in self.companies:
+            if company.company_id == company_id:
+                return company
+        raise KeyError(company_id)
+
     @property
     def day_seconds(self) -> int:
         return day_length_seconds(self.night_start, self.night_end)
@@ -165,8 +173,8 @@ def load_scenario(path: Path | None = None) -> Scenario:
     cities = _cities(raw)
     by_code = {city.sim_code: city for city in cities}
     policy = _policy(raw)
-    companies = _companies(raw, by_code, policy)
     fleet = _fleet(raw)
+    companies = _companies(raw, by_code, policy, per_carrier=int(fleet["per_carrier"]))
     trucks = _trucks(companies, fleet)
     cargo = _cargo(raw)
     if not 1 <= cargo.shared_min <= cargo.shared_max <= len(companies):
@@ -302,7 +310,13 @@ def _optional_int(row: dict[str, Any], key: str, default: int, *, minimum: int) 
     return value
 
 
-def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> tuple[Company, ...]:
+def _companies(
+    raw: dict[str, Any],
+    cities: dict[str, City],
+    policy: Policy,
+    *,
+    per_carrier: int,
+) -> tuple[Company, ...]:
     rows = raw.get("company")
     if not isinstance(rows, list) or len(rows) != 6:
         raise ScenarioError("scenario needs exactly 6 companies")
@@ -348,6 +362,7 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
                 cost_rub_per_km=cost_rub_per_km,
                 policy=policy,
                 fixed_cost_rub_per_month=fixed_cost,
+                fleet_size=per_carrier if kind == "carrier" else 0,
             )
         )
     return tuple(companies)
@@ -366,27 +381,41 @@ def _fleet(raw: dict[str, Any]) -> dict[str, Any]:
     return fleet
 
 
-def _trucks(companies: tuple[Company, ...], fleet: dict[str, Any]) -> tuple[TruckSpec, ...]:
+def truck_specs(
+    companies: tuple[Company, ...],
+    *,
+    capacity_t: int,
+    volume_m3: int,
+    body_type: str,
+) -> tuple[TruckSpec, ...]:
     trucks: list[TruckSpec] = []
-    per_carrier = int(fleet["per_carrier"])
     for company in companies:
-        if company.kind != "carrier":
+        if company.kind != "carrier" or company.fleet_size <= 0:
             continue
-        for index in range(1, per_carrier + 1):
+        for index in range(1, company.fleet_size + 1):
             truck_id = f"{company.company_id}-{index}"
             trucks.append(
                 TruckSpec(
                     truck_id=truck_id,
                     company_id=company.company_id,
                     label=truck_id,
-                    capacity_t=int(fleet["capacity_t"]),
-                    volume_m3=int(fleet["volume_m3"]),
-                    body_type=str(fleet["body_type"]),
+                    capacity_t=capacity_t,
+                    volume_m3=volume_m3,
+                    body_type=body_type,
                     home_city=company.home_city,
                     home_city_id=company.home_city_id,
                 )
             )
     return tuple(trucks)
+
+
+def _trucks(companies: tuple[Company, ...], fleet: dict[str, Any]) -> tuple[TruckSpec, ...]:
+    return truck_specs(
+        companies,
+        capacity_t=int(fleet["capacity_t"]),
+        volume_m3=int(fleet["volume_m3"]),
+        body_type=str(fleet["body_type"]),
+    )
 
 
 def _cargo(raw: dict[str, Any]) -> CargoParams:

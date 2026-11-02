@@ -217,7 +217,7 @@ class WorldEngine:
             self._reject(truck_id, cargo_id, "late")
             return CommandResult(False, "late")
         open_bindings = [binding for binding in truck.bindings if binding.end > self.clock.now]
-        if len(open_bindings) >= 2:
+        if len(open_bindings) >= self.scenario.find_company(truck.company_id).policy.max_open_trips:
             self._reject(truck_id, cargo_id, "hold_taken")
             return CommandResult(False, "hold_taken")
         binding = candidate
@@ -421,6 +421,37 @@ class WorldEngine:
         )
         self.audit()
 
+    def sync_roster(self) -> list[str]:
+        """Привести живые машины к ``scenario.trucks``.
+
+        Новые появляются сразу. Лишняя свободная уходит сразу. Занятая остаётся до сброса:
+        её id возвращается, чтобы страница могла об этом сказать.
+        """
+        wanted = {spec.truck_id for spec in self.scenario.trucks}
+        pending: list[str] = []
+        for truck_id, truck in list(self.trucks.items()):
+            if truck_id in wanted:
+                continue
+            if _truck_idle(truck):
+                del self.trucks[truck_id]
+                self.store.delete_truck(self.run_id, truck_id)
+            else:
+                pending.append(truck_id)
+        for spec in self.scenario.trucks:
+            if spec.truck_id in self.trucks:
+                continue
+            city = start_city(self.scenario, spec, self.seed)
+            truck = TruckRuntime(
+                truck_id=spec.truck_id,
+                company_id=spec.company_id,
+                city=city.sim_code,
+                city_id=city.city_id,
+            )
+            self.trucks[spec.truck_id] = truck
+            self._persist(truck)
+        self.flush()
+        return sorted(pending)
+
     def _persist(self, truck: TruckRuntime) -> None:
         self.store.save_truck(
             self.run_id,
@@ -441,6 +472,15 @@ class WorldEngine:
     def _log(self, event_type: str, refs: dict[str, Any], payload: dict[str, Any]) -> None:
         self._seq += 1
         self.store.append_event(self.run_id, self._seq, self.clock.now, event_type, refs, payload)
+
+
+def _truck_idle(truck: TruckRuntime) -> bool:
+    return (
+        truck.state == "free"
+        and truck.cargo_id is None
+        and truck.hold_cargo_id is None
+        and not truck.bindings
+    )
 
 
 def _overlaps(start_a: datetime, end_a: datetime, start_b: datetime, end_b: datetime) -> bool:

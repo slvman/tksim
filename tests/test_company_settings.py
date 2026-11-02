@@ -1,0 +1,205 @@
+"""Страница настроек компании: свой оверлей, живой мир, сценарий не переписывается."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from tksim.scenario import scenario_path
+from tksim.sim.planner import _free_slot
+from tksim.web.app import create_app
+from tksim.web.session import LiveSession
+from tksim.world.engine import Binding
+
+
+def _app(tmp_path: Path):
+    return create_app(
+        db_path=tmp_path / "web.sqlite",
+        seed=4,
+        autostart=False,
+        settings_path=tmp_path / "system.json",
+        company_settings_path=tmp_path / "companies.json",
+    )
+
+
+def _body(client: TestClient, company_id: str) -> dict:
+    payload = client.get(f"/api/companies/{company_id}/settings").json()
+    return {key: value for key, value in payload.items() if key not in {"id", "name", "kind", "companies", "cities", "fleet_pending"}}
+
+
+def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/settings/companies").status_code == 200
+        assert client.get("/company/нет-такой/settings").status_code == 404
+        page = client.get("/company/ТК1/settings")
+        assert page.status_code == 200
+        assert "Домашний город" in page.text
+        assert "Фиксированные расходы" in page.text
+        carrier = client.get("/api/companies/ТК1/settings").json()
+        assert carrier["home"] == "msk"
+        assert carrier["cost_rub_per_km"] == 75
+        assert carrier["fleet_size"] == 5
+        assert carrier["fixed_cost_rub_per_month"] == 600_000
+        assert carrier["max_open_trips"] == 2
+        assert carrier["margin_pct"] == 15
+        assert carrier["fanout_panda"] == 3
+        forwarder = client.get("/api/companies/Эксп2/settings").json()
+        assert "cost_rub_per_km" not in forwarder
+        assert "fleet_size" not in forwarder
+        assert forwarder["home"] == "yar"
+        assert forwarder["fixed_cost_rub_per_month"] == 600_000
+
+
+def test_save_changes_one_company_and_survives_restart(tmp_path: Path) -> None:
+    source = scenario_path().read_text(encoding="utf-8")
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "ТК2")
+        body["margin_pct"] = 18
+        body["cost_rub_per_km"] = 80
+        body["home"] = "kzn"
+        body["fixed_cost_rub_per_month"] = 100_000
+        body["max_open_trips"] = 1
+        body["fanout_local"] = 1
+        body["carrier_offer_window_min"] = 4
+        body["carrier_offer_window_max"] = 9
+        saved = client.post("/api/companies/ТК2/settings", json=body)
+        assert saved.status_code == 200
+        assert saved.json()["margin_pct"] == 18
+        session = client.app.state.session
+        company = session.engine.scenario.find_company("ТК2")
+        assert company.policy.margin_pct == 18
+        assert company.policy.max_open_trips == 1
+        assert company.cost_rub_per_km == 80
+        assert company.home_city == "kzn"
+        other = session.engine.scenario.find_company("ТК1")
+        assert other.policy.margin_pct == 15
+        assert other.cost_rub_per_km == 75
+        assert session.engine.scenario.policy.open_dialogs_max == 10
+        cities = {truck.truck_id: truck.city for truck in session.engine.trucks.values() if truck.company_id == "ТК2"}
+        assert cities
+        specs = [spec for spec in session.engine.scenario.trucks if spec.company_id == "ТК2"]
+        assert {spec.home_city for spec in specs} == {"kzn"}
+        # Стоящие машины не переезжают вместе с домом.
+        assert set(cities) == {spec.truck_id for spec in specs}
+    assert scenario_path().read_text(encoding="utf-8") == source
+    stored = json.loads((tmp_path / "companies.json").read_text(encoding="utf-8"))
+    assert stored["ТК2"]["margin_pct"] == 18
+    assert "ТК1" not in stored
+
+    again = LiveSession(
+        tmp_path / "fresh.sqlite",
+        seed=4,
+        settings_path=tmp_path / "system.json",
+        company_settings_path=tmp_path / "companies.json",
+    )
+    try:
+        restored = again.engine.scenario.find_company("ТК2")
+        assert restored.policy.margin_pct == 18
+        assert restored.home_city == "kzn"
+        assert restored.fixed_cost_rub_per_month == 100_000
+        assert again.engine.scenario.find_company("Эксп1").policy.margin_pct == 15
+    finally:
+        again.close()
+
+
+def test_invalid_company_settings_do_not_write(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "Эксп1")
+        body["home"] = "нет"
+        assert client.post("/api/companies/Эксп1/settings", json=body).status_code == 422
+        body["home"] = "msk"
+        body["home_min_profit_pct"] = 5
+        refused = client.post("/api/companies/Эксп1/settings", json=body)
+        assert refused.status_code == 422
+        assert "не читаются" in refused.json()["detail"]
+        body.pop("home_min_profit_pct")
+        body["cost_rub_per_km"] = 75
+        assert client.post("/api/companies/Эксп1/settings", json=body).status_code == 422
+        carrier = _body(client, "ТК1")
+        carrier["carrier_offer_window_min"] = 10
+        carrier["carrier_offer_window_max"] = 3
+        assert client.post("/api/companies/ТК1/settings", json=carrier).status_code == 422
+        assert client.app.state.session.engine.scenario.find_company("Эксп1").policy.margin_pct == 15
+    assert not (tmp_path / "companies.json").exists()
+
+
+def test_fleet_size_adds_and_drops_idle_trucks(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "ТК3")
+        body["fleet_size"] = 6
+        assert client.post("/api/companies/ТК3/settings", json=body).status_code == 200
+        trucks = client.app.state.session.engine.trucks
+        assert "ТК3-6" in trucks
+        assert trucks["ТК3-6"].state == "free"
+        trucks["ТК3-6"].state = "in_transit"
+        trucks["ТК3-6"].cargo_id = "C-BUSY"
+        body["fleet_size"] = 5
+        saved = client.post("/api/companies/ТК3/settings", json=body)
+        assert saved.status_code == 200
+        assert saved.json()["fleet_pending"] == ["ТК3-6"]
+        assert "ТК3-6" in client.app.state.session.engine.trucks
+        assert client.app.state.session.engine.scenario.find_company("ТК3").fleet_size == 5
+
+
+def test_max_open_trips_blocks_a_second_plan(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "ТК1")
+        body["max_open_trips"] = 1
+        assert client.post("/api/companies/ТК1/settings", json=body).status_code == 200
+        engine = client.app.state.session.engine
+        truck = engine.trucks["ТК1-1"]
+        now = engine.clock.now
+        truck.bindings.append(Binding("C-X", "msk", "kzn", now, now + timedelta(hours=4)))
+        assert _free_slot(engine, truck) is None
+        other = engine.trucks["ТК2-1"]
+        other.bindings.append(Binding("C-Y", "vlg", "msk", now, now + timedelta(hours=4)))
+        assert _free_slot(engine, other) is not None
+
+
+def test_fixed_cost_change_applies_to_the_next_month_only(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "Эксп1")
+        body["fixed_cost_rub_per_month"] = 100_000
+        assert client.post("/api/companies/Эксп1/settings", json=body).status_code == 200
+        sim = client.app.state.session.sim
+        assert sim.earned_profit("Эксп1") == -600_000
+        sim.engine.advance_to(datetime.fromisoformat("2026-12-01T00:00:00+03:00"))
+        assert sim.earned_profit("Эксп1") == -700_000
+        months = [entry.cargo_id for entry in sim.ledger if entry.company_id == "Эксп1"]
+        assert months == ["fixed:2026-11", "fixed:2026-12"]
+        december = next(entry for entry in sim.ledger if entry.company_id == "Эксп1" and entry.cargo_id == "fixed:2026-12")
+        assert december.profit_rub == -100_000
+
+
+def test_system_settings_keep_company_margin(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "Эксп3")
+        body["margin_floor_pct"] = 7
+        assert client.post("/api/companies/Эксп3/settings", json=body).status_code == 200
+        system = client.get("/api/settings").json()
+        assert client.post("/api/settings", json=system).status_code == 200
+        company = client.app.state.session.engine.scenario.find_company("Эксп3")
+        assert company.policy.margin_floor_pct == 7
+        assert company.policy.open_dialogs_max == system["policy"]["open_dialogs_max"]
+
+
+def test_fanout_is_read_from_the_company(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        body = _body(client, "Эксп1")
+        body["fanout_local"] = 1
+        assert client.post("/api/companies/Эксп1/settings", json=body).status_code == 200
+        sim = client.app.state.session.sim
+        targets = sim.forwarder._targets("Эксп1", None)
+        assert len(targets) == 1
+        assert len(sim.forwarder._targets("Эксп2", None)) == 3

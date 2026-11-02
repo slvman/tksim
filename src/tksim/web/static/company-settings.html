@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tksim · компания</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="settings-page">
+  <header class="top">
+    <a class="brand" href="/">tksim</a>
+    <a class="nav-link" href="/settings">Настройки</a>
+    <a class="nav-link" href="/settings/companies" aria-current="page">Компании</a>
+    <div class="bus" id="company-kind">компания</div>
+  </header>
+  <div class="settings-scroll">
+    <form id="company-form" class="settings-form">
+      <p class="settings-lead">Параметры одной компании. Сохраняются отдельно от scenario.toml и применяются к текущему прогону. Уже построенные рейсы не пересчитываются. Уже списанный месяц фиксированных расходов не переписывается.</p>
+      <label>Компания
+        <select id="company-pick"></select>
+      </label>
+
+      <fieldset>
+        <legend>Компания</legend>
+        <div class="settings-grid">
+          <label>Домашний город
+            <select name="home" data-key="home" data-type="text"></select>
+          </label>
+          <label>Фиксированные расходы, ₽ в месяц
+            <input name="fixed" type="number" min="0" step="1" data-key="fixed_cost_rub_per_month" data-type="int" required>
+          </label>
+          <label data-carrier>Себестоимость, ₽/км
+            <input name="rub-km" type="number" min="0.01" step="any" data-key="cost_rub_per_km" data-type="float" data-carrier required>
+          </label>
+          <label data-carrier>Машин в парке
+            <input name="fleet" type="number" min="1" step="1" data-key="fleet_size" data-type="int" data-carrier required>
+          </label>
+          <label>Незавершённых рейсов на машину
+            <input name="trips" type="number" min="1" step="1" data-key="max_open_trips" data-type="int" required>
+          </label>
+        </div>
+        <p class="settings-note">Дом не переносит уже стоящие машины: новые грузы и следующий сброс его учитывают. Новые машины появляются сразу. Лишняя свободная уходит сразу, занятая остаётся до сброса.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Маржа</legend>
+        <div class="settings-grid">
+          <label>Маржа, %
+            <input name="margin" type="number" min="0" step="any" data-key="margin_pct" data-type="float" required>
+          </label>
+          <label>Пол маржи, %
+            <input name="floor" type="number" min="0" step="any" data-key="margin_floor_pct" data-type="float" required>
+          </label>
+          <label>Подъём при широком разбросе, п.п.
+            <input name="lift" type="number" min="0" step="any" data-key="margin_lift_max_pct" data-type="float" required>
+          </label>
+          <label>Снижать маржу через, минуты
+            <input name="cut-after" type="number" min="0" step="1" data-key="margin_cut_after_min" data-type="int" required>
+          </label>
+          <label>Снижение маржи, п.п.
+            <input name="cut-points" type="number" min="0" step="any" data-key="margin_cut_points" data-type="float" required>
+          </label>
+          <label>Пауза до следующего раунда, часы
+            <input name="next-round" type="number" min="1" step="1" data-key="next_round_hours" data-type="int" required>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Рассылка и окна</legend>
+        <div class="settings-grid">
+          <label>Ширина рассылки
+            <input name="fanout" type="number" min="0" step="1" data-key="fanout_local" data-type="int" required>
+          </label>
+          <label>Ширина рассылки Panda
+            <input name="fanout-panda" type="number" min="0" step="1" data-key="fanout_panda" data-type="int" required>
+          </label>
+          <label>Окно сбора ответов, минуты
+            <input name="collect" type="number" min="0" step="1" data-key="forwarder_collect_min" data-type="int" required>
+          </label>
+          <label>Пол окна сбора, секунды
+            <input name="collect-floor" type="number" min="0" step="1" data-key="forwarder_collect_floor_real_s" data-type="int" required>
+          </label>
+          <label>Ожидание подтверждения, минуты
+            <input name="deal-wait" type="number" min="0" step="1" data-key="forwarder_deal_wait_min" data-type="int" required>
+          </label>
+          <label>Пол ожидания, секунды
+            <input name="deal-floor" type="number" min="0" step="1" data-key="forwarder_deal_wait_floor_real_s" data-type="int" required>
+          </label>
+          <label>Окно вариантов ТК, от минут
+            <input name="offer-min" type="number" min="0" step="1" data-key="carrier_offer_window_min" data-type="int" required>
+          </label>
+          <label>Окно вариантов ТК, до минут
+            <input name="offer-max" type="number" min="0" step="1" data-key="carrier_offer_window_max" data-type="int" required>
+          </label>
+          <label>Пауза ТК по сделке, минуты
+            <input name="stall" type="number" min="0" step="1" data-key="carrier_stall_max_min" data-type="int" required>
+          </label>
+          <label>Пол паузы ТК, секунды
+            <input name="stall-floor" type="number" min="0" step="1" data-key="carrier_stall_floor_real_s" data-type="int" required>
+          </label>
+        </div>
+        <p class="settings-note">На локальной шине ширина Panda и три пола в секундах не удлиняют сроки: срок считается в минутах симуляции. Числа всё равно хранятся у компании.</p>
+      </fieldset>
+
+      <div class="settings-actions">
+        <button type="submit">Сохранить</button>
+        <p id="settings-message" class="settings-msg" role="status"></p>
+      </div>
+    </form>
+  </div>
+  <script src="/static/company-settings.js"></script>
+</body>
+</html>

@@ -15,6 +15,16 @@ from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
 from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web.company import build_company
+from tksim.web.company_settings import (
+    apply_company_patch,
+    load_company_overlay,
+    parse_company_patch,
+    patch_from_company,
+    write_company_patch,
+)
+from tksim.web.company_settings import (
+    company_settings_path as default_company_settings_path,
+)
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.pulse import DialogPulse
 from tksim.web.settings import (
@@ -36,10 +46,14 @@ class LiveSession:
         seed: int,
         pulse: DialogPulse | None = None,
         settings_path: Path | None = None,
+        company_settings_path: Path | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.seed = seed
         self.settings_path = Path(settings_path) if settings_path is not None else system_settings_path()
+        self.company_settings_path = (
+            Path(company_settings_path) if company_settings_path is not None else default_company_settings_path()
+        )
         self._lock = threading.Lock()
         self.subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
@@ -50,6 +64,7 @@ class LiveSession:
         scenario = load_scenario()
         self.system = load_system_settings(scenario, self.settings_path)
         scenario = apply_system_settings(scenario, self.system)
+        scenario = load_company_overlay(scenario, self.company_settings_path)
         self.pulse.window = timedelta(seconds=self.system.sim_hour_seconds)
         self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
         provider = open_default_provider()
@@ -241,6 +256,60 @@ class LiveSession:
                 self.engine.set_accel(settings.default_local)
             write_system_settings(self.settings_path, settings)
             return settings.to_dict()
+
+    def company_settings(self, company_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._company_settings_payload(company_id)
+
+    def update_company(self, company_id: str, payload: Any) -> dict[str, Any]:
+        """Проверить, применить к живому миру и дописать оверлей этой компании."""
+        with self._lock:
+            try:
+                company = self.engine.scenario.find_company(company_id)
+            except KeyError as exc:
+                raise KeyError(company_id) from exc
+            cities = {city.sim_code for city in self.engine.scenario.cities}
+            patch = parse_company_patch(payload, kind=company.kind, cities=cities)
+            scenario = apply_company_patch(self.engine.scenario, company_id, patch)
+            self.engine.scenario = scenario
+            self.sim.generator.scenario = scenario
+            pending = self.engine.sync_roster()
+            write_company_patch(self.company_settings_path, company_id, patch)
+            body = self._company_settings_payload(company_id)
+            assert body is not None
+            body["fleet_pending"] = [truck_id for truck_id in pending if truck_id.startswith(f"{company_id}-")]
+            return body
+
+    def _company_settings_payload(self, company_id: str) -> dict[str, Any] | None:
+        try:
+            company = self.engine.scenario.find_company(company_id)
+        except KeyError:
+            return None
+        patch = patch_from_company(self.engine.scenario, company_id)
+        desired = {
+            f"{company_id}-{index}"
+            for index in range(1, company.fleet_size + 1)
+        }
+        pending = sorted(
+            truck.truck_id
+            for truck in self.engine.trucks.values()
+            if truck.company_id == company_id and truck.truck_id not in desired
+        )
+        return {
+            "id": company.company_id,
+            "name": company.name,
+            "kind": company.kind,
+            "companies": [
+                {"id": item.company_id, "name": item.name, "kind": item.kind}
+                for item in self.engine.scenario.companies
+            ],
+            "cities": [
+                {"code": city.sim_code, "name": city.name}
+                for city in self.engine.scenario.cities
+            ],
+            "fleet_pending": pending,
+            **patch.to_dict(),
+        }
 
     def _remember(self) -> None:
         self._cargo_state = {cargo.cargo_id: cargo.state for cargo in self.sim.cargos.values()}
