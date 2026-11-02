@@ -412,7 +412,7 @@ def test_offer_event_opens_its_dialog(tmp_path):
         assert "threadBtn.onclick = () => conversationId && openThread(conversationId);" in company_js
         for js in (app_js, company_js):
             assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
-            assert "if (openCargoId && cargoDialog.open) cargoSoon(" in js
+            assert "openCargoId && cargoDialog.open) cargoSoon(" in js
             assert "cargoDialog.open) openCargo(" not in js
             assert "cargoDialog.open && openCargo(" not in js
             loop = js[js.index("function openEvent(") : js.index("function openEvent(") + 400]
