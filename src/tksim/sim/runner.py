@@ -595,12 +595,12 @@ class WorldSim:
             if not self._company_trucks(carrier_id):
                 return ("no_truck", None)
             return ("late", None)
-        plans = self._rate_plans(carrier_id, cargo, rate, cost, plans)
+        plans = [plan for plan in plans if not self._blocks_own(carrier_id, plan)]
         if not plans:
-            return ("low_rate", None)
-        free = [plan for plan in plans if not self._blocks_own(carrier_id, plan)]
-        if not free:
             return ("no_truck", None)
+        free = self._rate_plans(carrier_id, cargo, rate, cost, plans)
+        if not free:
+            return ("low_rate", None)
         for plan in free:
             if plan.truck_id not in avoid:
                 return (None, plan)
@@ -652,7 +652,11 @@ class WorldSim:
             if cargo.dest == home and cargo.origin != home
             else company.policy.home_min_profit_pct
         )
-        trucks = [plan.truck_id for plan in self._ranked_plans(carrier_id, cargo)]
+        trucks = [
+            plan.truck_id
+            for plan in self._ranked_plans(carrier_id, cargo)
+            if not self._blocks_own(carrier_id, plan)
+        ]
         needs = [cost * (1 + ratio / 100)]
         round_ratio = self.engine.scenario.policy.round_min_profit_pct
         for _truck_id, other_rate, other_cost in self._round_legs(carrier_id, cargo, trucks=trucks):
@@ -1240,7 +1244,7 @@ class WorldSim:
         return None
 
     def _blocks_own(self, carrier_id: str, plan: TripPlan) -> bool:
-        city = self.engine.trucks[plan.truck_id].city
+        city = plan.origin_city
         waiting = [cargo for cargo in self._own_waiting(carrier_id) if cargo.origin == city]
         if not waiting:
             return False

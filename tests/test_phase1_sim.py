@@ -234,6 +234,56 @@ def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: Wor
     assert plan is None
 
 
+def test_held_truck_gives_no_counter_rate(engine: WorldEngine) -> None:
+    now = engine.clock.now
+    for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
+        assert engine.assign(
+            truck_id,
+            f"busy-{index}",
+            origin="msk",
+            dest="kzn",
+            window_from=now,
+            window_to=now + timedelta(days=5),
+        ).ok
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim.add_cargo(_cargo(now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",)))
+    external = _cargo(now, cargo_id="C-EXT")
+    sim.add_cargo(external)
+    assert sim._decide("ТК1", external, 5_000) == ("no_truck", None)
+
+
+def test_truck_on_a_trip_is_held_for_own_cargo_by_the_city_it_will_be_free_in(engine: WorldEngine) -> None:
+    now = engine.clock.now
+    for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
+        assert engine.assign(
+            truck_id,
+            f"busy-{index}",
+            origin="msk",
+            dest="kzn",
+            window_from=now,
+            window_to=now + timedelta(days=5),
+        ).ok
+    assert engine.assign(
+        "ТК1-1", "trip", origin="msk", dest="kzn", window_from=now, window_to=now + timedelta(hours=15)
+    ).ok
+    assert engine.trucks["ТК1-1"].city == "msk"
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim.add_cargo(_cargo(now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",)))
+    back = _cargo(
+        now,
+        cargo_id="C-BACK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        load_to=now + timedelta(days=2),
+    )
+    sim.add_cargo(back)
+    reason, plan = sim._decide("ТК1", back, 14_000)
+    assert reason is None
+    assert plan is not None and plan.truck_id == "ТК1-1" and plan.origin_city == "kzn"
+
+
 def test_earliest_eta_gets_the_deal_and_the_other_ready_carrier_is_released(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
