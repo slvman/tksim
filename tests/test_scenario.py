@@ -125,6 +125,7 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert policy.open_dialogs_max == 10
     assert policy.forwarder_collect_min == 30
     assert not hasattr(policy, "hold_min")
+    assert not hasattr(policy, "cost_factor")
     assert policy.forwarder_deal_wait_min == 20
     assert policy.forwarder_deal_wait_floor_real_s == 10
     assert policy.carrier_stall_max_min == 40
