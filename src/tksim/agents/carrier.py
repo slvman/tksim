@@ -1,0 +1,571 @@
+"""ТК: свой парк, ответы на опрос, пауза и отказ.
+
+Сообщения этого агента уходят только с отправителем ТК. Чужую цену и плечо круга
+агент читает напрямую — так решение совпадает с прежним, без нового конверта.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from tksim.agents.rules import collection_minutes, instant_take, passes_one_way, passes_round
+from tksim.bus.envelope import parse, render
+from tksim.cargo.generator import stream_rng
+from tksim.cargo.model import Cargo, Claim, claim_winner
+from tksim.sim.planner import TripPlan, idle_since, plan_trip
+from tksim.sim.types import LIVE_STATES, Board, Offer, _reply_text
+
+if TYPE_CHECKING:
+    from tksim.sim.runner import WorldSim
+
+
+class CarrierAgent:
+    """Решения перевозчика. Публикует только свои конверты: ready, decline, deal_confirm."""
+
+    def __init__(self, world: WorldSim) -> None:
+        self.world = world
+
+    def _own_and_shared(self) -> bool:
+        changed = False
+        for company in self.world._carriers_companies():
+            for cargo in self.world._visible(company.company_id):
+                if cargo.shared or cargo.owner_company_id != company.company_id:
+                    continue
+                if cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+                    continue
+                plan = self.world._best_plan(company.company_id, cargo, external=False)
+                if plan is None or not self.world._commit(plan, kind="own_fleet", customer=company.company_id, rate=None, offer_id=None):
+                    continue
+                changed = True
+        proposals: dict[str, list[tuple[Claim, TripPlan]]] = {}
+        for company in self.world._carriers_companies():
+            for cargo in self.world._visible(company.company_id):
+                if not cargo.shared or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+                    continue
+                plan = self.world._best_plan(company.company_id, cargo, external=False)
+                if plan is None:
+                    continue
+                claim = self._upsert_claim(cargo, company.company_id, plan.load_start, plan.truck_id)
+                proposals.setdefault(cargo.cargo_id, []).append((claim, plan))
+        for cargo_id, rows in proposals.items():
+            cargo = self.world.cargos[cargo_id]
+            # Заявка из прошлого тика без плана сейчас (машину заняли) розыгрыш не выигрывает.
+            winner = claim_winner([claim for claim, _plan in rows])
+            if winner is None:
+                continue
+            plan = next(plan for claim, plan in rows if claim.company_id == winner.company_id)
+            if cargo.cargo_id not in self.world.deals and self.world._commit(
+                plan, kind="own_fleet", customer=winner.company_id, rate=None, offer_id=None
+            ):
+                changed = True
+        return changed
+
+    def _carriers(self) -> bool:
+        changed = False
+        for company in self.world._carriers_companies():
+            changed |= self._read_inbox(company.company_id)
+            changed |= self._resolve_stalls(company.company_id)
+        return changed
+
+    def _read_inbox(self, carrier_id: str) -> bool:
+        changed = False
+        for message in list(self.world.bus.pending(carrier_id)):
+            if message.message_id in self.world.seen:
+                self.world.bus.ack(message.message_id)
+                continue
+            self.world.seen.add(message.message_id)
+            envelope = message.envelope if message.envelope is not None else parse(message.text)
+            if envelope is None or envelope.get("run") != self.world.engine.run_id:
+                self.world.bus.ack(message.message_id)
+                continue
+            kind = envelope.get("type")
+            if kind == "offer":
+                changed |= self._on_offer(carrier_id, envelope, message.conversation_id)
+            elif kind == "propose_deal":
+                changed |= self._on_propose(carrier_id, envelope)
+            elif kind == "release":
+                changed |= self._on_release(carrier_id, envelope)
+            self.world.bus.ack(message.message_id)
+        return changed
+
+    def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
+        offer_id = str(envelope["offer_id"])
+        if offer_id in self.world.offers:
+            return False
+        cargo = self.world.cargos.get(str(envelope["cargo_id"]))
+        if cargo is None or cargo.state not in {"new", "searching"}:
+            return False
+        rate = float(envelope["rate_rub"])
+        offer = Offer(
+            offer_id=offer_id,
+            cargo_id=cargo.cargo_id,
+            forwarder_id=str(envelope["forwarder_id"]),
+            carrier_id=carrier_id,
+            round=int(envelope.get("round") or 1),
+            rate_rub=rate,
+            state="sent",
+            conversation_id=conversation_id,
+        )
+        self.world.offers[offer_id] = offer
+        self.world.ratings[carrier_id].asked.add(cargo.cargo_id)
+        reason, plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))
+        if plan is None:
+            self._decline(offer, reason or "no_truck")
+            return True
+        policy = self.world.engine.scenario.policy
+        cost = self.world._cost(cargo, carrier_id)
+        if cost is not None and instant_take(rate, cost, policy.instant_accept_profit_pct):
+            return self._ready(offer, plan)
+        now = self.world.engine.clock.now
+        board = self.world.boards.get(carrier_id)
+        if board is None or board.until < now:
+            minutes = collection_minutes(
+                stream_rng(self.world.seed, f"collect:{carrier_id}:{offer.offer_id}").random(),
+                policy.carrier_offer_window_min,
+                policy.carrier_offer_window_max,
+            )
+            board = Board(until=now + timedelta(minutes=minutes))
+            self.world.boards[carrier_id] = board
+            self.world._schedule(board.until, "collect", carrier_id)
+        board.offer_ids.append(offer.offer_id)
+        return True
+
+    def _close_board(self, carrier_id: str) -> None:
+        """По каждому грузу ТК оставляет самый дорогой опрос и отвечает «Готов» по всем, где есть машина.
+
+        Брони нет: машины-кандидаты по возможности разные, но одна машина может быть названа
+        в нескольких диалогах — кто первым предложит сделку, тот и получит её.
+        """
+        board = self.world.boards.pop(carrier_id, None)
+        if board is None:
+            return
+        best: dict[str, Offer] = {}
+        for offer_id in board.offer_ids:
+            offer = self.world.offers.get(offer_id)
+            if offer is None or offer.state != "sent":
+                continue
+            cargo = self.world.cargos.get(offer.cargo_id)
+            if cargo is None or cargo.state not in {"new", "searching"}:
+                self._decline(offer, "no_truck")
+                continue
+            current = best.get(offer.cargo_id)
+            if current is None or (offer.rate_rub, offer.offer_id) > (current.rate_rub, current.offer_id):
+                if current is not None:
+                    self._decline(current, "no_truck")
+                best[offer.cargo_id] = offer
+            else:
+                self._decline(offer, "no_truck")
+        for offer in sorted(best.values(), key=lambda item: (-item.rate_rub, item.offer_id)):
+            cargo = self.world.cargos[offer.cargo_id]
+            reason, plan = self._decide(carrier_id, cargo, offer.rate_rub, avoid=self._promised_trucks(carrier_id))
+            if plan is None:
+                self._decline(offer, reason or "no_truck")
+                continue
+            self._ready(offer, plan)
+
+    def _decide(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float,
+        *,
+        avoid: frozenset[str] | set[str] = frozenset(),
+    ) -> tuple[str | None, TripPlan | None]:
+        """Причина отказа либо план; машины из ``avoid`` (уже названы в других диалогах) берутся в последнюю очередь."""
+        cost = self.world._cost(cargo, carrier_id)
+        if cost is None:
+            return ("low_rate", None)
+        plans = self._ranked_plans(carrier_id, cargo)
+        if not plans:
+            if not self.world._company_trucks(carrier_id):
+                return ("no_truck", None)
+            return ("late", None)
+        plans = [plan for plan in plans if not self._blocks_own(carrier_id, plan)]
+        if not plans:
+            return ("no_truck", None)
+        free = self._rate_plans(carrier_id, cargo, rate, cost, plans)
+        if not free:
+            return ("low_rate", None)
+        for plan in free:
+            if plan.truck_id not in avoid:
+                return (None, plan)
+        return (None, free[0])
+
+    def _one_way_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
+        company = self.world._company(carrier_id)
+        home = company.home_city
+        return passes_one_way(
+            rate,
+            cost,
+            origin_is_home=cargo.origin == home,
+            dest_is_home=cargo.dest == home,
+            home_ratio=company.policy.home_min_profit_pct,
+            return_ratio=company.policy.return_min_profit_pct,
+        )
+
+    def _rate_ok(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float,
+        cost: float,
+        *,
+        trucks: list[str] | None = None,
+    ) -> bool:
+        """Порог ставки ТК; «круг» — только по машинам из ``trucks`` (None — любая машина ТК)."""
+        return self._one_way_ok(carrier_id, cargo, rate, cost) or self._round_ok(
+            carrier_id, cargo, rate, cost, trucks=trucks
+        )
+
+    def _rate_plans(
+        self, carrier_id: str, cargo: Cargo, rate: float, cost: float, plans: list[TripPlan]
+    ) -> list[TripPlan]:
+        """Планы, при которых ставка проходит порог: в один конец — любая машина, в круг — только машина с обратным рейсом."""
+        if self._one_way_ok(carrier_id, cargo, rate, cost):
+            return plans
+        return [plan for plan in plans if self._round_ok(carrier_id, cargo, rate, cost, trucks=[plan.truck_id])]
+
+    def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
+        """Минимальная целая ставка, которую ТК принял бы для этого груза (та же проверка, что в _decide)."""
+        cost = self.world._cost(cargo, carrier_id)
+        if cost is None:
+            return None
+        company = self.world._company(carrier_id)
+        home = company.home_city
+        ratio = (
+            company.policy.return_min_profit_pct
+            if cargo.dest == home and cargo.origin != home
+            else company.policy.home_min_profit_pct
+        )
+        trucks = [
+            plan.truck_id
+            for plan in self._ranked_plans(carrier_id, cargo)
+            if not self._blocks_own(carrier_id, plan)
+        ]
+        needs = [cost * (1 + ratio / 100)]
+        round_ratio = self.world.engine.scenario.policy.round_min_profit_pct
+        for _truck_id, other_rate, other_cost in self._round_legs(carrier_id, cargo, trucks=trucks):
+            needs.append((cost + other_cost) * (1 + round_ratio / 100) - other_rate)
+        candidate = max(0, math.ceil(min(needs) - 1e-6))
+        for _ in range(8):
+            if self._rate_ok(carrier_id, cargo, candidate, cost, trucks=trucks):
+                break
+            candidate += 1
+        else:
+            return None
+        while candidate > 0 and self._rate_ok(carrier_id, cargo, candidate - 1, cost, trucks=trucks):
+            candidate -= 1
+        return candidate
+
+    def _ready(self, offer: Offer, plan: TripPlan) -> bool:
+        """«Готов»: машина названа кандидатом, но не бронируется и остаётся доступной другим планам."""
+        if plan.cargo_id in self.world.deals or plan.cargo_id in self.world.plans:
+            self._decline(offer, "no_truck")
+            return True
+        offer.state = "ready"
+        offer.truck_id = plan.truck_id
+        offer.eta = plan.load_start
+        offer.ready_at = self.world.engine.clock.now
+        offer.reason = None
+        self.world._engaged.add(offer.offer_id)
+        self.world.ratings[offer.carrier_id].ready.add(offer.cargo_id)
+        self._reply(
+            offer,
+            "ready",
+            {
+                "truck_id": plan.truck_id,
+                "eta_pickup": plan.load_start.isoformat(),
+                "rate_rub": int(offer.rate_rub),
+            },
+        )
+        return True
+
+    def _decline(self, offer: Offer, reason: str) -> None:
+        if offer.state not in {"sent"} | LIVE_STATES:
+            return
+        self._stop_stall(offer)
+        offer.state = "declined"
+        offer.reason = reason
+        fields: dict[str, Any] = {"reason": reason}
+        if reason == "low_rate":
+            cargo = self.world.cargos.get(offer.cargo_id)
+            counter = self._min_rate(offer.carrier_id, cargo) if cargo is not None else None
+            if counter is not None:
+                offer.counter_rate_rub = counter
+                fields["min_rate_rub"] = counter
+        self._reply(offer, "decline", fields)
+        if offer.conversation_id:
+            self.world.bus.close(offer.conversation_id)
+
+    def _on_propose(self, carrier_id: str, envelope: dict[str, Any]) -> bool:
+        offer = self.world.offers.get(str(envelope.get("offer_id")))
+        if offer is None or offer.carrier_id != carrier_id or offer.state != "proposed":
+            return False
+        return self._answer_proposal(offer, patient=True)
+
+    def _answer_proposal(self, offer: Offer, *, patient: bool) -> bool:
+        """Повторное решение ТК по предложению сделки: план пересчитывается на текущий момент.
+
+        Машина-кандидат идёт первой, затем остальные по рангу. Машина «занята», если по ней
+        уже подтверждена другая перевозка или (пока ``patient``) есть более выгодный живой
+        диалог по той же машине. Если свободной машины нет только из-за выгодного соперника —
+        ТК молчит до ``carrier_stall_max_min``; по истечении паузы решает здесь.
+        """
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+            return False
+        carrier_id = offer.carrier_id
+        cost = self.world._cost(cargo, carrier_id)
+        if cost is None or not self._rate_ok(carrier_id, cargo, offer.rate_rub, cost):
+            self._decline(offer, "low_rate")
+            return True
+        plans = [
+            plan
+            for plan in self._rate_plans(carrier_id, cargo, offer.rate_rub, cost, self._ranked_plans(carrier_id, cargo))
+            if not self._blocks_own(carrier_id, plan)
+        ]
+        if not plans:
+            self._decline(offer, self._refusal(offer, cargo))
+            return True
+        plans.sort(key=lambda plan: plan.truck_id != offer.truck_id)
+        profit = offer.rate_rub - cost
+        for plan in plans:
+            if self._rival(offer, plan.truck_id, profit, patient=patient) is None:
+                self._confirm_carriage(offer, plan)
+                return True
+        if not patient:
+            return False
+        if offer.stall_until is not None:
+            return False
+        policy = self.world.engine.scenario.policy
+        seconds = self.world._deadline(policy.carrier_stall_max_min, policy.carrier_stall_floor_real_s)
+        offer.stall_until = self.world.engine.clock.now + timedelta(seconds=seconds)
+        self.world.stalled.add(offer.offer_id)
+        self.world._schedule(offer.stall_until, "stall", offer.offer_id)
+        return True
+
+    def _rival(self, offer: Offer, truck_id: str, profit: float, *, patient: bool) -> Offer | None:
+        """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать."""
+        for other_id in list(self.world._engaged):
+            other = self.world.offers.get(other_id)
+            if other is None or other.state not in LIVE_STATES:
+                self.world._engaged.discard(other_id)
+                continue
+            if other.carrier_id != offer.carrier_id or other.cargo_id == offer.cargo_id or other.truck_id != truck_id:
+                continue
+            if other.cargo_id in self.world.deals:
+                continue
+            if other.state == "agreed":
+                return other
+            if not patient:
+                continue
+            other_cargo = self.world.cargos.get(other.cargo_id)
+            other_cost = None if other_cargo is None else self.world._cost(other_cargo, other.carrier_id)
+            if other_cargo is None or other_cost is None or other_cargo.state not in {"new", "searching"}:
+                continue
+            if other.rate_rub - other_cost > profit + 1e-6:
+                return other
+        return None
+
+    def _resolve_stalls(self, carrier_id: str) -> bool:
+        """ТК на паузе возвращается к предложению, когда выгодный соперник решился или пауза вышла."""
+        changed = False
+        now = self.world.engine.clock.now
+        for offer_id in sorted(self.world.stalled):
+            offer = self.world.offers.get(offer_id)
+            if offer is None or offer.state != "proposed":
+                self.world.stalled.discard(offer_id)
+                continue
+            if offer.carrier_id != carrier_id:
+                continue
+            patient = offer.stall_until is not None and now < offer.stall_until
+            changed |= self._answer_proposal(offer, patient=patient)
+        return changed
+
+    def _stop_stall(self, offer: Offer) -> None:
+        offer.stall_until = None
+        self.world.stalled.discard(offer.offer_id)
+
+    def _refusal(self, offer: Offer, cargo: Cargo) -> str:
+        """Честная причина отказа на предложение сделки; «машина занята» — если кандидата забрала сделка после «Готов»."""
+        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
+        if reason in {None, "late", "no_truck"} and self._taken_since_ready(offer):
+            return "truck_busy"
+        return reason or "no_truck"
+
+    def _taken_since_ready(self, offer: Offer) -> bool:
+        if offer.truck_id is None or offer.ready_at is None:
+            return False
+        return any(
+            deal.truck_id == offer.truck_id and deal.cargo_id != offer.cargo_id and deal.created_at >= offer.ready_at
+            for deal in self.world.deals.values()
+        )
+
+    def _confirm_carriage(self, offer: Offer, plan: TripPlan) -> None:
+        swapped = offer.truck_id is not None and plan.truck_id != offer.truck_id
+        self._stop_stall(offer)
+        offer.state = "agreed"
+        offer.truck_id = plan.truck_id
+        offer.eta = plan.load_start
+        text = f"Подтверждаю перевозку, машина {plan.truck_id}." if swapped else None
+        self._reply(
+            offer,
+            "deal_confirm",
+            {"truck_id": plan.truck_id, "eta_pickup": plan.load_start.isoformat()},
+            text=text,
+        )
+
+    def _on_release(self, carrier_id: str, envelope: dict[str, Any]) -> bool:
+        offer = self.world.offers.get(str(envelope.get("offer_id")))
+        if offer is None or offer.carrier_id != carrier_id:
+            return False
+        self._stop_stall(offer)
+        if offer.state in {"sent"} | LIVE_STATES:
+            offer.state = "released"
+        if offer.state != "released":
+            return False
+        if offer.conversation_id:
+            self.world.bus.close(offer.conversation_id)
+        return True
+
+    def _promised_trucks(self, carrier_id: str) -> set[str]:
+        trucks: set[str] = set()
+        for offer_id in list(self.world._engaged):
+            offer = self.world.offers.get(offer_id)
+            if offer is None or offer.state not in LIVE_STATES:
+                self.world._engaged.discard(offer_id)
+                continue
+            if offer.carrier_id == carrier_id and offer.truck_id:
+                trucks.add(offer.truck_id)
+        return trucks
+
+    def _reply(self, offer: Offer, kind: str, fields: dict[str, Any], *, text: str | None = None) -> None:
+        conversation_id = offer.conversation_id
+        if conversation_id is None or not self.world._conversation_open(conversation_id):
+            return
+        envelope = {"run": self.world.engine.run_id, "type": kind, "offer_id": offer.offer_id, **fields}
+        self.world._post_message(
+            conversation_id=conversation_id,
+            sender=offer.carrier_id,
+            recipient=offer.forwarder_id,
+            text=render(text or _reply_text(offer, kind, fields), envelope),
+            envelope=envelope,
+        )
+
+    def _ranked_plans(self, carrier_id: str, cargo: Cargo) -> list[TripPlan]:
+        ranked: list[TripPlan] = []
+        for truck in self.world._company_trucks(carrier_id):
+            plan = plan_trip(self.world.engine, truck, cargo)
+            if plan is not None:
+                ranked.append(plan)
+        ranked.sort(key=lambda plan: (plan.deadhead_km, idle_since(self.world.engine, self.world.engine.trucks[plan.truck_id]), plan.truck_id))
+        return ranked
+
+    def _best_plan(self, carrier_id: str, cargo: Cargo, *, external: bool) -> TripPlan | None:
+        """Машина своего парка под груз; при известной цене — только если цена проходит порог ставки ТК.
+
+        Цена заказчика (``price_rub``) — ставка своего груза и общего лота. Отдельного конверта нет.
+        """
+        plans = self._ranked_plans(carrier_id, cargo)
+        cost = self.world._cost(cargo, carrier_id)
+        if cost is not None and cargo.price_rub is not None:
+            plans = self._rate_plans(carrier_id, cargo, cargo.price_rub, cost, plans)
+        for plan in plans:
+            if external and self._blocks_own(carrier_id, plan):
+                continue
+            return plan
+        return None
+
+    def _blocks_own(self, carrier_id: str, plan: TripPlan) -> bool:
+        city = plan.origin_city
+        waiting = [cargo for cargo in self._own_waiting(carrier_id) if cargo.origin == city]
+        if not waiting:
+            return False
+        others = [
+            truck
+            for truck in self.world._company_trucks(carrier_id)
+            if truck.truck_id != plan.truck_id
+            and truck.city == city
+            and truck.state == "free"
+        ]
+        return not others
+
+    def _own_waiting(self, carrier_id: str) -> list[Cargo]:
+        return [
+            cargo
+            for cargo in self.world.cargos.values()
+            if cargo.owner_company_id == carrier_id
+            and not cargo.shared
+            and cargo.state in {"new", "searching"}
+            and cargo.cargo_id not in self.world.deals
+        ]
+
+    def _round_legs(
+        self, carrier_id: str, cargo: Cargo, *, trucks: list[str] | None = None
+    ) -> list[tuple[str, float, float]]:
+        """Встречные рейсы (машина, ставка ТК, себестоимость), с которыми груз замыкается в круг.
+
+        Плечо — последний незавершённый рейс машины: новый груз встаёт сразу за ним. Ставка плеча —
+        ставка ТК по его сделке, а не цена заказчика. Груз плеча и сделка читаются напрямую.
+        Завершённые рейсы в круг не входят.
+        """
+        now = self.world.engine.clock.now
+        legs: list[tuple[str, float, float]] = []
+        for truck in self.world._company_trucks(carrier_id):
+            if trucks is not None and truck.truck_id not in trucks:
+                continue
+            live = [binding for binding in truck.bindings if binding.end > now]
+            if not live:
+                continue
+            last = max(live, key=lambda binding: binding.end)
+            other = self.world.cargos.get(last.cargo_id)
+            deal = self.world.deals.get(last.cargo_id)
+            if other is None or other.ladder is None or deal is None or deal.carrier_rate_rub is None:
+                continue
+            if other.dest != cargo.origin or cargo.dest != other.origin:
+                continue
+            other_cost = self.world._cost(other, carrier_id)
+            if other_cost is None:
+                continue
+            legs.append((truck.truck_id, deal.carrier_rate_rub, other_cost))
+        return legs
+
+    def _round_ok(
+        self, carrier_id: str, cargo: Cargo, rate: float, cost: float, *, trucks: list[str] | None = None
+    ) -> bool:
+        return any(
+            passes_round([other_rate, rate], [other_cost, cost], self.world.engine.scenario.policy.round_min_profit_pct)
+            for _truck_id, other_rate, other_cost in self._round_legs(carrier_id, cargo, trucks=trucks)
+        )
+
+    def _upsert_claim(self, cargo: Cargo, company_id: str, ready_at: datetime, truck_id: str) -> Claim:
+        for index, current in enumerate(cargo.claims):
+            if current.company_id == company_id:
+                claim = Claim(company_id=company_id, ready_at=ready_at, claimed_at=current.claimed_at)
+                cargo.claims[index] = claim
+                return claim
+        claim = Claim(company_id=company_id, ready_at=ready_at, claimed_at=self.world.engine.clock.now)
+        cargo.claims.append(claim)
+        return claim
+
+    def plan_for_booking(self, offer: Offer, truck_id: Any) -> TripPlan | None:
+        """Повторная проверка перед бронью. Нельзя везти — отказ публикует ТК и метод возвращает None."""
+        cargo = self.world.cargos[offer.cargo_id]
+        truck = self.world.engine.trucks.get(str(truck_id or offer.truck_id))
+        plan = None if truck is None else plan_trip(self.world.engine, truck, cargo)
+        if plan is None:
+            busy = truck is not None and any(binding.end > self.world.engine.clock.now for binding in truck.bindings)
+            self._decline(offer, "truck_busy" if busy else "late")
+            return None
+        cost = self.world._cost(cargo, offer.carrier_id)
+        if cost is None or not self._rate_plans(offer.carrier_id, cargo, offer.rate_rub, cost, [plan]):
+            # Встречный рейс, ради которого ТК согласилась «в круг», к брони уже завершён.
+            self._decline(offer, "low_rate")
+            return None
+        return plan
+
+    def decline_unassigned(self, offer: Offer, assign_reason: str) -> None:
+        """Движок не забронировал машину. Отказ уходит от имени ТК."""
+        self._decline(offer, "truck_busy" if assign_reason == "no_truck" else assign_reason)
