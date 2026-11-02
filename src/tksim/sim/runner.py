@@ -994,19 +994,23 @@ class WorldSim:
         policy = self._company(forwarder_id).policy
         counters = self._counters(cargo, negotiation)
         batch: list[tuple[str, int]] = []
-        for carrier_id, offer_id in negotiation.offered.items():
-            offer = self.offers.get(offer_id)
-            if offer is None or offer.state != "declined" or offer.reason != "low_rate":
+        for carrier_id, rate in counters.items():
+            if carrier_id in negotiation.countered:
                 continue
-            if carrier_id not in negotiation.countered and carrier_id in counters:
-                batch.append((carrier_id, counters[carrier_id]))
+            offer_id = negotiation.offered.get(carrier_id)
+            if offer_id is not None:
+                offer = self.offers.get(offer_id)
+                if offer is None or offer.state != "declined" or offer.reason != "low_rate":
+                    continue
+            batch.append((carrier_id, rate))
         if not batch:
             return False
-        negotiation.countered.update(carrier_id for carrier_id, _rate in batch)
         before = dict(negotiation.offered)
         negotiation.round += 1
         for carrier_id, rate in batch:
             self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate)
+            if negotiation.offered.get(carrier_id) != before.get(carrier_id):
+                negotiation.countered.add(carrier_id)
         if negotiation.offered == before:
             negotiation.round -= 1
             return False
@@ -1025,8 +1029,13 @@ class WorldSim:
         return {carrier_id: rate for carrier_id, rate in negotiation.counters.items() if rate <= ceiling}
 
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
-        """Ставка раунда не выше самой дешёвой приемлемой встречной; ТК со встречной получает ровно её."""
+        """Ставка раунда не выше самой дешёвой приемлемой встречной; ТК со встречной получает ровно её.
+
+        ТК, чья известная встречная выше потолка экспедитора, в раунд не попадает: её ответ заранее
+        известен. Запрос ей уйдёт ровно по встречной, когда цена груза дорастёт до неё.
+        """
         counters = self._counters(cargo, negotiation)
+        priced_out = set(negotiation.counters) - set(counters)
         for offer_id in list(negotiation.offered.values()):
             offer = self.offers.get(offer_id)
             if offer is None:
@@ -1046,7 +1055,7 @@ class WorldSim:
         policy = self._company(forwarder_id).policy
         seconds = self._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
         negotiation.collect_until = now + timedelta(seconds=seconds)
-        targets = self._targets(forwarder_id, cargo)
+        targets = [carrier_id for carrier_id in self._targets(forwarder_id, cargo) if carrier_id not in priced_out]
         if not targets:
             negotiation.next_round_at = now + timedelta(hours=policy.next_round_hours)
             return
