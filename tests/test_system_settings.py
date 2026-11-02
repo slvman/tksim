@@ -114,6 +114,7 @@ def test_settings_page_and_header_links(tmp_path: Path) -> None:
         page = client.get("/settings")
         assert page.status_code == 200
         assert "Окно погрузки, сутки, от" in page.text
+        assert "Порожний, доля ₽/км" in page.text
         assert "Расстановка машин — со следующего сброса." in page.text
         assert 'data-key="cargo.ladder_step_hours"' in page.text
         assert 'data-key="sim_hour_seconds"' in page.text
@@ -135,7 +136,12 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         body = current.json()
         assert body["day"] == {"start": "08:00", "end": "18:00", "dialog_cutoff_min": 20}
         assert body["speed"]["default_local"] == 60
-        assert body["movement"] == {"km_per_day": 600, "load_hours": 3, "unload_hours": 3}
+        assert body["movement"] == {
+            "km_per_day": 600,
+            "load_hours": 3,
+            "unload_hours": 3,
+            "empty_cost_factor": 0.8,
+        }
         assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
         assert body["cargo"]["carrier_per_day"] == 2
         assert body["cargo"]["forwarder_per_day"] == 3
@@ -173,7 +179,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         ]
 
         body["day"] = {"start": "07:00", "end": "19:00", "dialog_cutoff_min": 30}
-        body["movement"] = {"km_per_day": 480, "load_hours": 4, "unload_hours": 2}
+        body["movement"] = {"km_per_day": 480, "load_hours": 4, "unload_hours": 2, "empty_cost_factor": 0.5}
         body["policy"] = {"open_dialogs_max": 7, "start_trucks": "home"}
         body["cargo"].update(
             carrier_per_day=2.5,
@@ -203,6 +209,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert scenario.km_per_day == 480
         assert scenario.load_hours == 4
         assert scenario.unload_hours == 2
+        assert scenario.empty_cost_factor == 0.5
         assert scenario.day_start.strftime("%H:%M") == "07:00"
         assert scenario.day_end.strftime("%H:%M") == "19:00"
         assert scenario.dialog_cutoff_min == 30

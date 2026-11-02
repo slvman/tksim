@@ -299,7 +299,8 @@ def test_earliest_eta_gets_the_deal_and_the_other_ready_carrier_is_released(engi
     )
     sim.add_cargo(cargo)
     sim._on_offer("ТК2", _offer(cargo, "near", "ТК2", 16_000), None)
-    sim._on_offer("ТК1", _offer(cargo, "far", "ТК1", 16_100), None)
+    # ТК1 едет в Волгоград порожняком: ставка должна покрыть и этот подгон.
+    sim._on_offer("ТК1", _offer(cargo, "far", "ТК1", 28_000), None)
     sim._close_board("ТК2")
     sim._close_board("ТК1")
     near = sim.offers["near"]
@@ -432,7 +433,12 @@ def test_shared_lot_goes_to_a_current_claimant_when_the_earlier_one_lost_its_tru
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     cargo = _cargo(
-        now, cargo_id="C-LOT", owner_company_id=None, visibility=("ТК1", "ТК3"), shared=True, price_rub=11_000.0
+        now,
+        cargo_id="C-LOT",
+        owner_company_id=None,
+        visibility=("ТК1", "ТК3"),
+        shared=True,
+        price_rub=18_720.0,
     )
     cargo.claims.append(Claim("ТК1", now - timedelta(days=1), now - timedelta(hours=1)))
     sim.add_cargo(cargo)

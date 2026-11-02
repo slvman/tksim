@@ -108,6 +108,7 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.km_per_day == 600
     assert scenario.load_hours == 3
     assert scenario.unload_hours == 3
+    assert scenario.empty_cost_factor == 0.8
     assert scenario.flags.subcontract is False
     assert scenario.flags.reposition_empty is False
     policy = scenario.policy

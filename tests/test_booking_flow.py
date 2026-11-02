@@ -133,7 +133,8 @@ def test_ready_reply_does_not_book_the_truck(engine: WorldEngine) -> None:
 
 def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(engine: WorldEngine) -> None:
     sim = _sim(engine, ("ТК2", "ТК1"))
-    cargo = _cargo(engine.clock.now, cargo_id="C-RANK", price_rub=14_000.0)
+    # Цена покрывает порожний подгон ТК2 из Волгограда: иначе дальняя ТК не отвечает «Готов».
+    cargo = _cargo(engine.clock.now, cargo_id="C-RANK", price_rub=29_000.0)
     sim.add_cargo(cargo)
     sim._forwarders()
     sim._carriers()
@@ -144,7 +145,7 @@ def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(en
 
     sim._forwarders()
     assert near.state == "proposed" and far.state == "ready"
-    assert _texts(sim, near.conversation_id)[-1] == "Предлагаю заключить сделку по ставке 11\u00a0900 ₽."
+    assert _texts(sim, near.conversation_id)[-1] == "Предлагаю заключить сделку по ставке 24\u00a0650 ₽."
     assert _types(sim, far.conversation_id) == ["offer", "ready"]
     assert _no_bindings(engine)
 
@@ -159,7 +160,7 @@ def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(en
     assert engine.cargo_at(near.truck_id, sim.plans[cargo.cargo_id].depart_at) == cargo.cargo_id
     assert far.state == "released"
     assert _texts(sim, near.conversation_id)[2:] == [
-        "Предлагаю заключить сделку по ставке 11\u00a0900 ₽.",
+        "Предлагаю заключить сделку по ставке 24\u00a0650 ₽.",
         "Подтверждаю перевозку.",
         f"Рейс назначен, сделка {deal.deal_id}.",
     ]
@@ -205,7 +206,7 @@ def test_scheduled_closes_the_deal_dialog_and_frees_the_slot(engine: WorldEngine
 def test_carrier_backs_out_and_the_next_ready_carrier_gets_the_deal_at_once(engine: WorldEngine) -> None:
     sim = _sim(engine, ("ТК1", "ТК2"))
     start = engine.clock.now
-    cargo = _cargo(start, cargo_id="C-BACKOUT", price_rub=14_000.0)
+    cargo = _cargo(start, cargo_id="C-BACKOUT", price_rub=29_000.0)
     sim.add_cargo(cargo)
     sim._forwarders()
     sim._carriers()
@@ -314,7 +315,8 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
         rival_z = _cargo(now, cargo_id="C-Z", owner_company_id="Эксп3", visibility=(), dest="yar")
         sim.add_cargo(rival_z)
         z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 22_000)
-    x1 = _ready_offer(sim, cargo, "x1", "ТК1", "Эксп1", 17_000)
+    # ТК1 стоит в Москве и едет в Волгоград порожняком: 17 000 это плечо уже не берёт.
+    x1 = _ready_offer(sim, cargo, "x1", "ТК1", "Эксп1", 28_000)
     assert x2.truck_id == y.truck_id
     negotiation = _negotiation(sim, cargo, "Эксп1", {"ТК2": "x2", "ТК1": "x1"})
     assert sim._advance_negotiation("Эксп1", cargo, negotiation)

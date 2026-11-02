@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 
 from test_phase1_sim import _cargo, _offer
-from tksim.agents.rules import minimum_rate
+from tksim.agents.rules import minimum_combined_rate, minimum_rate
 from tksim.bus.envelope import parse
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -82,10 +82,14 @@ def test_minimum_rate_is_exact_for_every_carrier(engine: WorldEngine, carrier_id
 def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: WorldEngine) -> None:
     """Незавершённый рейс поднимает обычную маржу этой машины и одновременно открывает круг.
 
-    Встречная — минимум: 7 001 по паре на занятой машине, у свободных по-прежнему 11 000.
+    До сделки все машины ТК2 стоят в Волгограде: к грузу из Москвы входит порожний подгон.
+    После рейса Казань → Москва эта машина забирает груз из Москвы без порожнего, и круг
+    с уже взятым плечом опускает её встречную ниже обычного порога. Остальные машины порожний
+    по-прежнему платят.
     """
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
+    back_rate = 30_000.0
     back = _cargo(
         now,
         cargo_id="C-BACK",
@@ -93,26 +97,33 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
         dest="msk",
         origin_city_id=80,
         dest_city_id=3611,
-        price_rub=14_000.0,
-        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=14_000, ceiling_rub=14_000),
+        price_rub=back_rate,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=back_rate, ceiling_rub=back_rate),
     )
     cargo = _cargo(now, load_to=now + timedelta(days=6))
     sim.add_cargo(back)
     sim.add_cargo(cargo)
-    assert sim._min_rate("ТК2", cargo) == 11_000
+    away = sim._empty_km("vlg", cargo.origin)
+    before = minimum_rate(sim._trip_cost(cargo, "ТК2", away), 10)
+    assert sim._min_rate("ТК2", cargo) == before
     truck = next(truck for truck in engine.trucks.values() if truck.company_id == "ТК2")
     plan = plan_trip(engine, truck, back)
-    assert plan is not None
-    assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=14_000, offer_id=None)
-    assert sim._min_rate("ТК2", cargo) == 7_001
-    cost = sim._cost(cargo, "ТК2")
+    assert plan is not None and plan.deadhead_km > 0
+    assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=back_rate, offer_id=None)
+    loaded = sim._trip_cost(cargo, "ТК2", 0)
+    partner = sim._trip_cost(back, "ТК2", plan.deadhead_km)
+    circle = minimum_combined_rate(back_rate, loaded, partner)
+    solo = minimum_rate(loaded, 13)
+    assert circle < solo < before
+    assert sim._min_rate("ТК2", cargo) == circle
     plans = sim._ranked_plans("ТК2", cargo)
-    at_pair = sim._rate_plans("ТК2", cargo, 7_001, cost, plans)
+    at_pair = sim._rate_plans("ТК2", cargo, circle, plans)
     assert [item.truck_id for item in at_pair] == [truck.truck_id]
-    assert sim._rate_plans("ТК2", cargo, 7_000, cost, plans) == []
-    raised = minimum_rate(cost, 13)
-    assert truck.truck_id in [item.truck_id for item in sim._rate_plans("ТК2", cargo, raised, cost, plans)]
-    idle = [item.truck_id for item in sim._rate_plans("ТК2", cargo, 11_000, cost, plans)]
+    assert sim._rate_plans("ТК2", cargo, circle - 1, plans) == []
+    assert truck.truck_id in [item.truck_id for item in sim._rate_plans("ТК2", cargo, solo, plans)]
+    idle_plan = next(item for item in plans if item.truck_id != truck.truck_id)
+    idle_rate = minimum_rate(sim._trip_cost(cargo, "ТК2", idle_plan.deadhead_km), 10)
+    idle = [item.truck_id for item in sim._rate_plans("ТК2", cargo, idle_rate, plans)]
     assert truck.truck_id in idle and len(idle) == len(plans)
 
 
@@ -173,17 +184,20 @@ def test_carrier_with_a_counter_above_the_margin_floor_is_not_asked_again(engine
 
 
 def test_each_declining_carrier_gets_only_its_own_acceptable_counter(engine: WorldEngine) -> None:
-    sim, cargo = _sim(engine, price=12_000, carriers=("ТК1", "ТК3"))
+    """ТК1 уже в Москве. ТК3 едет из Казани порожняком и выше потолка экспедитора."""
+    sim, cargo = _sim(engine, price=12_500, carriers=("ТК1", "ТК3"))
     sim._settle()
     first = {offer.carrier_id: offer for offer in sim.offers.values() if offer.round == 1}
+    away = sim._trip_cost(cargo, "ТК3", sim._empty_km("kzn", cargo.origin))
     assert first["ТК1"].counter_rate_rub == 11_200
-    assert first["ТК3"].counter_rate_rub == 10_400
+    assert first["ТК3"].counter_rate_rub == minimum_rate(away, 4)
+    assert first["ТК3"].counter_rate_rub > first["ТК1"].counter_rate_rub
     counters = {offer.carrier_id: offer.rate_rub for offer in sim.offers.values() if offer.round == 2}
-    assert counters == {"ТК3": 10_400}
+    assert counters == {"ТК1": 11_200}
 
 
 def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: WorldEngine) -> None:
-    sim, cargo = _sim(engine, price=12_000, carriers=("ТК1", "ТК3"))
+    sim, cargo = _sim(engine, price=12_500, carriers=("ТК1", "ТК3"))
     start = engine.clock.now
     sim._settle()
     negotiation = sim.negotiations[cargo.cargo_id]
@@ -191,7 +205,7 @@ def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: Wo
 
     sim.run_until(start + timedelta(minutes=29))
     deal = sim.deals[cargo.cargo_id]
-    assert deal.carrier_id == "ТК3" and deal.carrier_rate_rub == 10_400
+    assert deal.carrier_id == "ТК1" and deal.carrier_rate_rub == 11_200
     assert sim.negotiations[cargo.cargo_id].margin_pct == 15
     assert max(offer.round for offer in sim.offers.values()) == 2
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
-from tksim.agents.rules import combined_margin_clears, idle_relief, minimum_combined_rate, minimum_rate
+from tksim.agents.rules import combined_margin_clears, minimum_combined_rate, minimum_rate
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
@@ -37,7 +37,11 @@ def _book_back(sim: WorldSim, engine: WorldEngine, *, rate: float, price: float 
 
 
 def test_finished_non_home_trip_does_not_open_a_cheap_leg(engine: WorldEngine) -> None:
-    """Завершённый рейс не домой не даёт скидку парой. Встречная — у простаивающих машин."""
+    """Завершённый рейс не домой не даёт скидку парой.
+
+    Машина закончила в Москве и берёт груз оттуда без порожнего. Свободные в Волгограде
+    дороже на порожний подгон и встречную не перебивают.
+    """
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     _truck, plan = _book_back(sim, engine, rate=14_000)
     engine.advance_to(plan.unload_end + timedelta(hours=1))
@@ -45,21 +49,26 @@ def test_finished_non_home_trip_does_not_open_a_cheap_leg(engine: WorldEngine) -
     cargo = _cargo(now, load_from=now, load_to=now + timedelta(days=6), created_at=now)
     sim.add_cargo(cargo)
 
-    hours = (now - engine.clock.start).total_seconds() / 3600
-    idle_margin = max(0.0, 10 - idle_relief(hours))
     counter = sim._min_rate("ТК2", cargo)
-    assert counter == minimum_rate(10_000, idle_margin)
+    reason, chosen = sim._decide("ТК2", cargo, counter)
+    assert reason is None and chosen is not None and chosen.deadhead_km == 0
+    trip = sim._trip_cost(cargo, "ТК2", 0)
+    assert trip == 10_000
+    margin = sim.carrier._truck_margin("ТК2", cargo, engine.trucks[chosen.truck_id])
+    assert counter == minimum_rate(trip, margin)
     assert counter > 8_000
     assert sim._decide("ТК2", cargo, 8_000) == ("low_rate", None)
-    assert sim._decide("ТК2", cargo, counter)[0] is None
     assert sim._decide("ТК2", cargo, counter - 1) == ("low_rate", None)
+    away = sim._trip_cost(cargo, "ТК2", sim._empty_km("vlg", cargo.origin))
+    assert away is not None and away > trip
 
 
 def test_live_pair_takes_the_second_leg_under_its_own_threshold(engine: WorldEngine) -> None:
     """Незавершённый рейс и новый груз на той же машине берутся оба, если общая маржа строго больше 5 %.
 
-    Себестоимость каждого плеча 10 000. Ставка первого 14 000. Ровно 7 000 на втором — это 5 % на пару
-    и отказ. 7 001 уже больше 5 %: плечо ниже себестоимости, обычный порог машины при этом не отменяется.
+    Ровно 5 % на пару — отказ, рубль сверху проходит. Второе плечо ниже своей себестоимости,
+    обычный порог машины при этом не отменяется. В себестоимость первого плеча входит порожний
+    подгон к нему.
     """
     assert not combined_margin_clears(7_000, 14_000, 10_000, 10_000)
     assert combined_margin_clears(7_001, 14_000, 10_000, 10_000)
@@ -69,11 +78,21 @@ def test_live_pair_takes_the_second_leg_under_its_own_threshold(engine: WorldEng
     now = engine.clock.now
     cargo = _cargo(now, load_to=now + timedelta(days=10))
     sim.add_cargo(cargo)
-    truck, _plan = _book_back(sim, engine, rate=14_000)
+    # Ставка первого плеча покрывает его порожний подгон из Волгограда в Казань,
+    # иначе круг не опускает второе плечо ниже себестоимости.
+    back_rate = 30_000.0
+    truck, back_plan = _book_back(sim, engine, rate=back_rate, price=back_rate)
+    back = sim.cargos["C-BACK"]
+    second = sim._trip_cost(cargo, "ТК2", 0)
+    partner = sim._trip_cost(back, "ТК2", back_plan.deadhead_km)
+    assert second == 10_000 and partner is not None and partner > second
+    floor = minimum_combined_rate(back_rate, second, partner)
+    assert floor < second
+    assert not combined_margin_clears(floor - 1, back_rate, second, partner)
 
-    assert sim._decide("ТК2", cargo, 7_000) == ("low_rate", None)
-    reason, plan = sim._decide("ТК2", cargo, 7_001)
-    assert reason is None and plan is not None and plan.truck_id == truck.truck_id
+    assert sim._decide("ТК2", cargo, floor - 1) == ("low_rate", None)
+    reason, plan = sim._decide("ТК2", cargo, floor)
+    assert reason is None and plan is not None and plan.truck_id == truck.truck_id and plan.deadhead_km == 0
 
     offer = Offer(
         offer_id="O-ROUND",
@@ -81,7 +100,7 @@ def test_live_pair_takes_the_second_leg_under_its_own_threshold(engine: WorldEng
         forwarder_id="Эксп1",
         carrier_id="ТК2",
         round=1,
-        rate_rub=7_001,
+        rate_rub=floor,
         state="agreed",
         truck_id=truck.truck_id,
     )
@@ -89,7 +108,7 @@ def test_live_pair_takes_the_second_leg_under_its_own_threshold(engine: WorldEng
     assert sim._on_deal_confirm("Эксп1", {"offer_id": offer.offer_id, "truck_id": truck.truck_id})
     assert cargo.cargo_id in sim.deals
     assert sim.deals[cargo.cargo_id].truck_id == truck.truck_id
-    assert sim.deals[cargo.cargo_id].carrier_rate_rub == 7_001
+    assert sim.deals[cargo.cargo_id].carrier_rate_rub == floor
 
 
 def test_own_cargo_waits_until_the_ladder_passes_the_carrier_threshold(engine: WorldEngine) -> None:

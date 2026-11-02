@@ -11,6 +11,7 @@ import pytest
 from test_phase1_sim import _cargo, _offer
 from tksim.agents.rules import minimum_rate
 from tksim.cargo.ladder import Ladder
+from tksim.money import rubles
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import ScenarioError, load_scenario, scenario_path
 from tksim.sim.runner import WorldSim
@@ -22,7 +23,7 @@ MSK_KZN_KM = 820
 def test_committed_scenario_sets_carrier_rub_per_km() -> None:
     scenario = load_scenario()
     text = scenario.path.read_text(encoding="utf-8")
-    assert "cost_factor" not in text
+    assert "cost_factor" not in text.replace("empty_cost_factor", "")
     assert not hasattr(scenario.policy, "cost_factor")
     assert not hasattr(scenario.policy, "cost_rub_per_km")
     by_id = {company.company_id: company.cost_rub_per_km for company in scenario.companies}
@@ -91,9 +92,13 @@ def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path)
         sim._on_offer("ТК2", _offer(cargo, "low-2", "ТК2", 1_000), None)
         assert sim.offers["low-1"].reason == "low_rate"
         assert sim.offers["low-2"].reason == "low_rate"
-        # ТК1 выезжает из Москвы: маржа 12. ТК2 (дом Волгоград) везёт плечо мимо дома: маржа 10.
+        # ТК1 стоит в Москве: порожнего нет, выезд из дома, маржа 12.
+        # ТК2 стоит в Волгограде: к Москве порожний подгон, плечо мимо дома, маржа 10.
         assert sim.offers["low-1"].counter_rate_rub == minimum_rate(75 * MSK_KZN_KM, 12)
-        assert sim.offers["low-2"].counter_rate_rub == minimum_rate(80 * MSK_KZN_KM, 10)
+        away = scenario.lane("vlg", "msk").km
+        empty = sim._empty_cost("ТК2", away)
+        assert empty == rubles(80 * scenario.empty_cost_factor * away)
+        assert sim.offers["low-2"].counter_rate_rub == minimum_rate(80 * MSK_KZN_KM + empty, 10)
 
         price = 70_000.0
         own = _cargo(
@@ -137,9 +142,15 @@ def test_truck_margin_home_is_cheaper_idle_lowers_and_chain_raises(tmp_path: Pat
 
         assert sim._cost(leave, "ТК1") == cost
         assert sim._cost(home, "ТК1") == cost
-        leave_rate = sim._min_rate("ТК1", leave)
+        # Домой машина должна стоять в Казани: иначе порожний из Москвы перебивает разницу маржи.
+        fleet = [truck for truck in engine.trucks.values() if truck.company_id == "ТК1"]
+        for truck in fleet:
+            truck.city = "kzn"
         home_rate = sim._min_rate("ТК1", home)
         assert home_rate == minimum_rate(cost, 4)
+        for truck in fleet:
+            truck.city = "msk"
+        leave_rate = sim._min_rate("ТК1", leave)
         assert leave_rate == minimum_rate(cost, 12)
         assert home_rate < leave_rate
 
@@ -170,7 +181,11 @@ def test_truck_margin_home_is_cheaper_idle_lowers_and_chain_raises(tmp_path: Pat
             ).ok
         engine.advance_to(later + timedelta(hours=2))
         chained = sim._min_rate("ТК1", leave)
-        assert chained == minimum_rate(cost, 18)
+        # После Самары машина едет в Москву порожняком: маржа 18, плюс порожний километраж.
+        deadhead = scenario.lane("sam", "msk").km
+        trip = cost + sim._empty_cost("ТК1", deadhead)
+        assert trip > cost
+        assert chained == minimum_rate(trip, 18)
         assert chained > leave_rate
     finally:
         engine.close()

@@ -39,7 +39,8 @@ def test_ticks_at_any_speed_repeat_the_event_run(tmp_path: Path, seed: int) -> N
     horizon = event.engine.clock.start + timedelta(days=DAYS)
     event.run_until(horizon)
     expected = _trace(event)
-    assert len(expected[0]) >= 10
+    # Порожний подгон снимает часть сделок: порог только чтобы сравнение скоростей не было пустым.
+    assert len(expected[0]) >= 8
     for accel, real_seconds in ((60, 0.2), (600, 0.2), (3600, 0.2), (3600, 1.7)):
         sim = _sim(tmp_path, f"tick-{accel}-{real_seconds}", seed)
         sim.engine.set_accel(accel)
