@@ -441,3 +441,17 @@ def test_shared_lot_goes_to_a_current_claimant_when_the_earlier_one_lost_its_tru
     assert sim._own_and_shared()
     deal = sim.deals["C-LOT"]
     assert (deal.kind, deal.carrier_id, deal.customer_id) == ("own_fleet", "ТК3", "ТК3")
+
+
+def test_rating_counts_cargos_not_round_messages(engine: WorldEngine) -> None:
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    cargo = _cargo(engine.clock.now)
+    sim.add_cargo(cargo)
+    sim._on_offer("ТК1", _offer(cargo, "low-1", "ТК1", 8_000), None)
+    sim._on_offer("ТК1", _offer(cargo, "low-2", "ТК1", 8_500), None)
+    sim._on_offer("ТК1", _offer(cargo, "high", "ТК1", 12_000), None)
+    sim._on_offer("ТК2", _offer(cargo, "other", "ТК2", 8_000), None)
+    assert sim.offers["high"].state == "ready"
+    assert (sim.ratings["ТК1"].requests, sim.ratings["ТК1"].accepted) == (1, 1)
+    assert sim._score("ТК1") == 1.0
+    assert sim._score("ТК2") == 0.0

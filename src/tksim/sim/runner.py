@@ -134,9 +134,19 @@ class Deal:
 
 @dataclass
 class Rating:
-    requests: int = 0
-    accepted: int = 0
+    """Рейтинг ТК для экспедиторов: запросы и «Готов» считаются по грузам, а не по сообщениям раундов."""
+
+    asked: set[str] = field(default_factory=set)
+    ready: set[str] = field(default_factory=set)
     deliveries: int = 0
+
+    @property
+    def requests(self) -> int:
+        return len(self.asked)
+
+    @property
+    def accepted(self) -> int:
+        return len(self.ready)
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,7 +532,7 @@ class WorldSim:
             conversation_id=conversation_id,
         )
         self.offers[offer_id] = offer
-        self.ratings[carrier_id].requests += 1
+        self.ratings[carrier_id].asked.add(cargo.cargo_id)
         reason, plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))
         if plan is None:
             self._decline(offer, reason or "no_truck")
@@ -683,7 +693,7 @@ class WorldSim:
         offer.ready_at = self.engine.clock.now
         offer.reason = None
         self._engaged.add(offer.offer_id)
-        self.ratings[offer.carrier_id].accepted += 1
+        self.ratings[offer.carrier_id].ready.add(offer.cargo_id)
         self._reply(
             offer,
             "ready",
@@ -1519,7 +1529,7 @@ class WorldSim:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]
 
     def _score(self, carrier_id: str) -> float:
-        """Доля принятых запросов плюс 1, если ТК уже довозила груз."""
+        """Доля грузов с «Готов» среди грузов, по которым ТК спрашивали, плюс 1, если ТК уже довозила груз."""
         rating = self.ratings[carrier_id]
         if rating.requests == 0 and rating.deliveries == 0:
             return 0.0
