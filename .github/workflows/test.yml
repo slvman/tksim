@@ -15,4 +15,10 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - run: uv run pytest
+          enable-cache: true
+      - name: Lint (ruff)
+        run: uv run ruff check
+      - name: Typecheck (mypy --strict)
+        run: uv run mypy src
+      - name: Tests
+        run: uv run pytest
