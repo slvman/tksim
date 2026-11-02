@@ -89,6 +89,8 @@ const cargoList = document.querySelector("#cargo-list");
 const tripList = document.querySelector("#trip-list");
 const dialogsEl = document.querySelector("#dialogs");
 const dialogCompany = document.querySelector("#dialog-company");
+const dialogCargo = document.querySelector("#dialog-cargo");
+const dialogCargos = document.querySelector("#dialog-cargos");
 const dialog = document.querySelector("#event-dialog");
 const eventTitle = document.querySelector("#event-title");
 const eventTime = document.querySelector("#event-time");
@@ -928,9 +930,15 @@ function fillSelect(select, blankLabel, pairs) {
 async function loadDialogs() {
   const params = new URLSearchParams({ with_deal: "true" });
   if (dialogCompany.value) params.set("company", dialogCompany.value);
+  const cargo = dialogCargo.value.trim().toUpperCase();
+  if (cargo) params.set("cargo", cargo);
   const response = await fetch(`/api/dialogs?${params}`);
   dialogRows = await response.json();
   renderDialogs();
+  if (!cargo) {
+    const ids = [...new Set(dialogRows.map((row) => row.cargo_id))].sort();
+    dialogCargos.replaceChildren(...ids.map((id) => new Option(id, id)));
+  }
   if (state) {
     fillSelect(dialogCompany, "Все компании", state.companies.map((company) => [company.id, company.name]));
   }
@@ -941,7 +949,7 @@ function renderDialogs() {
     ...dialogRows.map((row) => {
       const item = document.createElement("li");
       const at = row.sim_at ? when(row.sim_at) : "—";
-      item.textContent = `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`;
+      item.textContent = `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id}`;
       item.addEventListener("click", () => openThread(row.id));
       return item;
     }),
@@ -957,8 +965,24 @@ function chatText(text) {
   return String(text || "").replace(/ по O-[\w-]+/g, "");
 }
 
+function envelopeBlock(message, open) {
+  const block = document.createElement("details");
+  block.className = "bubble-envelope";
+  block.dataset.id = message.id;
+  block.open = open;
+  const head = document.createElement("summary");
+  head.textContent = "конверт";
+  const body = document.createElement("pre");
+  body.textContent = `ETK/1 ${JSON.stringify(message.envelope, null, 2)}`;
+  block.append(head, body);
+  return block;
+}
+
 function renderChat(list, conversationId, messages, me) {
   const stick = list.dataset.id !== conversationId || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  const opened = list.dataset.id === conversationId
+    ? new Set([...list.querySelectorAll(".bubble-envelope[open]")].map((block) => block.dataset.id))
+    : new Set();
   list.dataset.id = conversationId;
   list.replaceChildren(
     ...messages.map((message) => {
@@ -971,6 +995,7 @@ function renderChat(list, conversationId, messages, me) {
       meta.className = "bubble-meta";
       meta.textContent = `${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`;
       item.append(text, meta);
+      if (message.envelope) item.append(envelopeBlock(message, opened.has(message.id)));
       return item;
     }),
   );
@@ -1113,6 +1138,7 @@ document.querySelector("#reset-confirm").addEventListener("click", async () => {
   dialogsSeq = -1;
   journalRows = [];
   dialogRows = [];
+  dialogCargo.value = "";
   openThreadId = null;
   openCargoId = null;
   fitted = false;
@@ -1155,6 +1181,7 @@ if (typeof ResizeObserver !== "undefined") {
 filterCompany.addEventListener("change", () => eventsSoon(true));
 filterType.addEventListener("change", () => eventsSoon(true));
 dialogCompany.addEventListener("change", () => dialogsSoon(true));
+dialogCargo.addEventListener("change", () => dialogsSoon(true));
 document.querySelector("#event-close").addEventListener("click", () => dialog.close());
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => {

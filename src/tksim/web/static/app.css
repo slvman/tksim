@@ -21,7 +21,7 @@ html, body {
   font: 13px/1.35 "Segoe UI", "Helvetica Neue", sans-serif;
 }
 
-button, select {
+button, select, input[type="search"] {
   font: inherit;
   color: var(--text);
   background: var(--panel-2);
@@ -446,4 +446,18 @@ dialog.chat[open] { display: flex; flex-direction: column; max-height: 82vh; }
   border-bottom-right-radius: 4px;
 }
 .bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble-envelope { margin-top: 3px; font-size: 11px; color: var(--muted); }
+.bubble-envelope summary { cursor: pointer; width: max-content; }
+.bubble-envelope pre {
+  margin: 3px 0 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  font: 11px/1.35 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .bubble-meta { margin-top: 2px; font-size: 10px; color: var(--muted); text-align: right; }
