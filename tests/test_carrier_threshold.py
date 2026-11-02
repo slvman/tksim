@@ -1,10 +1,11 @@
-"""ТК не везёт ниже порога ставки: «круг» только по живому рейсу той же машины, свой груз — по цене лестницы."""
+"""Порог ставки — маржа машины: направление, простой и цепочка. Парное исключение «круг» не снижает встречную."""
 
 from __future__ import annotations
 
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
+from tksim.agents.rules import idle_relief, minimum_rate
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
@@ -35,7 +36,8 @@ def _book_back(sim: WorldSim, engine: WorldEngine, *, rate: float, price: float 
     return truck, plan
 
 
-def test_finished_reverse_trip_does_not_lower_the_minimum_rate(engine: WorldEngine) -> None:
+def test_finished_non_home_trip_does_not_open_a_cheap_leg(engine: WorldEngine) -> None:
+    """Завершённый рейс не домой не даёт скидку парой. Встречная — у простаивающих машин."""
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     _truck, plan = _book_back(sim, engine, rate=14_000)
     engine.advance_to(plan.unload_end + timedelta(hours=1))
@@ -43,57 +45,34 @@ def test_finished_reverse_trip_does_not_lower_the_minimum_rate(engine: WorldEngi
     cargo = _cargo(now, load_from=now, load_to=now + timedelta(days=6), created_at=now)
     sim.add_cargo(cargo)
 
-    assert sim._min_rate("ТК2", cargo) == 11_000
-    assert sim._decide("ТК2", cargo, 10_999) == ("low_rate", None)
+    hours = (now - engine.clock.start).total_seconds() / 3600
+    idle_margin = max(0.0, 10 - idle_relief(hours))
+    counter = sim._min_rate("ТК2", cargo)
+    assert counter == minimum_rate(10_000, idle_margin)
+    assert counter > 8_000
+    assert sim._decide("ТК2", cargo, 8_000) == ("low_rate", None)
+    assert sim._decide("ТК2", cargo, counter)[0] is None
+    assert sim._decide("ТК2", cargo, counter - 1) == ("low_rate", None)
 
 
-def test_round_leg_counts_the_carrier_rate_not_the_customer_price(engine: WorldEngine) -> None:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
-    now = engine.clock.now
-    cargo = _cargo(now, load_to=now + timedelta(days=6))
-    sim.add_cargo(cargo)
-    _book_back(sim, engine, rate=10_500, price=14_000)
-
-    # Круг: 10 500 + X >= (10 000 + 10 000) × 1,10 → X >= 11 500, это выше порога в один конец.
-    assert sim._min_rate("ТК2", cargo) == 11_000
-    assert sim._round_legs("ТК2", cargo) == [(next(iter(sim.plans.values())).truck_id, 10_500, 10_000)]
-
-
-def test_round_rate_is_good_only_for_the_truck_with_the_reverse_trip(engine: WorldEngine) -> None:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
-    now = engine.clock.now
-    cargo = _cargo(now, load_to=now + timedelta(days=6))
-    sim.add_cargo(cargo)
-    truck, _plan = _book_back(sim, engine, rate=14_000)
-
-    rounded = sim._min_rate("ТК2", cargo)
-    assert rounded == 8_000
-    plans = sim._ranked_plans("ТК2", cargo)
-    assert len(plans) > 1
-    assert [plan.truck_id for plan in sim._rate_plans("ТК2", cargo, rounded, 10_000, plans)] == [truck.truck_id]
-    reason, plan = sim._decide("ТК2", cargo, rounded)
-    assert reason is None and plan.truck_id == truck.truck_id
-
-
-def test_booking_declines_a_round_rate_once_the_reverse_trip_is_over(engine: WorldEngine) -> None:
+def test_live_reverse_trip_does_not_excuse_a_losing_leg(engine: WorldEngine) -> None:
+    """Ставка, которую принимало только парное исключение, отклоняется, пока обратный рейс ещё идёт."""
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     cargo = _cargo(now, load_to=now + timedelta(days=10))
     sim.add_cargo(cargo)
-    truck, plan = _book_back(sim, engine, rate=14_000)
-    rounded = sim._min_rate("ТК2", cargo)
+    truck, _plan = _book_back(sim, engine, rate=14_000)
     offer = Offer(
         offer_id="O-ROUND",
         cargo_id=cargo.cargo_id,
         forwarder_id="Эксп1",
         carrier_id="ТК2",
         round=1,
-        rate_rub=rounded,
+        rate_rub=8_000,
         state="agreed",
         truck_id=truck.truck_id,
     )
     sim.offers[offer.offer_id] = offer
-    engine.advance_to(plan.unload_end + timedelta(minutes=1))
 
     assert sim._on_deal_confirm("Эксп1", {"offer_id": offer.offer_id, "truck_id": truck.truck_id})
     assert offer.state == "declined" and offer.reason == "low_rate"
@@ -117,13 +96,13 @@ def test_own_cargo_waits_until_the_ladder_passes_the_carrier_threshold(engine: W
     assert not sim._own_and_shared()
     assert cargo.cargo_id not in sim.deals
 
-    cargo.price_rub = 10_999.0
+    cargo.price_rub = 11_199.0
     assert not sim._own_and_shared()
 
-    cargo.price_rub = 11_000.0
+    cargo.price_rub = 11_200.0
     assert sim._own_and_shared()
     deal = sim.deals[cargo.cargo_id]
-    assert (deal.kind, deal.carrier_id, deal.customer_price_rub) == ("own_fleet", "ТК1", 11_000.0)
+    assert (deal.kind, deal.carrier_id, deal.customer_price_rub) == ("own_fleet", "ТК1", 11_200.0)
 
 
 def test_own_cargo_is_taken_in_the_ladder_run_without_a_loss(engine: WorldEngine) -> None:
@@ -142,8 +121,8 @@ def test_own_cargo_is_taken_in_the_ladder_run_without_a_loss(engine: WorldEngine
 
     deal = sim.deals[cargo.cargo_id]
     assert deal.kind == "own_fleet"
-    assert deal.created_at == now + timedelta(hours=3)
-    assert deal.customer_price_rub == 11_000
+    assert deal.created_at == now + timedelta(hours=4)
+    assert deal.customer_price_rub == 11_500
 
 
 def test_shared_lot_below_the_threshold_is_not_claimed(engine: WorldEngine) -> None:

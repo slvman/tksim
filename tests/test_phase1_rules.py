@@ -6,13 +6,18 @@ from pathlib import Path
 import pytest
 
 from tksim.agents.rules import (
+    INSTANT_MARGIN_EXTRA,
+    away_tail,
+    carrier_margin,
+    chain_margin,
     collection_minutes,
     cost_rub,
     deadline_seconds,
-    instant_take,
+    direction_margin,
+    idle_relief,
+    minimum_rate,
     offer_rate,
-    passes_one_way,
-    passes_round,
+    passes_margin,
     reduce_margin,
     starting_margin_pct,
 )
@@ -79,15 +84,37 @@ def test_margin_rules_use_percentage_points_and_keep_the_floor() -> None:
     assert cost_rub(8_200, 1) == 8_200
 
 
-def test_carrier_thresholds_allow_a_negative_leg_inside_a_profitable_round() -> None:
-    assert passes_one_way(110, 100, origin_is_home=True, dest_is_home=False, home_ratio=10, return_ratio=5)
-    assert not passes_one_way(109, 100, origin_is_home=True, dest_is_home=False, home_ratio=10, return_ratio=5)
-    assert passes_one_way(105, 100, origin_is_home=False, dest_is_home=True, home_ratio=10, return_ratio=5)
-    assert not passes_one_way(104, 100, origin_is_home=False, dest_is_home=True, home_ratio=10, return_ratio=5)
-    assert passes_round([50, 200], [100, 100], 10)
-    assert not passes_round([50, 160], [100, 100], 10)
-    assert instant_take(115, 100, 15)
-    assert not instant_take(114.9, 100, 15)
+def test_carrier_margin_is_direction_idle_and_chain() -> None:
+    assert direction_margin("kzn", "msk", "msk") == 4
+    assert direction_margin("msk", "kzn", "msk") == 12
+    assert direction_margin("msk", "msk", "msk") == 12
+    assert direction_margin("kzn", "sam", "msk") == 10
+    assert idle_relief(0) == 0
+    assert idle_relief(3) == 1
+    assert idle_relief(1.5) == 0.5
+    assert idle_relief(24) == 8
+    assert idle_relief(30) == 8
+    assert chain_margin(0) == 0
+    assert chain_margin(1) == 3
+    assert chain_margin(3) == 9
+    assert chain_margin(4) == 9
+    assert away_tail(["kzn", "sam"], "msk") == 2
+    assert away_tail(["kzn", "msk", "sam", "nnov"], "msk") == 2
+    assert away_tail(["sam", "msk"], "msk") == 0
+    assert carrier_margin(direction=4, idle_hours=0, away_trips=0) == 4
+    assert carrier_margin(direction=12, idle_hours=0, away_trips=0) == 12
+    assert carrier_margin(direction=12, idle_hours=6, away_trips=0) == 10
+    assert carrier_margin(direction=12, idle_hours=0, away_trips=2) == 18
+    assert carrier_margin(direction=4, idle_hours=24, away_trips=0) == 0
+    assert carrier_margin(direction=30, idle_hours=0, away_trips=10) == 30
+    assert minimum_rate(10_000, 4) < minimum_rate(10_000, 12)
+    leave = minimum_rate(10_000, 12)
+    assert passes_margin(leave, 10_000, 12)
+    assert not passes_margin(leave - 1, 10_000, 12)
+    instant = 12 + INSTANT_MARGIN_EXTRA
+    ready = minimum_rate(10_000, instant)
+    assert passes_margin(ready, 10_000, instant)
+    assert not passes_margin(ready - 1, 10_000, instant)
 
 
 def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:

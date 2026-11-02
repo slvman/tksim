@@ -116,10 +116,11 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert policy.margin_lift_max_pct == 20
     assert policy.fanout_local == 5
     assert policy.fanout_panda == 3
-    assert policy.home_min_profit_pct == 10
-    assert policy.return_min_profit_pct == 5
-    assert policy.round_min_profit_pct == 10
-    assert policy.instant_accept_profit_pct == 15
+    assert not hasattr(policy, "home_min_profit_pct")
+    assert not hasattr(policy, "return_min_profit_pct")
+    assert not hasattr(policy, "round_min_profit_pct")
+    assert not hasattr(policy, "instant_accept_profit_pct")
+    assert "home_min_profit_pct =" not in scenario.path.read_text(encoding="utf-8")
     assert policy.carrier_offer_window_min == 0
     assert policy.carrier_offer_window_max == 20
     assert policy.open_dialogs_max == 10
@@ -154,6 +155,21 @@ def _policy_variant(tmp_path, old: str, new: str):
     path = tmp_path / "scenario.toml"
     path.write_text(text.replace(old, new), encoding="utf-8")
     return path
+
+
+def test_old_carrier_threshold_keys_are_ignored(tmp_path) -> None:
+    text = load_scenario().path.read_text(encoding="utf-8")
+    extra = (
+        "home_min_profit_pct = 1\n"
+        "return_min_profit_pct = 1\n"
+        "round_min_profit_pct = 1\n"
+        "instant_accept_profit_pct = 1\n"
+    )
+    path = tmp_path / "old-threshold.toml"
+    path.write_text(text.replace("fanout_panda = 3\n", "fanout_panda = 3\n" + extra), encoding="utf-8")
+    policy = load_scenario(path).policy
+    assert not hasattr(policy, "home_min_profit_pct")
+    assert not hasattr(policy, "instant_accept_profit_pct")
 
 
 def test_old_scenario_without_booking_timeouts_loads_with_defaults(tmp_path) -> None:

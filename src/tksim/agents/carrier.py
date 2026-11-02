@@ -1,21 +1,29 @@
 """ТК: свой парк, ответы на опрос, пауза и отказ.
 
-Сообщения этого агента уходят только с отправителем ТК. Чужую цену и плечо круга
-агент читает напрямую — так решение совпадает с прежним, без нового конверта.
+Сообщения этого агента уходят только с отправителем ТК. Цену своего груза и общего
+лота агент читает с груза: отдельного конверта на них нет.
 """
 
 from __future__ import annotations
 
-import math
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from tksim.agents.rules import collection_minutes, instant_take, passes_one_way, passes_round
+from tksim.agents.rules import (
+    INSTANT_MARGIN_EXTRA,
+    away_tail,
+    carrier_margin,
+    collection_minutes,
+    direction_margin,
+    minimum_rate,
+    passes_margin,
+)
 from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
 from tksim.sim.planner import TripPlan, idle_since, plan_trip
 from tksim.sim.types import LIVE_STATES, Board, Offer, _reply_text
+from tksim.world.engine import TruckRuntime
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
@@ -116,7 +124,9 @@ class CarrierAgent:
             return True
         policy = self.world.engine.scenario.policy
         cost = self.world._cost(cargo, carrier_id)
-        if cost is not None and instant_take(rate, cost, policy.instant_accept_profit_pct):
+        truck = self.world.engine.trucks[plan.truck_id]
+        margin = self._truck_margin(carrier_id, cargo, truck)
+        if cost is not None and passes_margin(rate, cost, margin + INSTANT_MARGIN_EXTRA):
             return self._ready(offer, plan)
         now = self.world.engine.clock.now
         board = self.world.boards.get(carrier_id)
@@ -193,71 +203,48 @@ class CarrierAgent:
                 return (None, plan)
         return (None, free[0])
 
-    def _one_way_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
-        company = self.world._company(carrier_id)
-        home = company.home_city
-        return passes_one_way(
-            rate,
-            cost,
-            origin_is_home=cargo.origin == home,
-            dest_is_home=cargo.dest == home,
-            home_ratio=company.policy.home_min_profit_pct,
-            return_ratio=company.policy.return_min_profit_pct,
-        )
-
-    def _rate_ok(
-        self,
-        carrier_id: str,
-        cargo: Cargo,
-        rate: float,
-        cost: float,
-        *,
-        trucks: list[str] | None = None,
-    ) -> bool:
-        """Порог ставки ТК; «круг» — только по машинам из ``trucks`` (None — любая машина ТК)."""
-        return self._one_way_ok(carrier_id, cargo, rate, cost) or self._round_ok(
-            carrier_id, cargo, rate, cost, trucks=trucks
+    def _truck_margin(self, carrier_id: str, cargo: Cargo, truck: TruckRuntime) -> float:
+        """Маржа этой машины на этом грузе: направление, простой, цепочка рейсов не домой."""
+        home = self.world._company(carrier_id).home_city
+        now = self.world.engine.clock.now
+        since = idle_since(self.world.engine, truck)
+        hours = max(0.0, (now - since).total_seconds() / 3600)
+        ordered = sorted(truck.bindings, key=lambda binding: (binding.end, binding.cargo_id))
+        away = away_tail([binding.dest for binding in ordered], home)
+        return carrier_margin(
+            direction=direction_margin(cargo.origin, cargo.dest, home),
+            idle_hours=hours,
+            away_trips=away,
         )
 
     def _rate_plans(
         self, carrier_id: str, cargo: Cargo, rate: float, cost: float, plans: list[TripPlan]
     ) -> list[TripPlan]:
-        """Планы, при которых ставка проходит порог: в один конец — любая машина, в круг — только машина с обратным рейсом."""
-        if self._one_way_ok(carrier_id, cargo, rate, cost):
-            return plans
-        return [plan for plan in plans if self._round_ok(carrier_id, cargo, rate, cost, trucks=[plan.truck_id])]
+        """Планы, у которых ставка проходит маржу именно этой машины."""
+        trucks = self.world.engine.trucks
+        return [
+            plan
+            for plan in plans
+            if passes_margin(rate, cost, self._truck_margin(carrier_id, cargo, trucks[plan.truck_id]))
+        ]
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
-        """Минимальная целая ставка, которую ТК принял бы для этого груза (та же проверка, что в _decide)."""
+        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз."""
         cost = self.world._cost(cargo, carrier_id)
         if cost is None:
             return None
-        company = self.world._company(carrier_id)
-        home = company.home_city
-        ratio = (
-            company.policy.return_min_profit_pct
-            if cargo.dest == home and cargo.origin != home
-            else company.policy.home_min_profit_pct
-        )
-        trucks = [
-            plan.truck_id
+        plans = [
+            plan
             for plan in self._ranked_plans(carrier_id, cargo)
             if not self._blocks_own(carrier_id, plan)
         ]
-        needs = [cost * (1 + ratio / 100)]
-        round_ratio = self.world.engine.scenario.policy.round_min_profit_pct
-        for _truck_id, other_rate, other_cost in self._round_legs(carrier_id, cargo, trucks=trucks):
-            needs.append((cost + other_cost) * (1 + round_ratio / 100) - other_rate)
-        candidate = max(0, math.ceil(min(needs) - 1e-6))
-        for _ in range(8):
-            if self._rate_ok(carrier_id, cargo, candidate, cost, trucks=trucks):
-                break
-            candidate += 1
-        else:
+        if not plans:
             return None
-        while candidate > 0 and self._rate_ok(carrier_id, cargo, candidate - 1, cost, trucks=trucks):
-            candidate -= 1
-        return candidate
+        trucks = self.world.engine.trucks
+        return min(
+            minimum_rate(cost, self._truck_margin(carrier_id, cargo, trucks[plan.truck_id]))
+            for plan in plans
+        )
 
     def _ready(self, offer: Offer, plan: TripPlan) -> bool:
         """«Готов»: машина названа кандидатом, но не бронируется и остаётся доступной другим планам."""
@@ -318,16 +305,18 @@ class CarrierAgent:
             return False
         carrier_id = offer.carrier_id
         cost = self.world._cost(cargo, carrier_id)
-        if cost is None or not self._rate_ok(carrier_id, cargo, offer.rate_rub, cost):
+        if cost is None:
             self._decline(offer, "low_rate")
             return True
+        ranked = self._ranked_plans(carrier_id, cargo)
         plans = [
             plan
-            for plan in self._rate_plans(carrier_id, cargo, offer.rate_rub, cost, self._ranked_plans(carrier_id, cargo))
+            for plan in self._rate_plans(carrier_id, cargo, offer.rate_rub, cost, ranked)
             if not self._blocks_own(carrier_id, plan)
         ]
         if not plans:
-            self._decline(offer, self._refusal(offer, cargo))
+            unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
+            self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
             return True
         plans.sort(key=lambda plan: plan.truck_id != offer.truck_id)
         profit = offer.rate_rub - cost
@@ -502,44 +491,6 @@ class CarrierAgent:
             and cargo.cargo_id not in self.world.deals
         ]
 
-    def _round_legs(
-        self, carrier_id: str, cargo: Cargo, *, trucks: list[str] | None = None
-    ) -> list[tuple[str, float, float]]:
-        """Встречные рейсы (машина, ставка ТК, себестоимость), с которыми груз замыкается в круг.
-
-        Плечо — последний незавершённый рейс машины: новый груз встаёт сразу за ним. Ставка плеча —
-        ставка ТК по его сделке, а не цена заказчика. Груз плеча и сделка читаются напрямую.
-        Завершённые рейсы в круг не входят.
-        """
-        now = self.world.engine.clock.now
-        legs: list[tuple[str, float, float]] = []
-        for truck in self.world._company_trucks(carrier_id):
-            if trucks is not None and truck.truck_id not in trucks:
-                continue
-            live = [binding for binding in truck.bindings if binding.end > now]
-            if not live:
-                continue
-            last = max(live, key=lambda binding: binding.end)
-            other = self.world.cargos.get(last.cargo_id)
-            deal = self.world.deals.get(last.cargo_id)
-            if other is None or other.ladder is None or deal is None or deal.carrier_rate_rub is None:
-                continue
-            if other.dest != cargo.origin or cargo.dest != other.origin:
-                continue
-            other_cost = self.world._cost(other, carrier_id)
-            if other_cost is None:
-                continue
-            legs.append((truck.truck_id, deal.carrier_rate_rub, other_cost))
-        return legs
-
-    def _round_ok(
-        self, carrier_id: str, cargo: Cargo, rate: float, cost: float, *, trucks: list[str] | None = None
-    ) -> bool:
-        return any(
-            passes_round([other_rate, rate], [other_cost, cost], self.world.engine.scenario.policy.round_min_profit_pct)
-            for _truck_id, other_rate, other_cost in self._round_legs(carrier_id, cargo, trucks=trucks)
-        )
-
     def _upsert_claim(self, cargo: Cargo, company_id: str, ready_at: datetime, truck_id: str) -> Claim:
         for index, current in enumerate(cargo.claims):
             if current.company_id == company_id:
@@ -561,7 +512,7 @@ class CarrierAgent:
             return None
         cost = self.world._cost(cargo, offer.carrier_id)
         if cost is None or not self._rate_plans(offer.carrier_id, cargo, offer.rate_rub, cost, [plan]):
-            # Встречный рейс, ради которого ТК согласилась «в круг», к брони уже завершён.
+            # Маржа машины к брони уже выше, чем была в «Готов»: цепочка рейсов не домой выросла.
             self._decline(offer, "low_rate")
             return None
         return plan

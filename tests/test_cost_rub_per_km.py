@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from test_phase1_sim import _cargo, _offer
+from tksim.agents.rules import minimum_rate
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import ScenarioError, load_scenario, scenario_path
@@ -86,8 +87,9 @@ def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path)
         sim._on_offer("ТК2", _offer(cargo, "low-2", "ТК2", 1_000), None)
         assert sim.offers["low-1"].reason == "low_rate"
         assert sim.offers["low-2"].reason == "low_rate"
-        assert sim.offers["low-1"].counter_rate_rub == round(75 * MSK_KZN_KM * 1.10)
-        assert sim.offers["low-2"].counter_rate_rub == round(80 * MSK_KZN_KM * 1.10)
+        # ТК1 выезжает из Москвы: маржа 12. ТК2 (дом Волгоград) везёт плечо мимо дома: маржа 10.
+        assert sim.offers["low-1"].counter_rate_rub == minimum_rate(75 * MSK_KZN_KM, 12)
+        assert sim.offers["low-2"].counter_rate_rub == minimum_rate(80 * MSK_KZN_KM, 10)
 
         price = 70_000.0
         own = _cargo(
@@ -104,5 +106,67 @@ def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path)
         assert (deal.kind, deal.carrier_id, deal.customer_price_rub) == ("own_fleet", "ТК1", price)
         assert sim.deal_money(own.cargo_id)[0]["cost_rub"] == 75 * MSK_KZN_KM
         assert sim.deal_money(own.cargo_id)[0]["profit_rub"] == int(price) - 75 * MSK_KZN_KM
+    finally:
+        engine.close()
+
+
+def test_truck_margin_home_is_cheaper_idle_lowers_and_chain_raises(tmp_path: Path) -> None:
+    """Домой дешевле выезда, простой снижает маржу, два рейса не домой поднимают её. Себестоимость ТК1 — 75 ₽/км."""
+    scenario = replace(load_scenario(), policy=replace(load_scenario().policy, start_trucks="home"))
+    engine = WorldEngine(scenario, seed=3, db_path=tmp_path / "margin.sqlite")
+    try:
+        sim = WorldSim(engine, GapRateProvider(), seed=3)
+        now = engine.clock.now
+        cost = 75 * MSK_KZN_KM
+        leave = _cargo(now, cargo_id="C-LEAVE", load_to=now + timedelta(days=6))
+        home = _cargo(
+            now,
+            cargo_id="C-HOME",
+            origin="kzn",
+            dest="msk",
+            origin_city_id=80,
+            dest_city_id=3611,
+            load_to=now + timedelta(days=6),
+        )
+        sim.add_cargo(leave)
+        sim.add_cargo(home)
+
+        assert sim._cost(leave, "ТК1") == cost
+        assert sim._cost(home, "ТК1") == cost
+        leave_rate = sim._min_rate("ТК1", leave)
+        home_rate = sim._min_rate("ТК1", home)
+        assert home_rate == minimum_rate(cost, 4)
+        assert leave_rate == minimum_rate(cost, 12)
+        assert home_rate < leave_rate
+
+        engine.advance_to(now + timedelta(hours=6))
+        idle_rate = sim._min_rate("ТК1", leave)
+        assert idle_rate == minimum_rate(cost, 10)
+        assert idle_rate < leave_rate
+
+        later = engine.clock.now
+        for truck in engine.trucks.values():
+            if truck.company_id != "ТК1":
+                continue
+            assert engine.assign(
+                truck.truck_id,
+                f"{truck.truck_id}-a",
+                origin="msk",
+                dest="kzn",
+                window_from=later,
+                window_to=later + timedelta(hours=1),
+            ).ok
+            assert engine.assign(
+                truck.truck_id,
+                f"{truck.truck_id}-b",
+                origin="kzn",
+                dest="sam",
+                window_from=later + timedelta(hours=1),
+                window_to=later + timedelta(hours=2),
+            ).ok
+        engine.advance_to(later + timedelta(hours=2))
+        chained = sim._min_rate("ТК1", leave)
+        assert chained == minimum_rate(cost, 18)
+        assert chained > leave_rate
     finally:
         engine.close()
