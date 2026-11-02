@@ -281,6 +281,26 @@ function throttle(fn, ms = 1000) {
   return run;
 }
 
+const RECONNECT_MS = 3000;
+const offlineEl = document.querySelector("#offline");
+
+function setOffline(offline) {
+  offlineEl.hidden = !offline;
+}
+
+/** fetch, который при обрыве связи включает баннер, а при ответе — гасит; null вместо исключения. */
+async function api(url, options) {
+  try {
+    // Без no-store браузер подставляет кэш GET, и баннер гаснет, хотя сервер уже недоступен.
+    const response = await fetch(url, { cache: "no-store", ...options });
+    setOffline(false);
+    return response;
+  } catch {
+    setOffline(true);
+    return null;
+  }
+}
+
 const eventsSoon = throttle(loadEvents);
 const dialogsSoon = throttle(loadDialogs);
 const threadSoon = throttle(() => openThreadId && threadDialog.open && loadThread(openThreadId));
@@ -839,7 +859,8 @@ async function loadEvents() {
   const params = new URLSearchParams({ limit: "80" });
   if (filterCompany.value) params.set("company", filterCompany.value);
   if (filterType.value) params.set("type", filterType.value);
-  const response = await fetch(`/api/events?${params}`);
+  const response = await api(`/api/events?${params}`);
+  if (!response || !response.ok) return;
   journalRows = await response.json();
   renderJournal();
   fillCompanyFilter();
@@ -854,15 +875,36 @@ function fillCompanyFilter() {
   );
 }
 
+/** Пересборка уничтожает сфокусированную кнопку — возвращаем фокус на ту же строку. */
+function replaceRows(list, items) {
+  const active = document.activeElement;
+  const key = active && list.contains(active) ? active.dataset.key : undefined;
+  list.replaceChildren(...items);
+  if (key === undefined) return;
+  const same = [...list.querySelectorAll("button")].find((button) => button.dataset.key === key);
+  if (same) same.focus();
+}
+
+function rowItem(key, onOpen, ...content) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish row-btn";
+  button.dataset.key = key;
+  button.append(...content);
+  button.addEventListener("click", onOpen);
+  item.append(button);
+  return item;
+}
+
 function renderJournal() {
-  journalEl.replaceChildren(
-    ...journalRows.map((row) => {
-      const item = document.createElement("li");
+  if (unchanged("journal", journalRows)) return;
+  replaceRows(
+    journalEl,
+    journalRows.map((row) => {
       const time = document.createElement("time");
       time.textContent = clockTime(row.sim_at);
-      item.append(time, document.createTextNode(cityText(row.title)));
-      item.addEventListener("click", () => openEvent(row));
-      return item;
+      return rowItem(String(row.id), () => openEvent(row), time, document.createTextNode(cityText(row.title)));
     }),
   );
 }
@@ -931,7 +973,8 @@ async function loadDialogs() {
   if (dialogCompany.value) params.set("company", dialogCompany.value);
   const cargo = dialogCargo.value.trim().toUpperCase();
   if (cargo) params.set("cargo", cargo);
-  const response = await fetch(`/api/dialogs?${params}`);
+  const response = await api(`/api/dialogs?${params}`);
+  if (!response || !response.ok) return;
   dialogRows = await response.json();
   renderDialogs();
   if (!cargo) {
@@ -944,13 +987,12 @@ async function loadDialogs() {
 }
 
 function renderDialogs() {
-  dialogsEl.replaceChildren(
-    ...dialogRows.map((row) => {
-      const item = document.createElement("li");
+  if (unchanged("dialogs", dialogRows)) return;
+  replaceRows(
+    dialogsEl,
+    dialogRows.map((row) => {
       const at = row.sim_at ? when(row.sim_at) : "—";
-      item.textContent = `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id}`;
-      item.addEventListener("click", () => openThread(row.id));
-      return item;
+      return rowItem(String(row.id), () => openThread(row.id), `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id}`);
     }),
   );
   if (!dialogRows.length) {
@@ -1002,8 +1044,8 @@ function renderChat(list, conversationId, messages, me) {
 }
 
 async function loadThread(conversationId) {
-  const response = await fetch(`/api/dialogs/${conversationId}`);
-  if (!response.ok) return;
+  const response = await api(`/api/dialogs/${conversationId}`);
+  if (!response || !response.ok) return;
   const payload = await response.json();
   const head = payload.conversation;
   openThreadId = conversationId;
@@ -1045,8 +1087,8 @@ function pollsBlock(card, open) {
 }
 
 async function loadCargo(cargoId) {
-  const response = await fetch(`/api/cargos/${cargoId}`);
-  if (!response.ok) return;
+  const response = await api(`/api/cargos/${cargoId}`);
+  if (!response || !response.ok) return;
   const card = await response.json();
   const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
@@ -1095,12 +1137,12 @@ async function openCargo(cargoId) {
 }
 
 async function postJson(url, body) {
-  const response = await fetch(url, {
+  const response = await api(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : "{}",
   });
-  if (!response.ok) return null;
+  if (!response || !response.ok) return null;
   return response.json();
 }
 
@@ -1195,10 +1237,31 @@ function frame() {
 }
 requestAnimationFrame(frame);
 
-fetch("/api/state")
-  .then((response) => response.json())
-  .then((payload) => {
-    applySnapshot(payload);
-    const source = new EventSource("/api/stream");
-    source.onmessage = (event) => applySnapshot(JSON.parse(event.data), true);
-  });
+function openStream() {
+  const source = new EventSource("/api/stream");
+  source.onopen = () => setOffline(false);
+  source.onmessage = (event) => {
+    setOffline(false);
+    applySnapshot(JSON.parse(event.data), true);
+  };
+  source.onerror = () => {
+    setOffline(true);
+    // Пока поток в CONNECTING, EventSource переподключается сам. Закрытый (не 200) открываем заново.
+    if (source.readyState !== EventSource.CLOSED) return;
+    source.onerror = () => setOffline(true);
+    setTimeout(openStream, RECONNECT_MS);
+  };
+}
+
+async function connect() {
+  const response = await api("/api/state");
+  if (!response || !response.ok) {
+    setOffline(true);
+    setTimeout(connect, RECONNECT_MS);
+    return;
+  }
+  applySnapshot(await response.json());
+  openStream();
+}
+
+connect();

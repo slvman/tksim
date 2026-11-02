@@ -78,6 +78,7 @@ const moneySummaryEl = document.querySelector("#money-summary");
 const moneyHistoryEl = document.querySelector("#money-history");
 const journalEl = document.querySelector("#journal");
 const dialogsEl = document.querySelector("#dialogs");
+const offlineEl = document.querySelector("#offline");
 const filterType = document.querySelector("#filter-type");
 const dialog = document.querySelector("#event-dialog");
 const threadDialog = document.querySelector("#thread-dialog");
@@ -174,8 +175,31 @@ function throttle(fn, ms = 1000) {
   return run;
 }
 
+const RECONNECT_MS = 3000;
+
+function setOffline(offline) {
+  offlineEl.hidden = !offline;
+}
+
+/** fetch, который при обрыве связи включает баннер, а при ответе — гасит; null вместо исключения. */
+async function api(url, options) {
+  try {
+    // Без no-store браузер подставляет кэш GET, и баннер гаснет, хотя сервер уже недоступен.
+    const response = await fetch(url, { cache: "no-store", ...options });
+    setOffline(false);
+    return response;
+  } catch {
+    setOffline(true);
+    return null;
+  }
+}
+
 async function refresh() {
-  const response = await fetch(`/api/companies/${encodeURIComponent(companyId)}`);
+  const response = await api(`/api/companies/${encodeURIComponent(companyId)}`);
+  if (!response) {
+    setTimeout(() => refreshSoon(true), RECONNECT_MS);
+    return;
+  }
   if (!response.ok) {
     headEl.textContent = "Компания не найдена";
     return;
@@ -341,35 +365,55 @@ function renderAll() {
   renderDialogs();
 }
 
+const renderSigs = new Map();
+function unchanged(key, value) {
+  const sig = JSON.stringify(value);
+  if (renderSigs.get(key) === sig) return true;
+  renderSigs.set(key, sig);
+  return false;
+}
+
+/** Пересборка уничтожает сфокусированную кнопку — возвращаем фокус на ту же строку. */
+function replaceRows(list, items) {
+  const active = document.activeElement;
+  const key = active && list.contains(active) ? active.dataset.key : undefined;
+  list.replaceChildren(...items);
+  if (key === undefined) return;
+  const same = [...list.querySelectorAll("button")].find((button) => button.dataset.key === key);
+  if (same) same.focus();
+}
+
+function rowButton(key, text, onOpen) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "linkish row-btn";
+  button.dataset.key = String(key);
+  button.textContent = text;
+  button.addEventListener("click", onOpen);
+  item.append(button);
+  return item;
+}
+
 function renderJournal() {
   const kind = filterType.value;
   const rows = payload.events.filter((row) => !kind || row.type === kind);
-  journalEl.replaceChildren(
-    ...rows.map((row) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "linkish";
-      button.textContent = `${clockTime(row.sim_at)} ${cityText(row.title)}`;
-      button.addEventListener("click", () => openEvent(row));
-      item.append(button);
-      return item;
-    }),
+  if (unchanged("journal", [kind, rows])) return;
+  replaceRows(
+    journalEl,
+    rows.map((row) => rowButton(row.id, `${clockTime(row.sim_at)} ${cityText(row.title)}`, () => openEvent(row))),
   );
 }
 
 function renderDialogs() {
-  dialogsEl.replaceChildren(
-    ...payload.dialogs.map((row) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "linkish";
-      button.textContent = `${when(row.sim_at)} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`;
-      button.addEventListener("click", () => openThread(row.id));
-      item.append(button);
-      return item;
-    }),
+  if (unchanged("dialogs", payload.dialogs)) return;
+  replaceRows(
+    dialogsEl,
+    payload.dialogs.map((row) => rowButton(
+      row.id,
+      `${when(row.sim_at)} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`,
+      () => openThread(row.id),
+    )),
   );
 }
 
@@ -450,8 +494,8 @@ function renderChat(list, conversationId, messages, me) {
 
 async function openThread(id) {
   openThreadId = id;
-  const response = await fetch(`/api/dialogs/${encodeURIComponent(id)}`);
-  if (!response.ok) return;
+  const response = await api(`/api/dialogs/${encodeURIComponent(id)}`);
+  if (!response || !response.ok) return;
   const detail = await response.json();
   const head = detail.conversation;
   document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
@@ -489,8 +533,8 @@ function pollsBlock(card, open) {
 async function loadCargo(cargoId) {
   const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
-  const response = await fetch(`/api/cargos/${encodeURIComponent(cargoId)}`);
-  if (!response.ok) return false;
+  const response = await api(`/api/cargos/${encodeURIComponent(cargoId)}`);
+  if (!response || !response.ok) return false;
   const card = await response.json();
   document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · видимость ${card.visibility.join(", ")}`;
@@ -554,11 +598,26 @@ const refreshSoon = throttle(refresh);
 const threadSoon = throttle(() => openThreadId && threadDialog.open && openThread(openThreadId));
 const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
 
-const stream = new EventSource("/api/stream");
-stream.onmessage = () => {
-  refreshSoon();
-  if (openThreadId && threadDialog.open) threadSoon();
-  if (openCargoId && cargoDialog.open) cargoSoon();
-};
+function attachStream() {
+  stream = new EventSource("/api/stream");
+  const source = stream;
+  stream.onopen = () => setOffline(false);
+  stream.onmessage = () => {
+    setOffline(false);
+    refreshSoon();
+    if (openThreadId && threadDialog.open) threadSoon();
+    if (openCargoId && cargoDialog.open) cargoSoon();
+  };
+  stream.onerror = () => {
+    setOffline(true);
+    // Пока поток в CONNECTING, EventSource переподключается сам. Закрытый (не 200) открываем заново.
+    if (source.readyState !== EventSource.CLOSED) return;
+    source.onerror = () => setOffline(true);
+    setTimeout(attachStream, RECONNECT_MS);
+  };
+}
+
+let stream;
+attachStream();
 
 refreshSoon();
