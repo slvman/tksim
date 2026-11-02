@@ -212,6 +212,8 @@ async function refresh() {
 function renderAll() {
   const company = payload.company;
   document.title = `tksim · ${company.name}`;
+  const settingsLink = document.querySelector("#company-settings");
+  if (settingsLink) settingsLink.href = `/company/${encodeURIComponent(companyId)}/settings`;
   headEl.replaceChildren();
   const swatch = document.createElement("i");
   swatch.className = "swatch";

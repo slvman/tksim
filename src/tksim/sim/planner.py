@@ -66,7 +66,7 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
 
 def _free_slot(engine: WorldEngine, truck: TruckRuntime) -> tuple[str, datetime] | None:
     now = engine.clock.now
-    if sum(1 for binding in truck.bindings if binding.end > now) >= 2:
+    if sum(1 for binding in truck.bindings if binding.end > now) >= engine.scenario.find_company(truck.company_id).policy.max_open_trips:
         return None
     if not truck.bindings:
         return truck.city, now

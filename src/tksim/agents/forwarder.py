@@ -383,7 +383,8 @@ class ForwarderAgent:
         )
 
     def _targets(self, forwarder_id: str, cargo: Cargo) -> list[str]:
-        policy = self.world.engine.scenario.policy
+        system = self.world.engine.scenario.policy
+        own = self.world._company(forwarder_id).policy
         carriers = [company.company_id for company in self.world._carriers_companies()]
         carriers.sort(key=lambda carrier_id: (-self.world._score(carrier_id), self.world.ratings[carrier_id].accepted, carrier_id))
         if not carriers:
@@ -391,13 +392,13 @@ class ForwarderAgent:
         start = self.world.rotation % len(carriers)
         self.world.rotation += 1
         ordered = carriers[start:] + carriers[:start]
-        slots = policy.open_dialogs_max - self.world.bus.open_count(forwarder_id)
-        limit = policy.fanout_local
+        slots = system.open_dialogs_max - self.world.bus.open_count(forwarder_id)
+        limit = own.fanout_local
         chosen: list[str] = []
         for carrier_id in ordered:
             if len(chosen) >= limit or len(chosen) >= slots:
                 break
-            if self.world.bus.open_count(carrier_id) >= policy.open_dialogs_max:
+            if self.world.bus.open_count(carrier_id) >= system.open_dialogs_max:
                 continue
             chosen.append(carrier_id)
         return chosen

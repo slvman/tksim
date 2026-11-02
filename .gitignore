@@ -13,3 +13,5 @@ dist/
 secrets.toml
 system_settings.json
 system_settings.json.tmp
+company_settings.json
+company_settings.json.tmp

@@ -37,9 +37,15 @@ def create_app(
     seed: int = 4,
     autostart: bool = True,
     settings_path: Path | None = None,
+    company_settings_path: Path | None = None,
 ) -> FastAPI:
     path = db_path or Path(tempfile.gettempdir()) / "tksim-live.sqlite"
-    session = LiveSession(path, seed=seed, settings_path=settings_path)
+    session = LiveSession(
+        path,
+        seed=seed,
+        settings_path=settings_path,
+        company_settings_path=company_settings_path,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -64,6 +70,16 @@ def create_app(
     @app.get("/settings")
     def settings_page() -> FileResponse:
         return FileResponse(STATIC / "settings.html")
+
+    @app.get("/settings/companies")
+    def company_settings_index() -> FileResponse:
+        return FileResponse(STATIC / "company-settings.html")
+
+    @app.get("/company/{company_id}/settings")
+    def company_settings_page(company_id: str) -> FileResponse:
+        if session.company_settings(company_id) is None:
+            raise HTTPException(status_code=404, detail="company not found")
+        return FileResponse(STATIC / "company-settings.html")
 
     @app.get("/company/{company_id}")
     def company_page(company_id: str) -> FileResponse:
@@ -112,6 +128,26 @@ def create_app(
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
             return session.update_system(payload)
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/companies/{company_id}/settings")
+    def read_company_settings(company_id: str) -> dict[str, Any]:
+        payload = session.company_settings(company_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="company not found")
+        return payload
+
+    @app.post("/api/companies/{company_id}/settings")
+    async def write_company_settings(company_id: str, request: Request) -> dict[str, Any]:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
+        try:
+            return session.update_company(company_id, payload)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="company not found") from exc
         except SettingsError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

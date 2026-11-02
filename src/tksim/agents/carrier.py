@@ -124,7 +124,7 @@ class CarrierAgent:
         if plan is None:
             self._decline(offer, reason or "no_truck")
             return True
-        policy = self.world.engine.scenario.policy
+        policy = self.world._company(carrier_id).policy
         cost = self.world._cost(cargo, carrier_id)
         truck = self.world.engine.trucks[plan.truck_id]
         margin = self._truck_margin(carrier_id, cargo, truck)
@@ -435,7 +435,7 @@ class CarrierAgent:
             return False
         if offer.stall_until is not None:
             return False
-        policy = self.world.engine.scenario.policy
+        policy = self.world._company(carrier_id).policy
         seconds = self.world._deadline(policy.carrier_stall_max_min, policy.carrier_stall_floor_real_s)
         offer.stall_until = self.world.engine.clock.now + timedelta(seconds=seconds)
         self.world.stalled.add(offer.offer_id)

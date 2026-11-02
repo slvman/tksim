@@ -207,7 +207,10 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert scenario.night_end.strftime("%H:%M") == "05:00"
         assert scenario.policy.open_dialogs_max == 7
         assert scenario.policy.start_trucks == "home"
-        assert all(company.policy is scenario.policy for company in scenario.companies)
+        assert all(
+            company.policy.open_dialogs_max == 7 and company.policy.start_trucks == "home"
+            for company in scenario.companies
+        )
         assert scenario.cargo.carrier_per_day == 2.5
         assert scenario.cargo.forwarder_per_day == 0.5
         assert scenario.cargo.shared_per_day == 3

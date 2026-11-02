@@ -12,7 +12,7 @@ from datetime import time
 from pathlib import Path
 from typing import Any, cast
 
-from tksim.scenario import START_TRUCKS, Scenario, scenario_path
+from tksim.scenario import START_TRUCKS, Policy, Scenario, scenario_path
 
 JOURNAL_QUERY_LIMIT = 80
 JOURNAL_LIMIT = 100
@@ -235,14 +235,21 @@ def write_system_settings(path: Path, settings: SystemSettings) -> None:
     temporary.replace(path)
 
 
-def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scenario:
-    """Новый замороженный сценарий. У каждой компании та же Policy, что у сценария."""
-    policy = replace(
-        scenario.policy,
+def _with_system_policy(policy: Policy, settings: SystemSettings) -> Policy:
+    """Только поля страницы системы. Маржа и окна компании остаются при ней."""
+    return replace(
+        policy,
         open_dialogs_max=settings.open_dialogs_max,
         start_trucks=settings.start_trucks,
     )
-    companies = tuple(replace(company, policy=policy) for company in scenario.companies)
+
+
+def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scenario:
+    """Новый замороженный сценарий. Лимит диалогов и расстановка машин — у всех, остальная политика компании не сбрасывается."""
+    policy = _with_system_policy(scenario.policy, settings)
+    companies = tuple(
+        replace(company, policy=_with_system_policy(company.policy, settings)) for company in scenario.companies
+    )
     cargo = replace(
         scenario.cargo,
         carrier_per_day=settings.carrier_per_day,
