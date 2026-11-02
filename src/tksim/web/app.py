@@ -12,6 +12,7 @@ import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -60,26 +61,27 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         return FileResponse(STATIC / "company.html")
 
     @app.get("/health")
-    def health() -> dict:
+    def health() -> dict[str, Any]:
         return {"ok": True}
 
     @app.get("/api/state")
-    def state() -> dict:
+    def state() -> dict[str, Any]:
         return session.snapshot()
 
     @app.get("/api/companies")
-    def companies() -> list[dict]:
-        return session.snapshot()["companies"]
+    def companies() -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = session.snapshot()["companies"]
+        return rows
 
     @app.get("/api/companies/{company_id}")
-    def company(company_id: str) -> dict:
+    def company(company_id: str) -> dict[str, Any]:
         payload = session.company(company_id)
         if payload is None:
             raise HTTPException(status_code=404, detail="company not found")
         return payload
 
     @app.get("/api/events")
-    def events(company: str | None = None, type: str | None = None, limit: int = 100) -> list[dict]:
+    def events(company: str | None = None, type: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         return session.events(company=company or None, kind=type or None, limit=max(1, min(limit, 500)))
 
     @app.get("/api/dialogs")
@@ -87,7 +89,7 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         company: str | None = None,
         cargo: str | None = None,
         with_deal: bool = False,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         return session.dialogs(
             company=company or None,
             cargo=cargo or None,
@@ -95,14 +97,14 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         )
 
     @app.get("/api/dialogs/{conversation_id}")
-    def dialog(conversation_id: str) -> dict:
+    def dialog(conversation_id: str) -> dict[str, Any]:
         payload = session.dialog(conversation_id)
         if payload is None:
             raise HTTPException(status_code=404, detail="dialog not found")
         return payload
 
     @app.get("/api/cargos/{cargo_id}")
-    def cargo(cargo_id: str) -> dict:
+    def cargo(cargo_id: str) -> dict[str, Any]:
         payload = session.cargo(cargo_id)
         if payload is None:
             raise HTTPException(status_code=404, detail="cargo not found")
@@ -132,25 +134,28 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         )
 
     @app.post("/api/sim/speed")
-    def speed(body: SpeedIn) -> dict:
+    def speed(body: SpeedIn) -> dict[str, Any]:
         try:
             session.set_speed(body.accel)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return session.snapshot()["clock"]
+        clock: dict[str, Any] = session.snapshot()["clock"]
+        return clock
 
     @app.post("/api/sim/pause")
-    def pause() -> dict:
+    def pause() -> dict[str, Any]:
         session.pause()
-        return session.snapshot()["clock"]
+        clock: dict[str, Any] = session.snapshot()["clock"]
+        return clock
 
     @app.post("/api/sim/resume")
-    def resume() -> dict:
+    def resume() -> dict[str, Any]:
         session.resume()
-        return session.snapshot()["clock"]
+        clock: dict[str, Any] = session.snapshot()["clock"]
+        return clock
 
     @app.post("/api/sim/step")
-    def step() -> dict:
+    def step() -> dict[str, Any]:
         try:
             session.step()
             payload = session.snapshot()
@@ -161,7 +166,7 @@ def create_app(*, db_path: Path | None = None, seed: int = 4, autostart: bool = 
         return payload
 
     @app.post("/api/sim/reset")
-    def reset() -> dict:
+    def reset() -> dict[str, Any]:
         session.reset()
         payload = session.snapshot()
         session.publish(payload)
@@ -189,5 +194,5 @@ async def _loop(session: LiveSession) -> None:
         published = time.monotonic()
 
 
-def _frame(payload: dict) -> str:
+def _frame(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"

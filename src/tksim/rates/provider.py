@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from tksim.rates.quote import LADDER_TONNAGE_T, RateQuote, gap_quote, parse_average_prices
 
@@ -32,7 +33,7 @@ class GapRateProvider(RateProvider):
         )
 
 
-def average_prices_payload(*, from_city_id: int, to_city_id: int, body_type: str) -> dict:
+def average_prices_payload(*, from_city_id: int, to_city_id: int, body_type: str) -> dict[str, Any]:
     """Тело POST /priceline/license/v1/average_prices. Тоннаж только 20, без НДС."""
     return {
         "From": {"CityId": from_city_id},
@@ -45,7 +46,7 @@ def average_prices_payload(*, from_city_id: int, to_city_id: int, body_type: str
 
 
 class FixtureRateProvider(RateProvider):
-    def __init__(self, document: dict) -> None:
+    def __init__(self, document: dict[str, Any]) -> None:
         if document.get("demo") is not True:
             raise ValueError("rate fixture must be marked demo")
         if document.get("source") != "average_prices":
@@ -55,7 +56,7 @@ class FixtureRateProvider(RateProvider):
         self.demo = True
         self.captured_on = None
         self._body = str(document.get("body_type") or "tent")
-        self._rows: dict[tuple[int, int], dict] = {}
+        self._rows: dict[tuple[int, int], dict[str, Any]] = {}
         for row in document["lanes"]:
             key = (int(row["from_city_id"]), int(row["to_city_id"]))
             self._rows[key] = row

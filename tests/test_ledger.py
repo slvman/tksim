@@ -10,9 +10,9 @@ from tksim.cargo.model import Cargo
 from tksim.ledger import deal_profit_lines
 from tksim.money import rubles
 from tksim.rates.provider import FixtureRateProvider
+from tksim.scenario import Scenario
 from tksim.sim.runner import Deal, WorldSim
 from tksim.world.engine import WorldEngine
-from tksim.scenario import Scenario
 
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
 

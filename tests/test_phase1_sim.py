@@ -7,12 +7,12 @@ from pathlib import Path
 from tksim.cargo.ladder import Ladder
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import FixtureRateProvider, GapRateProvider
+from tksim.scenario import Scenario
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import Negotiation, WorldSim
 from tksim.world.engine import WorldEngine
 from tksim.world.movement import add_movement, is_night, movement_seconds
 from tksim.world.routing import arrive_at
-from tksim.scenario import Scenario
 
 
 def _cargo(now, **overrides) -> Cargo:
