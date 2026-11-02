@@ -71,6 +71,18 @@ button.is-on, button.pause.is-paused {
   font-weight: 600;
 }
 .sim-error[hidden] { display: none; }
+.offline {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--amber);
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.offline[hidden] { display: none; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .board {
@@ -273,11 +285,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   margin-left: auto;
 }
 
-#journal li {
-  cursor: pointer;
-}
 #journal li:hover, #dialogs li:hover { background: var(--panel-2); }
 #journal time { color: var(--muted); margin-right: 6px; }
+#journal .row-btn, #dialogs .row-btn { display: block; width: 100%; color: var(--text); }
+.row-btn:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
 
 .leaflet-div-icon {
   background: transparent;
@@ -318,7 +329,17 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .city-tip { font-size: 12px; line-height: 1.4; white-space: nowrap; }
 .city-tip b { display: block; margin-top: 2px; }
 .city-tip b:first-child { margin-top: 0; }
-.city-tip .is-zero { color: #8a96a3; }
+.city-tip .is-zero { color: var(--muted); }
+.leaflet-tooltip.city-tip {
+  background: var(--ink);
+  color: var(--text);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.leaflet-tooltip-top.city-tip::before { border-top-color: var(--ink); }
+.leaflet-tooltip-bottom.city-tip::before { border-bottom-color: var(--ink); }
+.leaflet-tooltip-left.city-tip::before { border-left-color: var(--ink); }
+.leaflet-tooltip-right.city-tip::before { border-right-color: var(--ink); }
 .city-name {
   margin-top: 2px;
   color: var(--ink);
@@ -350,7 +371,6 @@ dialog.sheet {
 }
 
 #dialogs li, #cargo-events li { padding: 6px 2px; border-top: 1px solid var(--line); }
-#dialogs li { cursor: pointer; }
 #cargo-events li:hover { background: var(--panel-2); }
 #cargo-events .cargo-round summary { cursor: pointer; width: fit-content; outline: none; }
 #cargo-events .cargo-round summary:hover, #cargo-events .cargo-round summary:focus-visible { color: var(--amber); }
