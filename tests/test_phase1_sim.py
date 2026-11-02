@@ -359,7 +359,7 @@ def test_duplicate_offer_and_bad_envelope_do_not_move_the_world(engine: WorldEng
     )
     assert sim._read_inbox("ТК1")
     assert sim.ratings["ТК1"].requests == 1
-    sim.bus.messages["m-1"].acked = False
+    sim.bus.redeliver("m-1")
     sim._read_inbox("ТК1")
     assert sim.ratings["ТК1"].requests == 1
     sim.bus.send(
