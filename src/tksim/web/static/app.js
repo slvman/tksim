@@ -466,12 +466,59 @@ function geoAspect(bounds) {
 }
 
 function applyMapLimits(cities) {
-  // maxBounds чуть шире fit-кадра — нельзя уехать к Балтике/Чёрному морю.
-  const limit = citiesFrame(cities, 0.05);
-  map.setMaxBounds(limit);
-  if (tiles.setBounds) tiles.setBounds(limit);
+  // Лимит снимается до fit и ставится после (lockMapLimits): иначе setView
+  // центрирует кадр по maxBounds и съедает padding под подписи крайних городов.
+  map.setMaxBounds(null);
   // Fit строго по маркерам; место под подписи даёт pixel-padding в fitBounds.
   return cityBoundsOf(cities);
+}
+
+function lockMapLimits(cities) {
+  // maxBounds чуть шире fit-кадра — нельзя уехать к Балтике/Чёрному морю.
+  const limit = map.getBounds().extend(citiesFrame(cities, 0.05)).pad(0.02);
+  map.setMaxBounds(limit);
+  if (tiles.setBounds) tiles.setBounds(limit);
+}
+
+/** Насколько бейджи и подписи городов вылезают за край карты (с отступом edge), px. */
+function pinOverflow(edge) {
+  const box = map.getContainer().getBoundingClientRect();
+  const out = { left: 0, top: 0, right: 0, bottom: 0 };
+  for (const marker of cityMarkers.values()) {
+    const pin = marker.getElement();
+    if (!pin) continue;
+    for (const part of pin.querySelectorAll(".city-count, .city-name")) {
+      const r = part.getBoundingClientRect();
+      out.left = Math.max(out.left, box.left + edge - r.left);
+      out.top = Math.max(out.top, box.top + edge - r.top);
+      out.right = Math.max(out.right, r.right - (box.right - edge));
+      out.bottom = Math.max(out.bottom, r.bottom - (box.bottom - edge));
+    }
+  }
+  return out;
+}
+
+/**
+ * fitBounds по городам с padding под реальные размеры бейджей и подписей:
+ * «Нижний Новгород» шире иконки 80 px, ширина бейджа зависит от чисел.
+ */
+const PIN_EDGE = 6;
+// Только растёт: повторный fit с прежним padding не гоняет зум туда-обратно,
+// иначе Leaflet пересоздаёт тайлы и карта мигает при каждом resize.
+const pinPad = { tl: [PIN_EDGE, PIN_EDGE], br: [PIN_EDGE, PIN_EDGE] };
+
+function fitFrame(frame, cities) {
+  const { tl, br } = pinPad;
+  for (let pass = 0; pass < 4; pass += 1) {
+    map.fitBounds(frame, { paddingTopLeft: tl, paddingBottomRight: br, maxZoom: 9, animate: false });
+    const out = pinOverflow(PIN_EDGE);
+    if (Math.max(out.left, out.top, out.right, out.bottom) < 1) break;
+    tl[0] += Math.ceil(out.left);
+    tl[1] += Math.ceil(out.top);
+    br[0] += Math.ceil(out.right);
+    br[1] += Math.ceil(out.bottom);
+  }
+  lockMapLimits(cities);
 }
 
 /** Высота блока всех компаний (по 2 в ряд) по натуральному scrollHeight. */
@@ -539,16 +586,9 @@ function sizeMapForCities(cities) {
 function fitCities(cities) {
   const frame = sizeMapForCities(cities);
   if (!frame) return;
-  // Минимальный padding в px — подписи у Краснодара/Самары/Ярославля не режутся.
-  const pad = {
-    paddingTopLeft: [22, 24],
-    paddingBottomRight: [22, 32],
-    maxZoom: 9,
-    animate: false,
-  };
   requestAnimationFrame(() => {
     map.invalidateSize({ pan: false });
-    map.fitBounds(frame, pad);
+    fitFrame(frame, cities);
     requestAnimationFrame(() => {
       // Если 5-я строка компаний всё ещё ниже низа колонки — ещё ужать карту.
       const column = document.querySelector(".map-column");
@@ -568,7 +608,7 @@ function fitCities(cities) {
         }
       }
       map.invalidateSize({ pan: false });
-      map.fitBounds(frame, pad);
+      fitFrame(frame, cities);
     });
   });
 }
