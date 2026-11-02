@@ -1,0 +1,144 @@
+"""Общие записи прогона: предложение, переговоры, сделка, сводка."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from tksim.labels import label
+
+_MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+
+# Предложение живо, пока по нему не заключена сделка, не было отказа и снятия.
+LIVE_STATES = frozenset({"ready", "proposed", "agreed"})
+
+
+def _money(value: float) -> str:
+    return f"{round(value):,}".replace(",", "\u00a0")
+
+
+def _when(value: str | None) -> str | None:
+    if not value:
+        return None
+    moment = datetime.fromisoformat(value)
+    return f"{moment.day} {_MONTHS[moment.month - 1]} {moment:%H:%M}"
+
+
+def _reply_text(offer: Offer, kind: str, fields: dict[str, Any]) -> str:
+    if kind == "ready":
+        pickup = _when(fields.get("eta_pickup"))
+        text = f"Готов, машина {fields.get('truck_id')}"
+        return f"{text}, подача {pickup}." if pickup else f"{text}."
+    if kind == "deal_confirm":
+        return "Подтверждаю перевозку."
+    if kind == "decline":
+        text = f"Отказ: {label(fields.get('reason'))}."
+        if fields.get("reason") == "low_rate" and fields.get("min_rate_rub") is not None:
+            text += f" Готов от {_money(fields['min_rate_rub'])} ₽."
+        return text
+    if kind == "scheduled":
+        return f"Рейс назначен, сделка {fields.get('deal_id')}."
+    return kind
+
+
+@dataclass
+class Offer:
+    """Опрос экспедитора и ответы ТК по одному грузу.
+
+    Состояния: sent (опрос у ТК) → ready (ТК готово, машина-кандидат без брони) →
+    proposed (экспедитор предложил сделку) → agreed (ТК подтвердило перевозку) →
+    confirmed (машина забронирована, сделка). Боковые исходы: declined, released.
+    """
+
+    offer_id: str
+    cargo_id: str
+    forwarder_id: str
+    carrier_id: str
+    round: int
+    rate_rub: float
+    state: str
+    reason: str | None = None
+    truck_id: str | None = None
+    eta: datetime | None = None
+    conversation_id: str | None = None
+    counter_rate_rub: int | None = None
+    ready_at: datetime | None = None
+    stall_until: datetime | None = None
+
+
+@dataclass
+class Negotiation:
+    forwarder_id: str
+    margin_pct: float
+    round: int = 0
+    collect_until: datetime | None = None
+    offered: dict[str, str] = field(default_factory=dict)
+    next_round_at: datetime | None = None
+    chosen: str | None = None
+    pending_cut: bool = False
+    countered: set[str] = field(default_factory=set)
+    counters: dict[str, int] = field(default_factory=dict)
+    proposed: list[str] = field(default_factory=list)
+    deal_wait_until: datetime | None = None
+
+
+@dataclass
+class Board:
+    """Одно окно сбора на ТК. Длительность кидается с первым оффером пачки."""
+
+    until: datetime
+    offer_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Deal:
+    deal_id: str
+    cargo_id: str
+    kind: str
+    customer_id: str
+    carrier_id: str
+    truck_id: str
+    offer_id: str | None
+    customer_price_rub: float | None
+    carrier_rate_rub: float | None
+    vat_basis: str
+    created_at: datetime
+
+
+@dataclass
+class Rating:
+    """Рейтинг ТК для экспедиторов: запросы и «Готов» считаются по грузам, а не по сообщениям раундов."""
+
+    asked: set[str] = field(default_factory=set)
+    ready: set[str] = field(default_factory=set)
+    deliveries: int = 0
+
+    @property
+    def requests(self) -> int:
+        return len(self.asked)
+
+    @property
+    def accepted(self) -> int:
+        return len(self.ready)
+
+
+@dataclass(frozen=True, slots=True)
+class PriceRaise:
+    cargo_id: str
+    previous_rub: float
+    price_rub: float
+    sim_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    created: int
+    delivered: int
+    expired: int
+    open: int
+    loaded_km: int
+    empty_km: int
+    empty_share: float
+    utilization: float
+
