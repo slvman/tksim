@@ -79,6 +79,7 @@ const speedsEl = document.querySelector("#speeds");
 const pauseBtn = document.querySelector("#pause");
 const stepBtn = document.querySelector("#step");
 const resetBtn = document.querySelector("#reset");
+const simErrorEl = document.querySelector("#sim-error");
 const companiesEl = document.querySelector("#companies");
 
 const journalEl = document.querySelector("#journal");
@@ -283,7 +284,20 @@ const dialogsSoon = throttle(loadDialogs);
 const threadSoon = throttle(() => openThreadId && threadDialog.open && loadThread(openThreadId));
 const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
 
+function renderError(error) {
+  simErrorEl.hidden = !error;
+  simErrorEl.textContent = error ? `Симуляция остановлена, нужен сброс · ${error}` : "";
+  simErrorEl.title = error || "";
+  pauseBtn.disabled = Boolean(error);
+  stepBtn.disabled = Boolean(error);
+}
+
 function applySnapshot(next, live = false) {
+  renderError(next.error);
+  if (!next.clock) {
+    if (state) state.clock = { ...state.clock, paused: true };
+    return;
+  }
   const previousNow = state ? state.clock.sim_now : null;
   state = next;
   if (previousNow !== next.clock.sim_now) anchorPerf = performance.now();
