@@ -247,7 +247,7 @@ def _contested(engine: WorldEngine):
     )
     sim.add_cargo(rich)
     sim.add_cargo(cheap)
-    a = _ready_offer(sim, rich, "a", "ТК1", "Эксп1", 11_900)
+    a = _ready_offer(sim, rich, "a", "ТК1", "Эксп1", 20_000)
     b = _ready_offer(sim, cheap, "b", "ТК1", "Эксп2", 11_600)
     assert a.truck_id == b.truck_id == "ТК1-1"
     neg_a = _negotiation(sim, rich, "Эксп1", {"ТК1": "a"})
@@ -307,14 +307,14 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
     rival_y = _cargo(now, cargo_id="C-Y", owner_company_id="Эксп2", visibility=(), origin="vlg", dest="rnd")
     sim.add_cargo(cargo)
     sim.add_cargo(rival_y)
-    y = _ready_offer(sim, rival_y, "y", "ТК2", "Эксп2", 12_500)
-    x2 = _ready_offer(sim, cargo, "x2", "ТК2", "Эксп1", 11_500)
+    y = _ready_offer(sim, rival_y, "y", "ТК2", "Эксп2", 22_000)
+    x2 = _ready_offer(sim, cargo, "x2", "ТК2", "Эксп1", 17_000)
     z = None
     if both_stall:
         rival_z = _cargo(now, cargo_id="C-Z", owner_company_id="Эксп3", visibility=(), dest="yar")
         sim.add_cargo(rival_z)
-        z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 12_500)
-    x1 = _ready_offer(sim, cargo, "x1", "ТК1", "Эксп1", 11_500)
+        z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 22_000)
+    x1 = _ready_offer(sim, cargo, "x1", "ТК1", "Эксп1", 17_000)
     assert x2.truck_id == y.truck_id
     negotiation = _negotiation(sim, cargo, "Эксп1", {"ТК2": "x2", "ТК1": "x1"})
     assert sim._advance_negotiation("Эксп1", cargo, negotiation)
