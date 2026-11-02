@@ -138,6 +138,14 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (1, 3)
     assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 4)
     assert scenario.cargo.expire_days == 2
+    assert {company.company_id: company.fixed_cost_rub_per_month for company in scenario.companies} == {
+        "Эксп1": 600_000,
+        "ТК1": 600_000,
+        "Эксп2": 600_000,
+        "ТК2": 600_000,
+        "Эксп3": 600_000,
+        "ТК3": 600_000,
+    }
 
 
 def test_scenario_file_has_no_secrets_and_hash_is_stable() -> None:

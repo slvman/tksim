@@ -166,6 +166,8 @@ demand_weight = 2
 # Эксп3 — Нижний Новгород, ТК3 — Казань.
 # Машины ТК порождаются из [fleet]: по 5 тент 20 т в домашнем городе. У экспедиторов флота нет.
 # cost_rub_per_km — себестоимость ТК, ₽/км. На рейс: это число × километры плеча сценария.
+# fixed_cost_rub_per_month — фиксированные расходы компании, ₽ за календарный месяц МСК.
+# От рейсов не зависят. В сценарии у каждой компании 600 000.
 
 [[company]]
 id = "Эксп1"
@@ -173,6 +175,7 @@ kind = "forwarder"
 name = "Эксп1"
 color = "#4C78A8"
 home = "msk"
+fixed_cost_rub_per_month = 600000
 
 [[company]]
 id = "ТК1"
@@ -181,6 +184,7 @@ name = "ТК1"
 color = "#F58518"
 home = "msk"
 cost_rub_per_km = 75
+fixed_cost_rub_per_month = 600000
 
 [[company]]
 id = "Эксп2"
@@ -188,6 +192,7 @@ kind = "forwarder"
 name = "Эксп2"
 color = "#54A24B"
 home = "yar"
+fixed_cost_rub_per_month = 600000
 
 [[company]]
 id = "ТК2"
@@ -196,6 +201,7 @@ name = "ТК2"
 color = "#E45756"
 home = "vlg"
 cost_rub_per_km = 77
+fixed_cost_rub_per_month = 600000
 
 [[company]]
 id = "Эксп3"
@@ -203,6 +209,7 @@ kind = "forwarder"
 name = "Эксп3"
 color = "#72B7B2"
 home = "nnov"
+fixed_cost_rub_per_month = 600000
 
 [[company]]
 id = "ТК3"
@@ -211,6 +218,7 @@ name = "ТК3"
 color = "#B279A2"
 home = "kzn"
 cost_rub_per_km = 79
+fixed_cost_rub_per_month = 600000
 
 # Матрица симметричная: в файле каждое направление один раз, загрузчик зеркалит.
 # source = scenario. Две пары поправлены вручную и помечены комментарием (msk–kzn, msk–krd).

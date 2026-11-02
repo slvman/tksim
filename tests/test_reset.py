@@ -28,7 +28,8 @@ def _assert_fresh(client, payload: dict) -> None:
     assert payload["dialogs_seq"] == 0
     for row in payload["companies"]:
         assert row["dialogs_in"] == 0 and row["dialogs_out"] == 0
-        assert row["earned_rub"] == 0
+        assert row["fixed_cost_rub_per_month"] == 600_000
+        assert row["earned_rub"] == -600_000
     events = client.get("/api/events", params={"limit": 500}).json()
     assert [row["title"] for row in events] == ["Сброс прогона"]
     assert client.get("/api/dialogs").json() == []
