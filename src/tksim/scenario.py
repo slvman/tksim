@@ -74,7 +74,7 @@ class Company:
     home_city: str
     home_city_id: int
     ati_id: str
-    cost_factor: float
+    cost_rub_per_km: float | None
     policy: Policy
 
 
@@ -328,8 +328,16 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
         home = _text(row, "home")
         if home not in cities:
             raise ScenarioError(f"unknown home city for {company_id}")
-        if "cost_factor" not in row:
-            raise ScenarioError(f"{company_id}.cost_factor is missing")
+        if "cost_factor" in row:
+            raise ScenarioError(f"{company_id}.cost_factor is not used; set cost_rub_per_km on a carrier")
+        if kind == "carrier":
+            if "cost_rub_per_km" not in row:
+                raise ScenarioError(f"{company_id}.cost_rub_per_km is missing")
+            cost_rub_per_km = _positive_float(row["cost_rub_per_km"], f"{company_id}.cost_rub_per_km")
+        else:
+            if "cost_rub_per_km" in row:
+                raise ScenarioError(f"{company_id} is a forwarder and has no cost_rub_per_km")
+            cost_rub_per_km = None
         companies.append(
             Company(
                 company_id=company_id,
@@ -339,7 +347,7 @@ def _companies(raw: dict[str, Any], cities: dict[str, City], policy: Policy) -> 
                 home_city=home,
                 home_city_id=cities[home].city_id,
                 ati_id=str(row.get("ati_id") or ""),
-                cost_factor=_positive_float(row["cost_factor"], f"{company_id}.cost_factor"),
+                cost_rub_per_km=cost_rub_per_km,
                 policy=policy,
             )
         )

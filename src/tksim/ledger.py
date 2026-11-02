@@ -8,7 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from tksim.agents.rules import cost_rub
 from tksim.money import rubles
 
 
@@ -46,13 +45,12 @@ def deal_profit_lines(
     carrier_id: str,
     customer_price_rub: float | None,
     carrier_rate_rub: float | None,
-    average_rub: float | None,
-    cost_factor: float,
+    run_cost_rub: int,
 ) -> list[ProfitLine]:
     """Ожидаемая или фактическая прибыль по сторонам сделки. Сорванные грузы сюда не попадают."""
     customer = rubles(customer_price_rub or 0)
     carrier_rate = rubles(carrier_rate_rub if carrier_rate_rub is not None else (customer_price_rub or 0))
-    run_cost = cost_rub(average_rub, cost_factor) if average_rub is not None else 0
+    run_cost = run_cost_rub
     lines: list[ProfitLine] = []
     if kind == "own_fleet":
         # ТК везёт напрямую: цена = то, что платит заказчик; себестоимость — правило симулятора.
