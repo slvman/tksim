@@ -50,7 +50,10 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
                 thread = (forwarder, carrier, cargo_id)
                 rounds.setdefault(thread, []).append(int(round_no))
                 if thread in placed:
-                    assert placed[thread] == (index, row["id"])
+                    old_index, old_id = placed[thread]
+                    # Та же строка. Индекс может стать меньше, когда журнал срезает старые записи.
+                    assert row["id"] == old_id
+                    assert index <= old_index
                 placed[thread] = (index, row["id"])
 
         assert any(max(values) >= 2 for values in rounds.values())

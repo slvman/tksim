@@ -47,8 +47,9 @@ def test_future_hold_is_not_a_second_cargo_now(engine: WorldEngine) -> None:
     assert engine.assign(
         truck, "C1", origin="msk", dest="kzn", window_from=start, window_to=end
     ).ok
+    # Второе окно кончается в 18:00: времени после конца дня нет.
     assert engine.assign(
-        truck, "C2", origin="kzn", dest="msk", window_from=end, window_to=end + timedelta(hours=6)
+        truck, "C2", origin="kzn", dest="msk", window_from=end, window_to=end + timedelta(hours=2)
     ).ok
     assert engine.cargo_at(truck, start + timedelta(hours=1)) == "C1"
     assert engine.cargo_at(truck, end) == "C2"
@@ -59,8 +60,8 @@ def test_future_hold_is_not_a_second_cargo_now(engine: WorldEngine) -> None:
         "C3",
         origin="msk",
         dest="kzn",
-        window_from=end + timedelta(hours=6),
-        window_to=end + timedelta(hours=9),
+        window_from=end + timedelta(hours=2),
+        window_to=end + timedelta(hours=3),
     )
     assert third.reason == "hold_taken"
     engine.step()

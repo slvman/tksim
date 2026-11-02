@@ -79,7 +79,12 @@ class WorldEngine:
         self.scenario = scenario
         self.seed = seed
         self.bus_mode = bus_mode
-        self.clock = SimClock(scenario.clock_start, accel)
+        self.clock = SimClock(
+            scenario.clock_start,
+            accel,
+            day_start=scenario.day_start,
+            day_end=scenario.day_end,
+        )
         self.run_id = run_id or f"run-{seed}"
         self.store = Store(db_path)
         self.store.create_run(
@@ -337,8 +342,8 @@ class WorldEngine:
                 ready = add_movement(
                     max(moment, self.clock.now),
                     self._travel_seconds(location, binding.origin),
-                    night_start=self.scenario.night_start,
-                    night_end=self.scenario.night_end,
+                    day_start=self.scenario.day_start,
+                    day_end=self.scenario.day_end,
                 )
                 if ready > binding.start:
                     return False

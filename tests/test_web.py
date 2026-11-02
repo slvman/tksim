@@ -13,7 +13,7 @@ from tksim.sim.runner import _money
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
 
-START = "2026-11-02T06:00:00+03:00"
+START = "2026-11-02T08:00:00+03:00"
 
 MSK = timezone(timedelta(hours=3))
 

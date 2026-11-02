@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from tksim.web.app import create_app
 
-START = "2026-11-02T06:00:00+03:00"
+START = "2026-11-02T08:00:00+03:00"
 
 
 def _run_until_deal(session) -> None:

@@ -117,8 +117,9 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             "accel": clock.accel,
             "paused": clock.paused,
             "presets": sorted(scenario.speed.presets),
-            "night_start": scenario.night_start.strftime("%H:%M"),
-            "night_end": scenario.night_end.strftime("%H:%M"),
+            "day_start": scenario.day_start.strftime("%H:%M"),
+            "day_end": scenario.day_end.strftime("%H:%M"),
+            "dialog_cutoff_min": scenario.dialog_cutoff_min,
         },
         "cities": [
             {

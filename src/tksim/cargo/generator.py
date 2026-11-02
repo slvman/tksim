@@ -11,12 +11,13 @@ from __future__ import annotations
 import hashlib
 import random
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import RateProvider
 from tksim.scenario import Company, Scenario
+from tksim.world.movement import add_work
 
 
 def window_start_days(roll: float) -> int:
@@ -67,12 +68,20 @@ class CargoGenerator:
             rate = scenario.cargo.carrier_per_day if company.kind == "carrier" else scenario.cargo.forwarder_per_day
             rng = stream_rng(seed, company.company_id)
             self._streams.append(
-                _Stream(company.company_id, rate, rng, start + _gap(rng, rate))
+                _Stream(company.company_id, rate, rng, self._after(start, _gap_days(rng, rate)))
             )
         shared_rng = stream_rng(seed, "shared")
         self._streams.append(
-            _Stream("shared", scenario.cargo.shared_per_day, shared_rng, start + _gap(shared_rng, scenario.cargo.shared_per_day))
+            _Stream(
+                "shared",
+                scenario.cargo.shared_per_day,
+                shared_rng,
+                self._after(start, _gap_days(shared_rng, scenario.cargo.shared_per_day)),
+            )
         )
+
+    def _after(self, moment: datetime, days: float) -> datetime:
+        return _shift(self.scenario, moment, days)
 
     def next_at(self) -> datetime | None:
         if not self._streams:
@@ -84,7 +93,10 @@ class CargoGenerator:
         for stream in self._streams:
             while stream.next_at <= now:
                 born.append(self._make(stream, stream.next_at))
-                stream.next_at += _gap(stream.rng, stream.per_day)
+                nxt = self._after(stream.next_at, _gap_days(stream.rng, stream.per_day))
+                if nxt <= stream.next_at:
+                    nxt = _shift(self.scenario, stream.next_at, 1 / self.scenario.day_seconds)
+                stream.next_at = nxt
         return born
 
     def sync_rates(self) -> None:
@@ -118,9 +130,11 @@ class CargoGenerator:
         params = self.scenario.cargo
         weight = params.weight_t
         volume = params.volume_m3
-        length = timedelta(days=window_days(rng.random(), params.load_window_days_min, params.load_window_days_max))
-        load_from = created + timedelta(days=window_start_days(rng.random()))
-        load_to = load_from + length
+        load_from = self._after(created, float(window_start_days(rng.random())))
+        load_to = self._after(
+            load_from,
+            window_days(rng.random(), params.load_window_days_min, params.load_window_days_max),
+        )
         origin_city = self.scenario.city(origin)
         dest_city = self.scenario.city(dest)
         quote = self.provider.quote(
@@ -168,8 +182,18 @@ BAND_MIN = 2.0
 BAND_MAX = 5.0
 
 
-def _gap(rng: random.Random, per_day: float) -> timedelta:
-    return timedelta(days=rng.expovariate(per_day))
+def _gap_days(rng: random.Random, per_day: float) -> float:
+    """Интервал потока в рабочих сутках: сутки = длина рабочего дня."""
+    return rng.expovariate(per_day)
+
+
+def _shift(scenario: Scenario, moment: datetime, days: float) -> datetime:
+    return add_work(
+        moment,
+        days * scenario.day_seconds,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
+    )
 
 
 def _pick_city(scenario: Scenario, rng: random.Random, *, home: Company | None, exclude: str | None) -> str:

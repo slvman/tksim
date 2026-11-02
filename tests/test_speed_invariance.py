@@ -11,6 +11,7 @@ from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
 from tksim.sim.runner import WorldSim
 from tksim.world.engine import WorldEngine
+from tksim.world.movement import work_between
 
 DAYS = 2
 
@@ -42,8 +43,7 @@ def test_ticks_at_any_speed_repeat_the_event_run(tmp_path: Path, seed: int) -> N
     for accel, real_seconds in ((60, 0.2), (600, 0.2), (3600, 0.2), (3600, 1.7)):
         sim = _sim(tmp_path, f"tick-{accel}-{real_seconds}", seed)
         sim.engine.set_accel(accel)
-        while sim.engine.clock.now < horizon:
-            sim.tick(min(real_seconds, (horizon - sim.engine.clock.now).total_seconds() / accel))
+        _tick_until(sim, horizon, real_seconds)
         assert sim.engine.clock.now == horizon
         assert _trace(sim) == expected, f"x{accel}, tick {real_seconds} s"
 
@@ -59,6 +59,26 @@ def test_speed_change_mid_run_does_not_change_the_outcome(tmp_path: Path) -> Non
         if turn % 50 == 0:
             sim.engine.set_accel(speeds[(turn // 50) % len(speeds)])
         turn += 1
-        accel = sim.engine.clock.accel
-        sim.tick(min(0.2, (horizon - sim.engine.clock.now).total_seconds() / accel))
+        _tick_toward(sim, horizon, 0.2)
     assert _trace(sim) == _trace(event)
+
+
+def _work_left(sim: WorldSim, horizon) -> int:
+    scenario = sim.engine.scenario
+    return work_between(sim.engine.clock.now, horizon, day_start=scenario.day_start, day_end=scenario.day_end)
+
+
+def _tick_toward(sim: WorldSim, horizon, real_seconds: float) -> None:
+    """Один тик, не дальше горизонта. Остаток — рабочие секунды: промежутка между днями нет."""
+    if sim.engine.clock.now >= horizon:
+        return
+    left = _work_left(sim, horizon)
+    if left <= 0:
+        sim.run_until(horizon)
+        return
+    sim.tick(min(real_seconds, left / sim.engine.clock.accel))
+
+
+def _tick_until(sim: WorldSim, horizon, real_seconds: float) -> None:
+    while sim.engine.clock.now < horizon:
+        _tick_toward(sim, horizon, real_seconds)

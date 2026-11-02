@@ -109,7 +109,7 @@ def test_ready_reply_does_not_book_the_truck(engine: WorldEngine) -> None:
     sim._carriers()
     offer = next(iter(sim.offers.values()))
     assert offer.state == "ready" and offer.truck_id and offer.ready_at == now
-    assert _texts(sim, offer.conversation_id)[1] == f"Готов, машина {offer.truck_id}, подача 02.11 06:00."
+    assert _texts(sim, offer.conversation_id)[1] == f"Готов, машина {offer.truck_id}, подача 02.11 08:00."
     ready = next(m.envelope for m in sim.bus.messages.values() if m.envelope["type"] == "ready")
     assert ready["truck_id"] == offer.truck_id and ready["rate_rub"] == 11_900 and ready["eta_pickup"]
     assert _no_bindings(engine)

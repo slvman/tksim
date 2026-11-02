@@ -11,7 +11,7 @@ from tksim.scenario import Scenario
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import Negotiation, WorldSim
 from tksim.world.engine import WorldEngine
-from tksim.world.movement import add_movement, is_night, movement_seconds
+from tksim.world.movement import add_movement, add_work, in_work, movement_seconds
 from tksim.world.routing import arrive_at
 
 
@@ -53,20 +53,22 @@ def _offer(cargo: Cargo, offer_id: str, carrier_id: str, rate: float) -> dict:
     }
 
 
-def test_night_collapse_skips_the_closed_hours(scenario: Scenario) -> None:
+def test_workday_jump_replaces_the_night_skip(scenario: Scenario) -> None:
     seconds = movement_seconds(600, scenario.km_per_day, scenario.day_seconds)
-    assert seconds == scenario.day_seconds
+    assert seconds == scenario.day_seconds == 10 * 3600
     arrival = add_movement(
         scenario.clock_start,
         seconds,
-        night_start=scenario.night_start,
-        night_end=scenario.night_end,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
     )
-    assert arrival == scenario.clock_start + timedelta(hours=16)
-    evening = scenario.clock_start.replace(hour=21)
+    assert arrival == scenario.clock_start.replace(hour=18)
+    evening = scenario.clock_start.replace(hour=17)
     later = arrive_at(scenario, evening, "msk", "kzn")
-    assert later >= evening + timedelta(hours=8)
-    assert is_night(later, scenario.night_start, scenario.night_end) is False
+    jumped = add_work(evening, 2 * 3600, day_start=scenario.day_start, day_end=scenario.day_end)
+    assert jumped == evening + timedelta(days=1, hours=-8)
+    assert later > evening
+    assert in_work(later, scenario.day_start, scenario.day_end) or later.hour == 18
 
 
 def test_future_booking_while_the_truck_is_still_on_a_trip(engine: WorldEngine) -> None:

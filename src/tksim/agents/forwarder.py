@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from tksim.agents.rules import offer_rate, reduce_margin, starting_margin_pct
@@ -151,6 +151,8 @@ class ForwarderAgent:
         ``forwarder_deal_wait_min`` сделка предлагается следующему готовому без отзыва первого.
         Когда очередь пуста и живых предложений нет — прежняя логика раундов и снижения маржи.
         Встречная, ставшая приемлемой с ростом цены груза, уходит сразу, не дожидаясь раунда.
+        В последние минуты дня новый раунд не начинается и живые предложения не снимаются:
+        их закроет конец дня.
         """
         now = self.world.engine.clock.now
         if negotiation.next_round_at is not None:
@@ -160,6 +162,10 @@ class ForwarderAgent:
                 negotiation.next_round_at = None
                 negotiation.pending_cut = False
                 return True
+            if not self.world._dialogs_allowed():
+                negotiation.collect_until = None
+                negotiation.next_round_at = self.world._next_morning(now)
+                return False
             negotiation.next_round_at = None
             if negotiation.pending_cut:
                 policy = self.world._company(forwarder_id).policy
@@ -200,9 +206,9 @@ class ForwarderAgent:
         policy = self.world._company(forwarder_id).policy
         if any(offer.reason == "low_rate" for offer in offers) and negotiation.margin_pct > policy.margin_floor_pct:
             negotiation.pending_cut = True
-            negotiation.next_round_at = now + timedelta(minutes=policy.margin_cut_after_min)
+            negotiation.next_round_at = self.world._later(now, policy.margin_cut_after_min * 60)
             return True
-        negotiation.next_round_at = now + timedelta(hours=policy.next_round_hours)
+        negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
         return True
 
     def _send_counters(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
@@ -219,7 +225,7 @@ class ForwarderAgent:
                 if offer is None or offer.state != "declined" or offer.reason != "low_rate":
                     continue
             batch.append((carrier_id, rate))
-        if not batch:
+        if not batch or not self.world._dialogs_allowed():
             return False
         before = dict(negotiation.offered)
         negotiation.round += 1
@@ -231,7 +237,7 @@ class ForwarderAgent:
             negotiation.round -= 1
             return False
         seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
-        negotiation.collect_until = self.world.engine.clock.now + timedelta(seconds=seconds)
+        negotiation.collect_until = self.world._later(self.world.engine.clock.now, seconds)
         return True
 
     def _counters(self, cargo: Cargo, negotiation: Negotiation) -> dict[str, int]:
@@ -253,6 +259,11 @@ class ForwarderAgent:
         ТК, чья известная встречная выше потолка экспедитора, в раунд не попадает: её ответ заранее
         известен. Запрос ей уйдёт ровно по встречной, когда цена груза дорастёт до неё.
         """
+        now = self.world.engine.clock.now
+        if not self.world._dialogs_allowed():
+            negotiation.next_round_at = self.world._next_morning(now)
+            negotiation.collect_until = None
+            return
         counters = self._counters(cargo, negotiation)
         priced_out = set(negotiation.counters) - set(counters)
         for offer_id in list(negotiation.offered.values()):
@@ -270,13 +281,12 @@ class ForwarderAgent:
         negotiation.proposed = []
         negotiation.deal_wait_until = None
         rate = min([offer_rate(cargo.price_rub or 0, negotiation.margin_pct), *counters.values()])
-        now = self.world.engine.clock.now
         policy = self.world._company(forwarder_id).policy
         seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
-        negotiation.collect_until = now + timedelta(seconds=seconds)
+        negotiation.collect_until = self.world._later(now, seconds)
         targets = [carrier_id for carrier_id in self.world._targets(forwarder_id, cargo) if carrier_id not in priced_out]
         if not targets:
-            negotiation.next_round_at = now + timedelta(hours=policy.next_round_hours)
+            negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
             return
         cargo.state = "searching"
         for carrier_id in targets:
@@ -361,7 +371,7 @@ class ForwarderAgent:
         offer.state = "proposed"
         negotiation.proposed.append(offer.offer_id)
         seconds = self.world._deadline(policy.forwarder_deal_wait_min, policy.forwarder_deal_wait_floor_real_s)
-        negotiation.deal_wait_until = self.world.engine.clock.now + timedelta(seconds=seconds)
+        negotiation.deal_wait_until = self.world._later(self.world.engine.clock.now, seconds)
         self._post_forwarder(
             offer,
             "propose_deal",

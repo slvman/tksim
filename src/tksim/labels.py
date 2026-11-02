@@ -42,6 +42,7 @@ REASON_RU = {
     "low_rate": "низкая ставка",
     "truck_busy": "машина занята",
     "expired": "срок вышел",
+    "day_end": "конец дня",
 }
 
 ENVELOPE_RU = {

@@ -12,6 +12,7 @@ from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
 from tksim.world.engine import WorldEngine
+from tksim.world.movement import subtract_work
 
 
 def _sim(engine: WorldEngine, *, price: float, carriers=("ТК1",)) -> tuple[WorldSim, object]:
@@ -231,7 +232,11 @@ def test_counter_rate_goes_out_once_the_cargo_price_makes_it_acceptable(engine: 
 
 def test_round_rate_does_not_jump_over_a_known_counter_rate(engine: WorldEngine) -> None:
     start = engine.clock.now
-    sim, cargo = _rising(engine, created_at=start - timedelta(minutes=30), price=11_000)
+    sim, cargo = _rising(
+        engine,
+        created_at=subtract_work(start, 30 * 60, day_start=engine.scenario.day_start, day_end=engine.scenario.day_end),
+        price=11_000,
+    )
     sim._settle()
     assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_200
 
