@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tksim · настройки</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="settings-page">
+  <header class="top">
+    <a class="brand" href="/">tksim</a>
+    <a class="nav-link" href="/settings" aria-current="page">Настройки</a>
+    <div class="bus">система</div>
+  </header>
+  <div class="settings-scroll">
+    <form id="settings-form" class="settings-form">
+      <p class="settings-lead">Настройки системы. Сохраняются отдельно от scenario.toml и применяются к текущему прогону. Уже построенные рейсы не пересчитываются.</p>
+
+      <fieldset>
+        <legend>Время и движение</legend>
+        <div class="settings-grid">
+          <label>Начало ночи
+            <input name="night-start" type="time" step="60" data-key="night.start" data-type="text" required>
+          </label>
+          <label>Конец ночи
+            <input name="night-end" type="time" step="60" data-key="night.end" data-type="text" required>
+          </label>
+          <label>Скорость по умолчанию
+            <select name="default-local" data-key="speed.default_local" data-type="int">
+              <option value="1">×1</option>
+              <option value="60">×60</option>
+              <option value="300">×300</option>
+              <option value="600">×600</option>
+              <option value="3600">×3600</option>
+            </select>
+          </label>
+          <label>Километров в сутки
+            <input name="km-per-day" type="number" min="1" step="1" data-key="movement.km_per_day" data-type="int" required>
+          </label>
+          <label>Погрузка, часы
+            <input name="load-hours" type="number" min="1" step="1" data-key="movement.load_hours" data-type="int" required>
+          </label>
+          <label>Выгрузка, часы
+            <input name="unload-hours" type="number" min="1" step="1" data-key="movement.unload_hours" data-type="int" required>
+          </label>
+          <label>Час диалогов, секунды симуляции
+            <input name="sim-hour" type="number" min="1" step="1" data-key="sim_hour_seconds" data-type="int" required>
+          </label>
+        </div>
+        <p class="settings-note">×3600 допустима на локальной шине. Если на дашборде выбрана другая скорость, она не сменится.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Грузы</legend>
+        <div class="settings-grid">
+          <label>Грузов ТК в сутки
+            <input name="carrier-per-day" type="number" min="0.01" step="any" data-key="cargo.carrier_per_day" data-type="float" required>
+          </label>
+          <label>Грузов экспедитора в сутки
+            <input name="forwarder-per-day" type="number" min="0.01" step="any" data-key="cargo.forwarder_per_day" data-type="float" required>
+          </label>
+          <label>Общих лотов в сутки
+            <input name="shared-per-day" type="number" min="0.01" step="any" data-key="cargo.shared_per_day" data-type="float" required>
+          </label>
+          <label>Вес домашнего города
+            <input name="home-origin-bias" type="number" min="0.01" step="any" data-key="cargo.home_origin_bias" data-type="float" required>
+          </label>
+          <label>Общий лот, компаний от
+            <input name="shared-min" type="number" min="1" step="1" data-key="cargo.shared_min" data-type="int" required>
+          </label>
+          <label>Общий лот, компаний до
+            <input name="shared-max" type="number" min="1" step="1" data-key="cargo.shared_max" data-type="int" required>
+          </label>
+          <label>Снять груз через, сутки
+            <input name="expire-days" type="number" min="1" step="1" data-key="cargo.expire_days" data-type="int" required>
+          </label>
+          <label>Шаг лестницы цены, часы
+            <input name="ladder-step" type="number" min="1" step="1" data-key="cargo.ladder_step_hours" data-type="int" required>
+          </label>
+          <label>Окно погрузки, сутки, от
+            <input name="window-min" type="number" min="1" step="1" data-key="cargo.load_window_days_min" data-type="int" required>
+          </label>
+          <label>Окно погрузки, сутки, до
+            <input name="window-max" type="number" min="1" step="1" data-key="cargo.load_window_days_max" data-type="int" required>
+          </label>
+        </div>
+        <p class="settings-note">Окно погрузки в сутках: от и до, границы включены.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Диалоги</legend>
+        <div class="settings-grid">
+          <label>Открытых диалогов не больше
+            <input name="open-dialogs" type="number" min="1" step="1" data-key="policy.open_dialogs_max" data-type="int" required>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Журнал</legend>
+        <div class="settings-grid">
+          <label>Сколько строк запрашивает главная
+            <input name="journal-query" type="number" min="1" step="1" data-key="journal.journal_query_limit" data-type="int" required>
+          </label>
+          <label>Лимит /api/events по умолчанию
+            <input name="journal-limit" type="number" min="1" step="1" data-key="journal.journal_limit" data-type="int" required>
+          </label>
+          <label>Потолок /api/events
+            <input name="journal-max" type="number" min="1" step="1" data-key="journal.journal_limit_max" data-type="int" required>
+          </label>
+          <label>Сколько строк хранит журнал сессии
+            <input name="journal-cap" type="number" min="1" step="1" data-key="journal.journal_cap" data-type="int" required>
+          </label>
+          <label>Сколько строк журнала у компании
+            <input name="company-events" type="number" min="1" step="1" data-key="journal.company_events_limit" data-type="int" required>
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Старт машин</legend>
+        <div class="settings-grid">
+          <label>Где стоят машины
+            <select name="start-trucks" data-key="policy.start_trucks" data-type="text">
+              <option value="random">Случайно по всем городам</option>
+              <option value="home">В домашнем городе ТК</option>
+            </select>
+          </label>
+        </div>
+        <p class="settings-note">Расстановка машин — со следующего сброса.</p>
+      </fieldset>
+
+      <div class="settings-actions">
+        <button type="submit" id="save">Сохранить</button>
+        <p id="settings-message" class="settings-msg" role="status"></p>
+      </div>
+    </form>
+  </div>
+  <script src="/static/settings.js"></script>
+</body>
+</html>

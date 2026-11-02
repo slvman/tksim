@@ -136,6 +136,8 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.cargo.weight_t == 20
     assert scenario.cargo.volume_m3 == 82
     assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (1, 3)
+    assert scenario.cargo.ladder_step_hours == 1
+    assert "ladder_step_hours" not in scenario.path.read_text(encoding="utf-8")
     assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 4)
     assert scenario.cargo.expire_days == 2
     assert {company.company_id: company.fixed_cost_rub_per_month for company in scenario.companies} == {

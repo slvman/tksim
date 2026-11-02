@@ -1,0 +1,319 @@
+"""Страница настроек системы: оверлей JSON, живой мир, загрузчик сценария не трогаем."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from tksim.cargo.generator import CargoGenerator, window_days
+from tksim.cargo.ladder import make_ladder
+from tksim.cargo.model import Cargo
+from tksim.rates.provider import GapRateProvider
+from tksim.scenario import Scenario, load_scenario, scenario_path
+from tksim.sim.runner import WorldSim
+from tksim.web.app import create_app
+from tksim.web.session import LiveSession
+from tksim.web.settings import system_settings_path
+from tksim.world.engine import WorldEngine
+
+
+def test_window_days_uses_bounds_and_keeps_defaults() -> None:
+    assert window_days(0) == 1
+    assert window_days(1) == 3
+    assert window_days(0, 2, 6) == 2
+    assert window_days(1, 2, 6) == 6
+    assert window_days(0.5, 2, 6) == 4
+
+
+def test_generator_reads_load_window_from_scenario(scenario: Scenario) -> None:
+    tuned = replace(scenario, cargo=replace(scenario.cargo, load_window_days_min=4, load_window_days_max=4))
+    generator = CargoGenerator(tuned, 3, GapRateProvider(), tuned.clock_start)
+    cargos = generator.pop_due(tuned.clock_start + timedelta(days=40))
+    assert cargos
+    assert all(cargo.load_to - cargo.load_from == timedelta(days=4) for cargo in cargos)
+
+
+def test_ladder_step_hours_scales_price_clock(scenario: Scenario, tmp_path: Path) -> None:
+    tuned = replace(scenario, cargo=replace(scenario.cargo, ladder_step_hours=2))
+    engine = WorldEngine(tuned, seed=1, db_path=tmp_path / "ladder.sqlite")
+    try:
+        sim = WorldSim(engine, GapRateProvider(), seed=1)
+        assert sim._ladder_step_seconds() == 2 * 3600
+        created = tuned.clock_start
+        ladder = make_ladder(10_000, 5)
+        cargo = Cargo(
+            cargo_id="C-STEP",
+            owner_company_id="Эксп1",
+            visibility=("Эксп1",),
+            shared=False,
+            channel="private",
+            origin="msk",
+            dest="kzn",
+            origin_city_id=3611,
+            dest_city_id=80,
+            weight_t=20.0,
+            body_type="tent",
+            load_from=created,
+            load_to=created + timedelta(days=10),
+            created_at=created,
+            price_rub=ladder.start_rub,
+            source="average_prices",
+            vat_basis="without_vat",
+            demo=True,
+            ladder=ladder,
+        )
+        sim.cargos[cargo.cargo_id] = cargo
+        assert sim._next_price_at() == created + timedelta(hours=2)
+        engine.clock.jump_to(created + timedelta(hours=3))
+        assert sim._next_price_at() == created + timedelta(hours=4)
+        sim._refresh()
+        assert cargo.price_rub == ladder.price_after(1)
+        assert sim.price_raises[-1].sim_at == created + timedelta(hours=2)
+    finally:
+        engine.close()
+
+    plain = WorldEngine(scenario, seed=1, db_path=tmp_path / "plain.sqlite")
+    try:
+        assert WorldSim(plain, GapRateProvider(), seed=1)._ladder_step_seconds() == 3600
+    finally:
+        plain.close()
+
+
+def test_default_settings_path_sits_beside_scenario() -> None:
+    assert system_settings_path() == scenario_path().with_name("system_settings.json")
+
+
+def test_loader_ignores_overlay_session_reads_it(tmp_path: Path) -> None:
+    path = tmp_path / "system_settings.json"
+    path.write_text("{не json", encoding="utf-8")
+    assert load_scenario().km_per_day == 600
+    assert load_scenario().cargo.ladder_step_hours == 1
+    path.unlink()
+    app = create_app(db_path=tmp_path / "read.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        body = client.get("/api/settings").json()
+        body["movement"]["km_per_day"] = 510
+        saved = client.post("/api/settings", json=body)
+        assert saved.status_code == 200
+    assert load_scenario().km_per_day == 600
+    fresh = LiveSession(tmp_path / "again.sqlite", seed=4, settings_path=path)
+    try:
+        assert fresh.engine.scenario.km_per_day == 510
+        assert fresh.system.km_per_day == 510
+    finally:
+        fresh.close()
+
+
+def test_settings_page_and_header_links(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "page.sqlite", seed=4, autostart=False, settings_path=tmp_path / "none.json")
+    with TestClient(app) as client:
+        page = client.get("/settings")
+        assert page.status_code == 200
+        assert "Окно погрузки, сутки, от" in page.text
+        assert "Расстановка машин — со следующего сброса." in page.text
+        assert 'data-key="cargo.ladder_step_hours"' in page.text
+        assert 'data-key="sim_hour_seconds"' in page.text
+        assert "Сохранить" in page.text
+        script = client.get("/static/settings.js").text
+        assert "input.value" in script
+        assert 'href="/settings"' in client.get("/").text
+        assert 'href="/settings"' in client.get("/company/ТК1").text
+
+
+def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_path: Path) -> None:
+    toml_bytes = scenario_path().read_bytes()
+    path = tmp_path / "system_settings.json"
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        current = client.get("/api/settings")
+        assert current.status_code == 200
+        body = current.json()
+        assert body["night"] == {"start": "22:00", "end": "06:00"}
+        assert body["speed"]["default_local"] == 60
+        assert body["movement"] == {"km_per_day": 600, "load_hours": 3, "unload_hours": 3}
+        assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
+        assert body["cargo"]["carrier_per_day"] == 1
+        assert body["cargo"]["forwarder_per_day"] == 1.5
+        assert body["cargo"]["shared_per_day"] == 2
+        assert body["cargo"]["home_origin_bias"] == 2
+        assert body["cargo"]["shared_min"] == 2
+        assert body["cargo"]["shared_max"] == 4
+        assert body["cargo"]["expire_days"] == 2
+        assert body["cargo"]["load_window_days_min"] == 1
+        assert body["cargo"]["load_window_days_max"] == 3
+        assert body["cargo"]["ladder_step_hours"] == 1
+        assert body["journal"] == {
+            "journal_query_limit": 80,
+            "journal_limit_max": 500,
+            "journal_limit": 100,
+            "journal_cap": 2000,
+            "company_events_limit": 200,
+        }
+        assert body["sim_hour_seconds"] == 3600
+        assert not path.exists()
+
+        homes = {spec.truck_id: spec.home_city for spec in session.engine.scenario.trucks}
+        cities_before = {truck_id: truck.city for truck_id, truck in session.engine.trucks.items()}
+        streams_before = [(stream.salt, stream.next_at) for stream in session.sim.generator._streams]
+        session.journal = [
+            {
+                "id": index,
+                "sim_at": "2026-11-02T06:00:00+03:00",
+                "type": "clock",
+                "companies": ["ТК1"],
+                "title": str(index),
+                "detail": {},
+            }
+            for index in range(10)
+        ]
+
+        body["night"] = {"start": "21:00", "end": "05:00"}
+        body["movement"] = {"km_per_day": 480, "load_hours": 4, "unload_hours": 2}
+        body["policy"] = {"open_dialogs_max": 7, "start_trucks": "home"}
+        body["cargo"].update(
+            carrier_per_day=2.5,
+            forwarder_per_day=0.5,
+            shared_per_day=3,
+            home_origin_bias=4,
+            shared_min=1,
+            shared_max=6,
+            expire_days=3,
+            load_window_days_min=2,
+            load_window_days_max=5,
+            ladder_step_hours=2,
+        )
+        body["journal"] = {
+            "journal_query_limit": 15,
+            "journal_limit_max": 2,
+            "journal_limit": 9,
+            "journal_cap": 4,
+            "company_events_limit": 2,
+        }
+        body["sim_hour_seconds"] = 1800
+        saved = client.post("/api/settings", json=body)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["movement"]["km_per_day"] == 480
+
+        scenario = session.engine.scenario
+        assert scenario.km_per_day == 480
+        assert scenario.load_hours == 4
+        assert scenario.unload_hours == 2
+        assert scenario.night_start.strftime("%H:%M") == "21:00"
+        assert scenario.night_end.strftime("%H:%M") == "05:00"
+        assert scenario.policy.open_dialogs_max == 7
+        assert scenario.policy.start_trucks == "home"
+        assert all(company.policy is scenario.policy for company in scenario.companies)
+        assert scenario.cargo.carrier_per_day == 2.5
+        assert scenario.cargo.forwarder_per_day == 0.5
+        assert scenario.cargo.shared_per_day == 3
+        assert scenario.cargo.home_origin_bias == 4
+        assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (1, 6)
+        assert scenario.cargo.expire_days == 3
+        assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (2, 5)
+        assert scenario.cargo.ladder_step_hours == 2
+        assert session.sim.generator.scenario is scenario
+        assert session.sim.bus.dialog_limit == 7
+        assert session.pulse.window == timedelta(seconds=1800)
+        assert session.system.journal_query_limit == 15
+        assert len(session.journal) == 4
+        rates = {stream.salt: stream.per_day for stream in session.sim.generator._streams}
+        assert rates["shared"] == 3
+        assert rates["ТК1"] == 2.5
+        assert rates["Эксп1"] == 0.5
+        assert [(stream.salt, stream.next_at) for stream in session.sim.generator._streams] == streams_before
+        assert {truck_id: truck.city for truck_id, truck in session.engine.trucks.items()} == cities_before
+        clock = client.get("/api/state").json()["clock"]
+        assert clock["night_start"] == "21:00"
+        assert clock["night_end"] == "05:00"
+        assert clock["accel"] == 60
+        assert client.get("/api/state").json()["journal_query_limit"] == 15
+        assert len(client.get("/api/events").json()) == 2
+        assert len(client.get("/api/events", params={"limit": 50}).json()) == 2
+        company = client.get("/api/companies/ТК1").json()
+        assert len(company["events"]) == 2
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        assert stored["movement"]["km_per_day"] == 480
+        assert stored["policy"]["start_trucks"] == "home"
+        assert scenario_path().read_bytes() == toml_bytes
+
+        broken = client.post("/api/settings", content=b"{", headers={"content-type": "application/json"})
+        assert broken.status_code == 422
+        assert "JSON" in broken.json()["detail"]
+        assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
+        assert session.engine.scenario.km_per_day == 480
+
+        denied = client.post("/api/settings", json={**body, "night": {"start": "21:00", "end": "21:00"}})
+        assert denied.status_code == 422
+        assert "длина дня" in denied.json()["detail"]
+        assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
+
+        flagged = json.loads(json.dumps(body))
+        flagged["movement"]["km_per_day"] = True
+        boolean = client.post("/api/settings", json=flagged)
+        assert boolean.status_code == 422
+        assert "Километров в сутки" in boolean.json()["detail"]
+        assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
+
+        wide = json.loads(json.dumps(body))
+        wide["cargo"]["shared_max"] = 7
+        too_wide = client.post("/api/settings", json=wide)
+        assert too_wide.status_code == 422
+        assert "Общий лот" in too_wide.json()["detail"]
+
+        client.app.state.session.reset()
+        assert client.app.state.session.engine.scenario.km_per_day == 480
+        assert {
+            truck_id: truck.city for truck_id, truck in client.app.state.session.engine.trucks.items()
+        } == homes
+
+    fresh = LiveSession(tmp_path / "other.sqlite", seed=9, settings_path=path)
+    try:
+        assert fresh.engine.scenario.km_per_day == 480
+        assert fresh.engine.scenario.policy.start_trucks == "home"
+        assert fresh.pulse.window == timedelta(seconds=1800)
+        assert fresh.system.journal_cap == 4
+        assert fresh.sim.generator.scenario.cargo.ladder_step_hours == 2
+    finally:
+        fresh.close()
+    assert scenario_path().read_bytes() == toml_bytes
+    assert not (scenario_path().parent / "system_settings.json").exists()
+
+
+def test_default_speed_follows_only_while_it_is_still_the_default(tmp_path: Path) -> None:
+    path = tmp_path / "system_settings.json"
+    app = create_app(db_path=tmp_path / "speed.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        body = client.get("/api/settings").json()
+        body["speed"]["default_local"] = 300
+        assert client.post("/api/settings", json=body).status_code == 200
+        assert session.engine.clock.accel == 300
+        assert session.engine.scenario.speed.default_local == 300
+        session.set_speed(600)
+        body["speed"]["default_local"] = 60
+        assert client.post("/api/settings", json=body).status_code == 200
+        assert session.engine.clock.accel == 600
+        assert session.engine.scenario.speed.default_local == 60
+        body["speed"]["default_local"] = 3600
+        local_only = client.post("/api/settings", json=body)
+        assert local_only.status_code == 200
+        assert session.engine.clock.accel == 600
+        assert session.engine.scenario.speed.default_local == 3600
+
+
+def test_invalid_settings_do_not_create_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "system_settings.json"
+    app = create_app(db_path=tmp_path / "bad.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        broken = client.post("/api/settings", content=b"[]", headers={"content-type": "application/json"})
+        assert broken.status_code == 422
+        assert broken.json()["detail"]
+        odd = client.post("/api/settings", json={"speed": {"default_local": 12}})
+        assert odd.status_code == 422
+        assert not path.exists()
+        assert scenario_path().read_bytes()

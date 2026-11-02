@@ -11,3 +11,5 @@ dist/
 *.sqlite3
 *.db
 secrets.toml
+system_settings.json
+system_settings.json.tmp
