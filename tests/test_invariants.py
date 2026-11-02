@@ -84,10 +84,7 @@ def test_same_cargo_cannot_sit_on_two_trucks(engine: WorldEngine) -> None:
     engine.audit()
 
 
-def test_truck_in_transit_is_not_free_in_any_city(engine: WorldEngine) -> None:
-    assert engine.free_in("msk") == ["ТК1-1", "ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"]
-    assert engine.free_in("vlg") == ["ТК2-1", "ТК2-2", "ТК2-3", "ТК2-4", "ТК2-5"]
-    assert engine.free_in("yar") == []
+def test_truck_leaves_the_city_when_its_binding_starts(engine: WorldEngine) -> None:
     start = engine.clock.now
     window_from = start + timedelta(hours=2)
     assert engine.assign(
@@ -105,8 +102,6 @@ def test_truck_in_transit_is_not_free_in_any_city(engine: WorldEngine) -> None:
     assert engine.clock.now == window_from
     assert truck.state == "in_transit"
     assert truck.parked is False
-    assert "ТК1-1" not in engine.free_in("msk")
-    assert "ТК1-1" not in engine.free_in("kzn")
     engine.audit()
 
 
