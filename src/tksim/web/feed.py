@@ -11,8 +11,7 @@ from tksim.world.clock import MSK
 
 
 def dialogs_seq(sim: WorldSim) -> int:
-    closed = sum(1 for item in sim.bus.conversations.values() if not item.open)
-    return len(sim.bus.messages) + closed + len(sim.deals)
+    return len(sim.bus.messages) + sim.bus.closed_count + len(sim.deals)
 
 
 def list_dialogs(
@@ -23,7 +22,8 @@ def list_dialogs(
     with_deal: bool = False,
 ) -> list[dict]:
     rows = []
-    for conversation in sim.bus.conversations.values():
+    candidates = sim.bus.conversations_for_cargo(cargo) if cargo else sim.bus.conversations.values()
+    for conversation in candidates:
         if company and company not in {conversation.forwarder_id, conversation.carrier_id}:
             continue
         if cargo and conversation.cargo_id != cargo:
@@ -214,13 +214,16 @@ def _card_moment(sim: WorldSim, row: dict, cargo, plan, first_message: str | Non
 
 
 def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict]:
-    conversations = {
-        item.conversation_id for item in sim.bus.conversations.values() if item.cargo_id == cargo_id
-    }
+    sent = [
+        message
+        for item in sim.bus.conversations_for_cargo(cargo_id)
+        for message in sim.bus.messages_in(item.conversation_id)
+    ]
+    sent.sort(key=lambda message: message.seq)
     offered: set[str] = set()
     rows = []
-    for message in sim.bus.messages.values():
-        if message.conversation_id not in conversations or message.sim_at is None:
+    for message in sent:
+        if message.sim_at is None:
             continue
         envelope = message.envelope or {}
         kind = envelope.get("type")
@@ -280,7 +283,7 @@ def _card_title(sim: WorldSim, row: dict) -> str:
 
 
 def _messages(sim: WorldSim, conversation_id: str):
-    return [message for message in sim.bus.messages.values() if message.conversation_id == conversation_id]
+    return sim.bus.messages_in(conversation_id)
 
 
 def _human(text: str) -> str:

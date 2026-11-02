@@ -1123,13 +1123,10 @@ class WorldSim:
         return f"{self._city_name(origin)} → {self._city_name(dest)}"
 
     def _previous_offer(self, conversation_id: str) -> dict | None:
-        previous = None
-        for message in self.bus.messages.values():
-            if message.conversation_id != conversation_id or message.envelope is None:
-                continue
-            if message.envelope.get("type") == "offer":
-                previous = message.envelope
-        return previous
+        for message in reversed(self.bus.messages_in(conversation_id)):
+            if message.envelope is not None and message.envelope.get("type") == "offer":
+                return message.envelope
+        return None
 
     def _offer_text(self, conversation_id: str, cargo: Cargo, envelope: dict) -> str:
         """Первое предложение в диалоге описывает груз целиком, следующие — только изменившееся."""
