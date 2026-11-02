@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
+
 from tksim.money import rubles
+
+# Мгновенное «Готов» — та же проверка, что порог машины, плюс эти пункты.
+INSTANT_MARGIN_EXTRA = 5.0
+# Общая маржа двух рейсов одной машины. Сравнение строгое: ровно 5 % пару не открывает.
+ROUND_COMBINED_MARGIN_PCT = 5.0
 
 
 def offer_rate(price_rub: float, margin_pct: float) -> int:
@@ -47,29 +55,85 @@ def cost_rub(average_rub: float, factor: float) -> int:
     return rubles(average_rub * factor)
 
 
-def _reaches(value: float, threshold: float) -> bool:
-    # Граница +10% на двоичной дроби иначе оказывается чуть выше ровного числа.
-    return value + 1e-6 >= threshold
+def direction_margin(origin: str, dest: str, home: str) -> float:
+    """Направление относительно дома ТК: домой 4, выезд из дома 12, плечо мимо дома 10."""
+    if dest == home and origin != home:
+        return 4.0
+    if origin == home:
+        return 12.0
+    return 10.0
 
 
-def passes_one_way(
-    rate: float,
-    cost: float,
-    *,
-    origin_is_home: bool,
-    dest_is_home: bool,
-    home_ratio: float,
-    return_ratio: float,
-) -> bool:
-    ratio = return_ratio if dest_is_home and not origin_is_home else home_ratio
-    return _reaches(rate, cost * (1 + ratio / 100))
+def idle_relief(hours: float) -> float:
+    """Один пункт за каждые 3 часа простоя, не больше 8."""
+    if hours < 0:
+        hours = 0.0
+    return min(8.0, hours / 3.0)
 
 
-def passes_round(leg_rates: list[float], leg_costs: list[float], round_ratio: float) -> bool:
-    if not leg_rates or len(leg_rates) != len(leg_costs):
-        raise ValueError("round needs paired legs")
-    return _reaches(sum(leg_rates), sum(leg_costs) * (1 + round_ratio / 100))
+def chain_margin(away_trips: int) -> float:
+    """Плюс 3 пункта за рейс не домой в хвосте цепочки, не больше 9."""
+    if away_trips < 0:
+        raise ValueError("away trips must be >= 0")
+    return min(9.0, away_trips * 3.0)
 
 
-def instant_take(rate: float, cost: float, ratio: float) -> bool:
-    return _reaches(rate, cost * (1 + ratio / 100))
+def away_tail(destinations: Sequence[str], home: str) -> int:
+    """Хвост привязок с конца, пока пункт выгрузки не дом. Рейс домой обрывает цепочку."""
+    count = 0
+    for dest in reversed(tuple(destinations)):
+        if dest == home:
+            break
+        count += 1
+    return count
+
+
+def carrier_margin(*, direction: float, idle_hours: float, away_trips: int) -> float:
+    """Маржа в процентных пунктах поверх себестоимости, зажатая в [0, 30]."""
+    raw = direction - idle_relief(idle_hours) + chain_margin(away_trips)
+    return min(30.0, max(0.0, raw))
+
+
+def passes_margin(rate: float, cost: float, margin: float) -> bool:
+    # Граница на двоичной дроби иначе оказывается чуть выше ровного числа.
+    return rate + 1e-6 >= cost * (1 + margin / 100)
+
+
+def combined_margin_clears(rate_a: float, rate_b: float, cost_a: float, cost_b: float) -> bool:
+    """Пара проходит, когда общая маржа строго больше 5 % от суммы себестоимостей.
+
+    Общая маржа = (ставка₁ + ставка₂ − себестоимость₁ − себестоимость₂) / (себестоимость₁ + себестоимость₂).
+    Ровно 5 % не проходит. Обычный порог каждого плеча здесь не проверяется.
+    """
+    total_cost = cost_a + cost_b
+    if total_cost <= 0:
+        return False
+    return (rate_a + rate_b) * 100 > total_cost * (100 + ROUND_COMBINED_MARGIN_PCT)
+
+
+def minimum_combined_rate(partner_rate: float, cost: float, partner_cost: float) -> int:
+    """Наименьшая целая ставка, с которой пара уже строго выше 5 %."""
+    if cost < 0 or partner_cost < 0:
+        raise ValueError("cost must be >= 0")
+    need = (cost + partner_cost) * (100 + ROUND_COMBINED_MARGIN_PCT) - partner_rate * 100
+    if need <= 0:
+        return 0
+    candidate = int(need // 100) + 1
+    if not combined_margin_clears(candidate, partner_rate, cost, partner_cost):
+        candidate += 1
+    while candidate > 0 and combined_margin_clears(candidate - 1, partner_rate, cost, partner_cost):
+        candidate -= 1
+    return candidate
+
+
+def minimum_rate(cost: float, margin: float) -> int:
+    """Наименьшая целая ставка, которая проходит порог этой маржи."""
+    if cost < 0:
+        raise ValueError("cost must be >= 0")
+    threshold = cost * (1 + margin / 100)
+    candidate = max(0, math.ceil(threshold - 1e-6))
+    if not passes_margin(candidate, cost, margin):
+        candidate += 1
+    while candidate > 0 and passes_margin(candidate - 1, cost, margin):
+        candidate -= 1
+    return candidate

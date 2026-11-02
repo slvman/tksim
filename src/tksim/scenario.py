@@ -46,10 +46,6 @@ class Policy:
     margin_lift_max_pct: float
     fanout_local: int
     fanout_panda: int
-    home_min_profit_pct: float
-    return_min_profit_pct: float
-    round_min_profit_pct: float
-    instant_accept_profit_pct: float
     forwarder_collect_min: int
     carrier_offer_window_min: int
     carrier_offer_window_max: int
@@ -284,10 +280,6 @@ def _policy(raw: dict[str, Any]) -> Policy:
         margin_lift_max_pct=float(row["margin_lift_max_pct"]),
         fanout_local=int(row["fanout_local"]),
         fanout_panda=int(row["fanout_panda"]),
-        home_min_profit_pct=float(row["home_min_profit_pct"]),
-        return_min_profit_pct=float(row["return_min_profit_pct"]),
-        round_min_profit_pct=float(row["round_min_profit_pct"]),
-        instant_accept_profit_pct=float(row["instant_accept_profit_pct"]),
         forwarder_collect_min=int(row["forwarder_collect_min"]),
         carrier_offer_window_min=window_min,
         carrier_offer_window_max=window_max,

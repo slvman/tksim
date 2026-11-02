@@ -143,7 +143,7 @@ def test_instant_take_skips_the_collection_window(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     cargo = _cargo(engine.clock.now)
     sim.add_cargo(cargo)
-    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
+    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_700), None)
     assert "ТК1" not in sim.boards
     assert sim.offers["hot"].state == "ready"
     assert sim.offers["hot"].truck_id is not None
@@ -155,7 +155,7 @@ def test_proposal_later_than_ready_replans_the_trip(engine: WorldEngine) -> None
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     cargo = _cargo(engine.clock.now, cargo_id="C-LATE-CONFIRM")
     sim.add_cargo(cargo)
-    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
+    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_700), None)
     offer = sim.offers["hot"]
     assert offer.state == "ready"
     truck_id = offer.truck_id
@@ -177,7 +177,7 @@ def test_proposal_reports_late_when_the_loading_window_has_passed(engine: WorldE
     now = engine.clock.now
     cargo = _cargo(now, cargo_id="C-LATE-WINDOW", load_to=now + timedelta(minutes=20))
     sim.add_cargo(cargo)
-    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_500), None)
+    sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_700), None)
     offer = sim.offers["hot"]
     assert offer.state == "ready"
     engine.advance_to(now + timedelta(minutes=30))

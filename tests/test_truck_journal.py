@@ -99,7 +99,7 @@ def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(240):
+        for _ in range(360):
             session.tick(0.5)
         rows = client.get("/api/events", params={"type": "truck", "limit": 500}).json()
     names = "|".join(re.escape(city.name) for city in load_scenario().cities)
@@ -120,7 +120,7 @@ def test_cargo_card_lists_truck_trip_and_release(tmp_path) -> None:
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(240):
+        for _ in range(360):
             session.tick(0.5)
         delivered = [cargo.cargo_id for cargo in session.sim.cargos.values() if cargo.state == "delivered"]
         assert delivered

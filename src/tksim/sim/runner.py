@@ -360,20 +360,6 @@ class WorldSim:
     ) -> tuple[str | None, TripPlan | None]:
         return self.carrier._decide(carrier_id, cargo, rate, avoid=avoid)
 
-    def _one_way_ok(self, carrier_id: str, cargo: Cargo, rate: float, cost: float) -> bool:
-        return self.carrier._one_way_ok(carrier_id, cargo, rate, cost)
-
-    def _rate_ok(
-        self,
-        carrier_id: str,
-        cargo: Cargo,
-        rate: float,
-        cost: float,
-        *,
-        trucks: list[str] | None = None,
-    ) -> bool:
-        return self.carrier._rate_ok(carrier_id, cargo, rate, cost, trucks=trucks)
-
     def _rate_plans(
         self, carrier_id: str, cargo: Cargo, rate: float, cost: float, plans: list[TripPlan]
     ) -> list[TripPlan]:
@@ -480,16 +466,6 @@ class WorldSim:
 
     def _own_waiting(self, carrier_id: str) -> list[Cargo]:
         return self.carrier._own_waiting(carrier_id)
-
-    def _round_legs(
-        self, carrier_id: str, cargo: Cargo, *, trucks: list[str] | None = None
-    ) -> list[tuple[str, float, float]]:
-        return self.carrier._round_legs(carrier_id, cargo, trucks=trucks)
-
-    def _round_ok(
-        self, carrier_id: str, cargo: Cargo, rate: float, cost: float, *, trucks: list[str] | None = None
-    ) -> bool:
-        return self.carrier._round_ok(carrier_id, cargo, rate, cost, trucks=trucks)
 
     def _upsert_claim(self, cargo: Cargo, company_id: str, ready_at: datetime, truck_id: str) -> Claim:
         return self.carrier._upsert_claim(cargo, company_id, ready_at, truck_id)
