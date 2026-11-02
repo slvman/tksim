@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 from tksim.money import rubles
+from tksim.world.clock import MSK
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,26 +41,20 @@ class LedgerEntry:
     sim_at: datetime | None
 
 
-_MONTHS_RU = (
-    "",
-    "январь",
-    "февраль",
-    "март",
-    "апрель",
-    "май",
-    "июнь",
-    "июль",
-    "август",
-    "сентябрь",
-    "октябрь",
-    "ноябрь",
-    "декабрь",
-)
+def daily_fixed_rub(monthly: int, year: int, month: int) -> int:
+    """Дневная доля: месячная сумма / число дней этого календарного месяца. Половина рубля вверх."""
+    if monthly <= 0:
+        return 0
+    days = calendar.monthrange(year, month)[1]
+    share = Decimal(monthly) / Decimal(days)
+    return int(share.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
-def fixed_month_label(moment: datetime) -> str:
-    """Подпись проводки фиксированных расходов: месяц симуляции, МСК."""
-    return f"фиксированные расходы, {_MONTHS_RU[moment.month]} {moment.year}"
+def fixed_day_label(moment: datetime) -> str:
+    """Подпись дневной проводки фиксированных расходов, московская дата."""
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(MSK)
+    return f"фиксированные расходы, {moment:%d.%m.%Y}"
 
 
 def deal_profit_lines(

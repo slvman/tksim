@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tksim.ledger import daily_fixed_rub
 from tksim.scenario import scenario_path
 from tksim.sim.planner import _free_slot
 from tksim.web.app import create_app
@@ -164,20 +165,21 @@ def test_max_open_trips_blocks_a_second_plan(tmp_path: Path) -> None:
         assert _free_slot(engine, other) is not None
 
 
-def test_fixed_cost_change_applies_to_the_next_month_only(tmp_path: Path) -> None:
+def test_fixed_cost_change_keeps_posted_days(tmp_path: Path) -> None:
     app = _app(tmp_path)
     with TestClient(app) as client:
         body = _body(client, "Эксп1")
         body["fixed_cost_rub_per_month"] = 100_000
         assert client.post("/api/companies/Эксп1/settings", json=body).status_code == 200
         sim = client.app.state.session.sim
-        assert sim.earned_profit("Эксп1") == -600_000
-        sim.engine.advance_to(datetime.fromisoformat("2026-12-01T00:00:00+03:00"))
-        assert sim.earned_profit("Эксп1") == -700_000
-        months = [entry.cargo_id for entry in sim.ledger if entry.company_id == "Эксп1"]
-        assert months == ["fixed:2026-11", "fixed:2026-12"]
-        december = next(entry for entry in sim.ledger if entry.company_id == "Эксп1" and entry.cargo_id == "fixed:2026-12")
-        assert december.profit_rub == -100_000
+        assert sim.earned_profit("Эксп1") == -20_000
+        sim.engine.advance_to(datetime.fromisoformat("2026-11-03T00:00:00+03:00"))
+        sim._accrue_fixed_costs()
+        rows = [entry for entry in sim.ledger if entry.company_id == "Эксп1"]
+        assert [entry.cargo_id for entry in rows] == ["fixed:2026-11-02", "fixed:2026-11-03"]
+        assert rows[0].profit_rub == -20_000
+        assert rows[1].profit_rub == -daily_fixed_rub(100_000, 2026, 11)
+        assert sim.earned_profit("Эксп1") == rows[0].profit_rub + rows[1].profit_rub
 
 
 def test_system_settings_keep_company_margin(tmp_path: Path) -> None:

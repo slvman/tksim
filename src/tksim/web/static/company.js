@@ -178,7 +178,7 @@ function renderAll() {
   moneyHistoryEl.replaceChildren(
     ...(moneyInfo.history || []).map((row) => {
       const item = document.createElement("li");
-      const title = row.cost_kind === "fixed_month" ? row.title || "фиксированные расходы" : row.cargo_id;
+      const title = row.cost_kind === "fixed_day" ? row.title || "фиксированные расходы" : row.cargo_id;
       item.textContent = `${when(row.sim_at)} ${title}: ${money(row.profit_rub)} ₽ → накопл. ${money(row.cumulative_rub)} ₽`;
       return item;
     }),

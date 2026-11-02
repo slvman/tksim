@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from tksim.labels import label
-from tksim.ledger import fixed_month_label
+from tksim.ledger import fixed_day_label
 from tksim.sim.runner import WorldSim
 from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
@@ -158,7 +158,7 @@ def _profit_history(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
                 "profit_rub": entry.profit_rub,
                 "cumulative_rub": cumulative,
                 "cost_kind": entry.cost_kind,
-                "title": fixed_month_label(entry.sim_at) if entry.cost_kind == "fixed_month" else entry.cargo_id,
+                "title": fixed_day_label(entry.sim_at) if entry.cost_kind == "fixed_day" else entry.cargo_id,
             }
         )
     return history
