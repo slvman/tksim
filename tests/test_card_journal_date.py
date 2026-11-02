@@ -1,4 +1,4 @@
-"""Время строки журнала карточки груза: дата у событий прошлых дней симуляции, только часы у текущего дня."""
+"""Время строки журнала карточки груза: везде «dd.mm hh:mm» по Москве."""
 
 import re
 from datetime import date, datetime
@@ -9,16 +9,15 @@ from tksim.web.app import create_app
 from tksim.web.feed import _card_time
 from tksim.world.clock import MSK
 
-PAST = re.compile(r"^\d{2}/\d{2} \d{2}:\d{2}$")
-TODAY = re.compile(r"^\d{2}:\d{2}$")
+STAMP = re.compile(r"^\d{2}\.\d{2} \d{2}:\d{2}$")
 
 
 def test_card_time_by_sim_day_in_msk():
     today = date(2026, 11, 3)
-    assert _card_time("2026-11-03T00:30:00+03:00", today) == "00:30"
-    assert _card_time("2026-11-02T21:30:00+00:00", today) == "00:30"
-    assert _card_time("2026-11-02T23:59:00+03:00", today) == "02/11 23:59"
-    assert _card_time("2026-11-02T20:59:00+00:00", today) == "02/11 23:59"
+    assert _card_time("2026-11-03T00:30:00+03:00", today) == "03.11 00:30"
+    assert _card_time("2026-11-02T21:30:00+00:00", today) == "03.11 00:30"
+    assert _card_time("2026-11-02T23:59:00+03:00", today) == "02.11 23:59"
+    assert _card_time("2026-11-02T20:59:00+00:00", today) == "02.11 23:59"
 
 
 def test_multiday_cargo_card_shows_date_for_past_days(tmp_path):
@@ -36,12 +35,8 @@ def test_multiday_cargo_card_shows_date_for_past_days(tmp_path):
             days = set()
             for row in rows:
                 moment = datetime.fromisoformat(row["sim_at"]).astimezone(MSK)
-                if moment.date() == now.date():
-                    assert TODAY.match(row["card_time"]), row
-                    assert row["card_time"] == f"{moment:%H:%M}"
-                else:
-                    assert PAST.match(row["card_time"]), row
-                    assert row["card_time"] == f"{moment:%d/%m %H:%M}"
+                assert STAMP.match(row["card_time"]), row
+                assert row["card_time"] == f"{moment:%d.%m %H:%M}"
                 days.add(moment.date() == now.date())
             mixed += days == {True, False}
         assert mixed

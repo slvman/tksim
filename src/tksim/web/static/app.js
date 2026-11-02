@@ -3,78 +3,6 @@ const MSK = 3 * 60 * 60 * 1000;
 let nightStartSec = 22 * 3600;
 let nightEndSec = 6 * 3600;
 
-const STATE_RU = {
-  free: "свободна",
-  held: "бронь",
-  in_transit: "в рейсе",
-  new: "новый",
-  searching: "поиск",
-  assigned: "назначен",
-  loading: "погрузка",
-  delivered: "доставлен",
-  expired: "снят",
-  sent: "отправлено",
-  ready: "готов",
-  proposed: "предложение сделки",
-  agreed: "подтверждение перевозки",
-  declined: "отказ",
-  confirmed: "подтверждено",
-  released: "снято",
-  own_fleet: "свой парк",
-  carriage: "перевозка",
-  paused: "пауза",
-  running: "идёт",
-  no_truck: "нет машины",
-  late: "не успеть к погрузке",
-  low_rate: "низкая ставка",
-  truck_busy: "машина занята",
-  offer: "предложение",
-  propose_deal: "предложение сделки",
-  deal_confirm: "подтверждение перевозки",
-  decline: "отказ",
-  scheduled: "назначение",
-  release: "снятие",
-  to_pickup: "подгон",
-  unloading: "выгрузка",
-};
-
-const DETAIL_RU = {
-  cargo_id: "груз",
-  state: "состояние",
-  previous: "было",
-  origin: "откуда",
-  dest: "куда",
-  price_rub: "ставка, ₽",
-  previous_price_rub: "была ставка, ₽",
-  shared: "общий лот",
-  owner: "владелец",
-  offer_id: "предложение",
-  reason: "причина",
-  round: "раунд",
-  first_sent_at: "первая рассылка",
-  rate_rub: "ставка ТК, ₽",
-  truck_id: "машина",
-  forwarder_id: "экспедитор",
-  carrier_id: "перевозчик",
-  deal_id: "сделка",
-  kind: "вид",
-  customer_id: "заказчик",
-  customer_price_rub: "цена заказчика, ₽",
-  carrier_rate_rub: "ставка перевозчику, ₽",
-  margin_rub: "маржа экспедитора, ₽",
-  margin_pct: "маржа экспедитора, %",
-  city: "город",
-  empty_from: "откуда порожний",
-  hold_cargo_id: "бронь на груз",
-  pickup_at: "подача",
-  company_id: "компания",
-  accel: "множитель",
-  paused: "пауза",
-  seed: "зерно",
-  conversation_id: "диалог",
-  profit: "прибыль",
-};
-
 const clockEl = document.querySelector("#clock");
 const speedsEl = document.querySelector("#speeds");
 const pauseBtn = document.querySelector("#pause");
@@ -242,71 +170,6 @@ function positionOf(truck, nowMs) {
   return cityOf(last.dest) || parked;
 }
 
-function label(value) {
-  if (value == null || value === "") return "—";
-  if (typeof value === "boolean") return value ? "да" : "нет";
-  return STATE_RU[value] || String(value);
-}
-
-function money(value) {
-  if (value == null || Number.isNaN(Number(value))) return "—";
-  return Math.round(Number(value)).toLocaleString("ru-RU");
-}
-
-function isStamp(value) {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
-}
-
-function when(value) {
-  if (value == null || value === "") return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Moscow",
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const pick = (type) => parts.find((part) => part.type === type).value;
-  return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
-}
-
-function throttle(fn, ms = 1000) {
-  let last = -Infinity;
-  let timer = null;
-  let running = false;
-  let again = false;
-  async function fire() {
-    timer = null;
-    running = true;
-    last = performance.now();
-    try {
-      await fn();
-    } finally {
-      running = false;
-      if (again) {
-        again = false;
-        run();
-      }
-    }
-  }
-  function run(now = false) {
-    if (now) {
-      last = -Infinity;
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (running) {
-      again = true;
-      return;
-    }
-    if (timer === null) timer = setTimeout(fire, Math.max(0, last + ms - performance.now()));
-  }
-  return run;
-}
-
 const RECONNECT_MS = 3000;
 const offlineEl = document.querySelector("#offline");
 
@@ -342,6 +205,7 @@ function renderError(error) {
 
 function applySnapshot(next, live = false) {
   renderError(next.error);
+  if (typeof setLabels === "function" && next.labels) setLabels(next.labels);
   if (!next.clock) {
     if (state) state.clock = { ...state.clock, paused: true };
     return;
@@ -485,18 +349,6 @@ function cityName(code) {
 function cityText(text) {
   if (!text || !cityByCode.size) return text;
   return String(text).replace(/[a-z]+/g, (word) => cityByCode.get(word)?.name || word);
-}
-
-function clockTime(value) {
-  if (value == null || value === "") return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(date);
 }
 
 function freeCount(code) {
@@ -943,7 +795,7 @@ function renderJournal() {
     journalEl,
     journalRows.map((row) => {
       const time = document.createElement("time");
-      time.textContent = clockTime(row.sim_at);
+      time.textContent = when(row.sim_at);
       return rowItem(String(row.id), () => openEvent(row), time, document.createTextNode(cityText(row.title)));
     }),
   );

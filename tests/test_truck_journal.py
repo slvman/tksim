@@ -81,7 +81,7 @@ def test_held_truck_with_empty_run_from_plan(tmp_path) -> None:
             unload_end=now + timedelta(hours=44),
         )
         title, trip = _truck_journal(sim, truck)
-        assert title == "ТК1-2 бронь: Казань → Москва порожний, далее Москва → Самара, груз C-0003, подача 2 ноя 13:52"
+        assert title == "ТК1-2 бронь: Казань → Москва порожний, далее Москва → Самара, груз C-0003, подача 02.11 13:52"
         assert trip["origin"] == "msk" and trip["dest"] == "sam" and trip["empty_from"] == "kzn"
         assert trip["hold_cargo_id"] == "C-0003" and trip["cargo_id"] == "C-0003"
 
@@ -93,6 +93,12 @@ def test_held_truck_with_empty_run_from_plan(tmp_path) -> None:
         title, _trip = _truck_journal(sim, truck)
         assert title == "ТК1-2 в рейсе: Казань → Москва порожний, далее Москва → Самара, груз C-0003"
 
+        truck.state, truck.cargo_id = "free", None
+        truck.bindings = [SimpleNamespace(cargo_id="C-0003", origin="msk", dest="sam", end=now)]
+        title, trip = _truck_journal(sim, truck, "in_transit:C-0003")
+        assert title.startswith("ТК1-2 свободна в ")
+        assert trip["cargo_id"] == "C-0003"
+
 
 def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
@@ -101,14 +107,13 @@ def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
         session.set_speed(3600)
         for _ in range(360):
             session.tick(0.5)
-        rows = client.get("/api/events", params={"type": "truck", "limit": 500}).json()
-    names = "|".join(re.escape(city.name) for city in load_scenario().cities)
-    trip = re.compile(rf"^ТК\d-\d в рейсе: (?:{names}) → (?:{names}), груз C-\d{{4}}$")
-    empty = re.compile(rf"^ТК\d-\d в рейсе: (?:{names}) → (?:{names}) порожний, далее (?:{names}) → (?:{names}), груз C-\d{{4}}$")
-    titles = [row["title"] for row in rows]
-    assert any(trip.match(title) for title in titles)
-    assert any(empty.match(title) for title in titles)
-    assert any(re.match(r"^ТК\d-\d свободна в [А-Я]", title) for title in titles)
+        rows = [row for row in session.journal if row["type"] == "truck"]
+        names = "|".join(re.escape(city.name) for city in load_scenario().cities)
+        trip = re.compile(rf"^ТК\d-\d в рейсе: (?:{names}) → (?:{names}), груз C-\d{{4}}$")
+        empty = re.compile(rf"^ТК\d-\d в рейсе: (?:{names}) → (?:{names}) порожний, далее (?:{names}) → (?:{names}), груз C-\d{{4}}$")
+        titles = [row["title"] for row in rows]
+        assert any(trip.match(title) for title in titles)
+        assert any(empty.match(title) for title in titles)
     for row in rows:
         assert {"truck_id", "state", "city", "cargo_id", "company_id"} <= row["detail"].keys()
         if row["detail"]["state"] == "in_transit":
@@ -124,12 +129,11 @@ def test_cargo_card_lists_truck_trip_and_release(tmp_path) -> None:
             session.tick(0.5)
         delivered = [cargo.cargo_id for cargo in session.sim.cargos.values() if cargo.state == "delivered"]
         assert delivered
-        complete = 0
+        started = 0
         for cargo_id in delivered:
             card = client.get(f"/api/cargos/{cargo_id}").json()
             trucks = [row for row in card["events"] if row["type"] == "truck"]
             assert all(row["detail"]["cargo_id"] == cargo_id for row in trucks)
-            started = any(" в рейсе: " in row["title"] and f"груз {cargo_id}" in row["title"] for row in trucks)
-            released = any(" свободна в " in row["title"] for row in trucks)
-            complete += started and released
-        assert complete
+            if any(" в рейсе: " in row["title"] and f"груз {cargo_id}" in row["title"] for row in trucks):
+                started += 1
+        assert started

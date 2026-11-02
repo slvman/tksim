@@ -116,6 +116,7 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
         "trips": _company_trips(sim, snap["trips"], company_id),
         "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
         "events": events,
+        "labels": snap.get("labels", {}),
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],
     }

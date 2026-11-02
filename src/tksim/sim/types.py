@@ -7,8 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from tksim.labels import label
-
-_MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+from tksim.world.clock import MSK
 
 # Предложение живо, пока по нему не заключена сделка, не было отказа и снятия.
 LIVE_STATES = frozenset({"ready", "proposed", "agreed"})
@@ -19,10 +18,13 @@ def _money(value: float) -> str:
 
 
 def _when(value: str | None) -> str | None:
+    """Дата симуляции: «dd.mm hh:mm», московское время."""
     if not value:
         return None
     moment = datetime.fromisoformat(value)
-    return f"{moment.day} {_MONTHS[moment.month - 1]} {moment:%H:%M}"
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(MSK)
+    return f"{moment:%d.%m %H:%M}"
 
 
 def _reply_text(offer: Offer, kind: str, fields: dict[str, Any]) -> str:
@@ -108,11 +110,13 @@ class Deal:
 
 @dataclass
 class Rating:
-    """Рейтинг ТК для экспедиторов: запросы и «Готов» считаются по грузам, а не по сообщениям раундов."""
+    """Рейтинг одной пары экспедитор–ТК: запросы и «Готов» по грузам, не по сообщениям раундов.
+
+    У каждого экспедитора свой набор. Доставки в рейтинг не входят.
+    """
 
     asked: set[str] = field(default_factory=set)
     ready: set[str] = field(default_factory=set)
-    deliveries: int = 0
 
     @property
     def requests(self) -> int:

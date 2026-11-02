@@ -403,7 +403,11 @@ def test_offer_event_opens_its_dialog(tmp_path):
         client.app.state.session.set_speed(3600)
         client.app.state.session.tick(48)
         offers = client.get("/api/events", params={"type": "offer", "limit": 500}).json()
-        assert offers and all(row["detail"]["conversation_id"] for row in offers)
+        assert offers
+        grouped = [row for row in offers if row["title"].startswith("Отказы")]
+        assert grouped and all(row["detail"]["declines"] and "conversation_id" not in row["detail"] for row in grouped)
+        offers = [row for row in offers if row["detail"].get("conversation_id")]
+        assert offers
         dealt = {row["id"] for row in client.get("/api/dialogs", params={"with_deal": True}).json()}
         without_deal = [row for row in offers if row["detail"]["conversation_id"] not in dealt]
         assert without_deal
@@ -637,23 +641,33 @@ def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
                 cargo_id="C-9999",
                 forwarder_id="Эксп2",
                 carrier_id="ТК1",
-                round=rate // 10_000,
+                round=3,
                 rate_rub=float(rate),
                 state="sent",
             )
             session.sim.offers[offer.offer_id] = offer
             session._capture()
+            if rate == 100_000:
+                placed = next(row for row in session.journal if row["detail"].get("cargo_id") == "C-9999")
+                place = session.journal.index(placed)
             offer.state = "declined"
             offer.reason = "low_rate"
             session._capture()
         rows = client.get("/api/events", params={"type": "offer", "limit": 500}).json()
-        dialogs = [(r["detail"]["forwarder_id"], r["detail"]["carrier_id"], r["detail"]["cargo_id"]) for r in rows]
+        live = [row for row in rows if not row["title"].startswith("Отказы")]
+        dialogs = [
+            (row["detail"]["forwarder_id"], row["detail"]["carrier_id"], row["detail"]["cargo_id"]) for row in live
+        ]
         assert len(dialogs) == len(set(dialogs))
-        mine = [r for r in rows if r["detail"]["cargo_id"] == "C-9999"]
+        groups = [row for row in rows if row["title"].startswith("Отказы")]
+        keys = [(row["detail"]["forwarder_id"], row["detail"]["cargo_id"], row["detail"]["round"]) for row in groups]
+        assert keys and len(keys) == len(set(keys))
+        mine = [row for row in rows if row["detail"]["cargo_id"] == "C-9999"]
         assert len(mine) == 1
-        assert mine[0]["detail"]["offer_id"] == "O-C-9999-120"
-        assert mine[0]["title"] == "Предложение Эксп2 → ТК1 · C-9999 · раунд 12 · 120\u00a0000 ₽: отказ (низкая ставка)"
-        assert rows[0]["id"] == mine[0]["id"]
+        assert mine[0]["id"] == placed["id"]
+        assert session.journal.index(mine[0]) == place
+        assert mine[0]["title"] == "Отказы Эксп2 · C-9999 · раунд 3: ТК1 (низкая ставка)"
+        assert mine[0]["detail"]["declines"] == [{"carrier_id": "ТК1", "reason": "low_rate"}]
         client.post("/api/sim/reset")
         assert client.get("/api/events", params={"type": "offer"}).json() == []
 
@@ -696,7 +710,7 @@ def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
 
 def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
     from test_phase1_sim import _cargo
-    from tksim.sim.runner import _money
+    from tksim.sim.runner import _money, _when
 
     app = create_app(db_path=tmp_path / "booking.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
@@ -730,7 +744,10 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
                 assert card["ready"][0]["truck_id"] and card["deal"] is None
                 assert "holds" not in card
         sent = next(m for m in sim.bus.messages.values() if m.envelope and m.envelope.get("type") == "offer" and m.envelope["cargo_id"] == "C-WEB")
-        prefix = f"Предложение Эксп1 → ТК1 · C-WEB · раунд 1 · {_money(sent.envelope['rate_rub'])} ₽ (с {sent.sim_at:%H:%M}): "
+        prefix = (
+            f"Предложение Эксп1 → ТК1 · C-WEB · раунд 1 · {_money(sent.envelope['rate_rub'])} ₽"
+            f" (с {_when(sent.sim_at.isoformat())}): "
+        )
         assert titles == [prefix + "готов", prefix + "предложение сделки", prefix + "подтверждение перевозки", prefix + "подтверждено"]
         assert counts("Эксп1") == (base_open, base_trips + 1)
         assert counts("ТК1")[1] == carrier_trips + 1

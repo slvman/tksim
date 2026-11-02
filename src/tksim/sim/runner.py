@@ -66,11 +66,7 @@ class WorldSim:
         self.deals: dict[str, Deal] = {}
         self.plans: dict[str, TripPlan] = {}
         self.negotiations: dict[str, Negotiation] = {}
-        self.ratings = {
-            company.company_id: Rating()
-            for company in engine.scenario.companies
-            if company.kind == "carrier"
-        }
+        self.ratings: dict[tuple[str, str], Rating] = {}
         self.seen: set[str] = set()
         self.boards: dict[str, Board] = {}
         self.stalled: set[str] = set()
@@ -560,9 +556,6 @@ class WorldSim:
             return
         cargo.state = "delivered"
         cargo.close_reason = None
-        carrier_id = self.engine.trucks[plan.truck_id].company_id
-        if carrier_id in self.ratings:
-            self.ratings[carrier_id].deliveries += 1
         self._recognize_profit(cargo)
 
     def _recognize_profit(self, cargo: Cargo) -> None:
@@ -739,14 +732,23 @@ class WorldSim:
     def _company_trucks(self, company_id: str) -> list[TruckRuntime]:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]
 
-    def _score(self, carrier_id: str) -> float:
-        """Доля грузов с «Готов» среди грузов, по которым ТК спрашивали, плюс 1, если ТК уже довозила груз."""
-        rating = self.ratings[carrier_id]
-        if rating.requests == 0 and rating.deliveries == 0:
+    def _rating(self, forwarder_id: str, carrier_id: str) -> Rating:
+        key = (forwarder_id, carrier_id)
+        rating = self.ratings.get(key)
+        if rating is None:
+            rating = Rating()
+            self.ratings[key] = rating
+        return rating
+
+    def _score(self, forwarder_id: str, carrier_id: str) -> float:
+        """Доля грузов с «Готов» среди грузов, которые этот экспедитор спрашивал у этой ТК.
+
+        Чужой экспедитор этот счёт не видит. Доставки балл не добавляют.
+        """
+        rating = self._rating(forwarder_id, carrier_id)
+        if rating.requests == 0:
             return 0.0
-        accepted = rating.accepted / rating.requests if rating.requests else 0.0
-        delivered = 1.0 if rating.deliveries else 0.0
-        return accepted + delivered
+        return rating.accepted / rating.requests
 
     def _utilization(self) -> float:
         start = self.engine.clock.start

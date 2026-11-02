@@ -137,13 +137,13 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert body["speed"]["default_local"] == 60
         assert body["movement"] == {"km_per_day": 600, "load_hours": 3, "unload_hours": 3}
         assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
-        assert body["cargo"]["carrier_per_day"] == 1
-        assert body["cargo"]["forwarder_per_day"] == 1.5
-        assert body["cargo"]["shared_per_day"] == 2
+        assert body["cargo"]["carrier_per_day"] == 2
+        assert body["cargo"]["forwarder_per_day"] == 3
+        assert body["cargo"]["shared_per_day"] == 4
         assert body["cargo"]["home_origin_bias"] == 2
         assert body["cargo"]["shared_min"] == 2
         assert body["cargo"]["shared_max"] == 4
-        assert body["cargo"]["expire_days"] == 2
+        assert body["cargo"]["expire_days"] == 7
         assert body["cargo"]["load_window_days_min"] == 1
         assert body["cargo"]["load_window_days_max"] == 3
         assert body["cargo"]["ladder_step_hours"] == 1

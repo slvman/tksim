@@ -119,7 +119,7 @@ class CarrierAgent:
             conversation_id=conversation_id,
         )
         self.world.offers[offer_id] = offer
-        self.world.ratings[carrier_id].asked.add(cargo.cargo_id)
+        self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
         reason, plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))
         if plan is None:
             self._decline(offer, reason or "no_truck")
@@ -364,7 +364,7 @@ class CarrierAgent:
         offer.ready_at = self.world.engine.clock.now
         offer.reason = None
         self.world._engaged.add(offer.offer_id)
-        self.world.ratings[offer.carrier_id].ready.add(offer.cargo_id)
+        self.world._rating(offer.forwarder_id, offer.carrier_id).ready.add(offer.cargo_id)
         self._reply(
             offer,
             "ready",
