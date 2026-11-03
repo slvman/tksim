@@ -53,7 +53,10 @@ def test_entity_pager_markup_and_wiring(tmp_path):
         assert "openCargo(trip.cargo_id, companyTripCargoIds)" in company_js
         assert "openCargo(cargo.id, companyCargoIds)" in company_js
         assert "openThread(row.id, () => payload.dialogs.map((item) => item.id))" in company_js
-        assert "openEvent(row, () => payload.events.filter(" in company_js
+        # Журнал панели компании убран (#64); события листаются из журнала карточки груза.
+        assert "openEvent(row, getRows)" in company_js
+        assert "payload.events.filter(" not in company_js
+        assert "function renderJournal(" not in company_js
 
         # Компании по-прежнему отдельная страница, без in-dashboard pager.
         assert 'id="company-pager"' not in client.get("/").text

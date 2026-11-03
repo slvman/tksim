@@ -9,10 +9,8 @@ const dealsEl = document.querySelector("#deals");
 const offersEl = document.querySelector("#offers");
 const moneySummaryEl = document.querySelector("#money-summary");
 const moneyHistoryEl = document.querySelector("#money-history");
-const journalEl = document.querySelector("#journal");
 const dialogsEl = document.querySelector("#dialogs");
 const offlineEl = document.querySelector("#offline");
-const filterType = document.querySelector("#filter-type");
 const dialog = document.querySelector("#event-dialog");
 const threadDialog = document.querySelector("#thread-dialog");
 const cargoDialog = document.querySelector("#cargo-dialog");
@@ -228,7 +226,6 @@ function renderAll() {
   }
 
   renderParameterJournal();
-  renderJournal();
   renderDialogs();
 }
 
@@ -321,21 +318,6 @@ function companyTripCargoIds() {
 
 function companyCargoIds() {
   return uniqueIds(((payload && payload.cargos) || []).map((cargo) => cargo.id));
-}
-
-function renderJournal() {
-  const kind = filterType.value;
-  const rows = payload.events.filter((row) => !kind || row.type === kind);
-  if (unchanged("journal", [kind, rows])) return;
-  replaceRows(
-    journalEl,
-    rows.map((row) => rowButton(
-      row.id,
-      `${when(row.sim_at)} ${cityText(row.title)}`,
-      () => openEvent(row, () => payload.events.filter((item) => !filterType.value || item.type === filterType.value)),
-    )),
-  );
-  if (typeof eventPager !== "undefined" && typeof dialog !== "undefined" && dialog.open) eventPager.sync();
 }
 
 function renderDialogs() {
@@ -529,9 +511,6 @@ async function openCargo(cargoId, getIds) {
 }
 
 
-filterType.addEventListener("change", () => {
-  if (payload) renderJournal();
-});
 const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
   getIds: () => cargoBrowseIds(),
   getCurrent: () => openCargoId,

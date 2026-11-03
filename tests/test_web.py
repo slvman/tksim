@@ -492,14 +492,16 @@ def test_company_page_and_api(tmp_path):
         assert len(detail["trucks"]) == 5
         codes = {city.sim_code for city in client.app.state.session.engine.scenario.cities}
         assert all(truck["city"] in codes for truck in detail["trucks"])
-        assert "events" in detail and "dialogs" in detail and "offers" in detail
+        assert "events" not in detail and "dialogs" in detail and "offers" in detail
+        assert "id=\"journal\"" not in page.text
+        assert "Дневные параметры" in page.text
         client.app.state.session.set_speed(3600)
         client.app.state.session.tick(48)
         later = client.get("/api/companies/Эксп1").json()
         assert later["company"]["id"] == "Эксп1"
         assert later["company"]["counts"]["trucks"] == 0
         assert isinstance(later["cargos"], list)
-        assert isinstance(later["events"], list)
+        assert "events" not in later
         assert "earned_rub" in later["company"]
         assert "money" in later
 

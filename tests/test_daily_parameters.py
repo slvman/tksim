@@ -298,7 +298,7 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         assert sim._company("ТК2").tuning.home_direction_margin == 19.75
         assert sim._company("ТК2").cost_rub_per_km == 654321.0
         assert sim._company("ТК3").tuning == CarrierTuning()
-        page = build_company(sim, "ТК1", events=[])
+        page = build_company(sim, "ТК1")
         assert page is not None and page["daily_agent"] is True
         row = page["parameter_journal"][0]
         assert row["sim_date"] == "02.11.2026"
@@ -314,7 +314,7 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         assert home["before"] == 4
         assert home["after"] == 6
         assert "порожний" in row["reasoning"]
-        other = build_company(sim, "ТК2", events=[])
+        other = build_company(sim, "ТК2")
         assert other is not None and other["daily_agent"] is False and other["parameter_journal"] == []
         engine.flush()
         stored = [event for event in engine.store.events(engine.run_id) if event.type == "daily_parameters"]
