@@ -21,8 +21,8 @@ def test_cargo_rows_name_cities(tmp_path):
         session.set_speed(3600)
         delivered: dict[str, dict] = {}
         titles: list[str] = []
-        for _ in range(400):
-            session.tick(0.5)
+        for _ in range(80):
+            session.tick(5)
             for row in session.journal:
                 titles.append(row["title"])
                 if row["type"] == "cargo" and row["detail"].get("state") == "delivered" and ". Прибыль: " in row["title"]:

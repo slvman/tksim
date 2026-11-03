@@ -11,11 +11,11 @@ START = "2026-11-02T08:00:00+03:00"
 
 def _run_until_deal(session) -> None:
     session.set_speed(3600)
-    for _ in range(40):
-        session.tick(120)
+    for _ in range(80):
+        session.tick(5)
         if session.sim.deals:
             return
-    raise AssertionError("за 40 тиков ни одной сделки")
+    raise AssertionError("за 80 тиков ни одной сделки")
 
 
 def _assert_fresh(client, payload: dict) -> None:

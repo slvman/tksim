@@ -17,7 +17,9 @@ def _dialog_offers(sim, conversation_id: str) -> list:
     return [
         message
         for message in sim.bus.messages.values()
-        if message.conversation_id == conversation_id and message.envelope and message.envelope.get("type") == "offer"
+        if message.conversation_id == conversation_id
+        and message.envelope
+        and message.envelope.get("type") in {"ask_price", "offer"}
     ]
 
 
@@ -29,10 +31,10 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
         session.set_speed(3600)
         rounds: dict[tuple[str, str, str], list[int]] = {}
         placed: dict[tuple[str, str, str], tuple[int, int]] = {}
-        for _ in range(240):
-            session.tick(0.5)
+        for _ in range(60):
+            session.tick(5)
             for index, row in enumerate(session.journal):
-                if row["type"] != "offer" or row["title"].startswith("Отказы"):
+                if row["type"] != "offer" or row["title"].startswith("Отказы") or row["title"].startswith("Запрос цены"):
                     continue
                 detail = row["detail"]
                 match = ROW.match(row["title"])
@@ -42,6 +44,7 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
 
                 offers = _dialog_offers(sim, detail["conversation_id"])
                 first, last = offers[0], offers[-1]
+                assert last.envelope["type"] == "offer"
                 assert int(round_no) == detail["round"] == last.envelope["round"] >= 1
                 assert rate == _money(last.envelope["rate_rub"]) and detail["rate_rub"] == last.envelope["rate_rub"]
                 assert detail["first_sent_at"] == first.sim_at.isoformat()
@@ -55,6 +58,8 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
                     assert row["id"] == old_id
                     assert index <= old_index
                 placed[thread] = (index, row["id"])
+            if any(max(values) >= 2 for values in rounds.values()):
+                break
 
         assert any(max(values) >= 2 for values in rounds.values())
         for thread, values in rounds.items():

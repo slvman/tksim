@@ -201,15 +201,19 @@ def test_low_rate_cuts_margin_by_ten_points_after_thirty_minutes(engine: WorldEn
     assert any(sim.offers[offer_id].reason == "low_rate" for offer_id in negotiation.offered.values())
     counters = [sim.offers[offer_id].counter_rate_rub for offer_id in negotiation.offered.values()]
     start = engine.clock.now
-    sim.run_until(start + timedelta(minutes=31))
-    assert sim.negotiations[cargo.cargo_id].margin_pct == 10
-    second = [
+    # После запроса цены ушёл максимум экспедитора (раунд 2); ставка ТК всё ещё выше потолка.
+    maximum = [
         offer
         for offer in sim.offers.values()
         if offer.cargo_id == cargo.cargo_id and offer.round == 2
     ]
+    assert maximum and all(offer.rate_rub == 9_000 and offer.reason == "low_rate" for offer in maximum)
+    sim.run_until(start + timedelta(minutes=31))
+    assert sim.negotiations[cargo.cargo_id].margin_pct == 10
     assert all(rate is not None and rate > 9_000 for rate in counters)
-    assert second == []
+    # После снижения маржи новый раунд со ставкой не уходит: встречная всё ещё выше потолка.
+    rounds = sorted(offer.round for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id)
+    assert rounds == [1] * len(maximum) + [2] * len(maximum)
     assert negotiation.next_round_at == start + timedelta(minutes=30, hours=2)
 
 
