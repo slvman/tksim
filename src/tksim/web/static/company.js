@@ -9,10 +9,8 @@ const dealsEl = document.querySelector("#deals");
 const offersEl = document.querySelector("#offers");
 const moneySummaryEl = document.querySelector("#money-summary");
 const moneyHistoryEl = document.querySelector("#money-history");
-const journalEl = document.querySelector("#journal");
 const dialogsEl = document.querySelector("#dialogs");
 const offlineEl = document.querySelector("#offline");
-const filterType = document.querySelector("#filter-type");
 const dialog = document.querySelector("#event-dialog");
 const threadDialog = document.querySelector("#thread-dialog");
 const cargoDialog = document.querySelector("#cargo-dialog");
@@ -223,7 +221,6 @@ function renderAll() {
   }
 
   renderParameterJournal();
-  renderJournal();
   renderDialogs();
 }
 
@@ -308,16 +305,6 @@ function rowButton(key, text, onOpen) {
   button.addEventListener("click", onOpen);
   item.append(button);
   return item;
-}
-
-function renderJournal() {
-  const kind = filterType.value;
-  const rows = payload.events.filter((row) => !kind || row.type === kind);
-  if (unchanged("journal", [kind, rows])) return;
-  replaceRows(
-    journalEl,
-    rows.map((row) => rowButton(row.id, `${when(row.sim_at)} ${cityText(row.title)}`, () => openEvent(row))),
-  );
 }
 
 function renderDialogs() {
@@ -499,9 +486,6 @@ async function openCargo(cargoId) {
 }
 
 
-filterType.addEventListener("change", () => {
-  if (payload) renderJournal();
-});
 document.querySelector("#event-close").addEventListener("click", () => dialog.close());
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => {

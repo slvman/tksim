@@ -158,7 +158,6 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
             "journal_limit_max": 500,
             "journal_limit": 100,
             "journal_cap": 2000,
-            "company_events_limit": 200,
         }
         assert body["sim_hour_seconds"] == 3600
         assert not path.exists()
@@ -198,7 +197,6 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
             "journal_limit_max": 2,
             "journal_limit": 9,
             "journal_cap": 4,
-            "company_events_limit": 2,
         }
         body["sim_hour_seconds"] = 1800
         saved = client.post("/api/settings", json=body)
@@ -247,7 +245,8 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert len(client.get("/api/events").json()) == 2
         assert len(client.get("/api/events", params={"limit": 50}).json()) == 2
         company = client.get("/api/companies/ТК1").json()
-        assert len(company["events"]) == 2
+        assert "events" not in company
+        assert "dialogs" in company
         stored = json.loads(path.read_text(encoding="utf-8"))
         assert stored["movement"]["km_per_day"] == 480
         assert stored["policy"]["start_trucks"] == "home"
