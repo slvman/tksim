@@ -55,27 +55,27 @@ def cost_rub(average_rub: float, factor: float) -> int:
     return rubles(average_rub * factor)
 
 
-def direction_margin(origin: str, dest: str, home: str) -> float:
-    """Направление относительно дома ТК: домой 4, выезд из дома 12, плечо мимо дома 10."""
+def direction_margin(origin: str, dest: str, home: str, *, home_margin: float = 4.0) -> float:
+    """Направление относительно дома ТК: домой — параметр (по умолчанию 4), выезд из дома 12, плечо мимо дома 10."""
     if dest == home and origin != home:
-        return 4.0
+        return home_margin
     if origin == home:
         return 12.0
     return 10.0
 
 
-def idle_relief(hours: float) -> float:
-    """Один пункт за каждые 3 часа простоя, не больше 8."""
+def idle_relief(hours: float, *, per_three_hours: float = 1.0) -> float:
+    """Пункты за каждые 3 часа простоя, не больше 8. ``per_three_hours`` по умолчанию 1."""
     if hours < 0:
         hours = 0.0
-    return min(8.0, hours / 3.0)
+    return min(8.0, hours / 3.0 * per_three_hours)
 
 
-def chain_margin(away_trips: int) -> float:
-    """Плюс 3 пункта за рейс не домой в хвосте цепочки, не больше 9."""
+def chain_margin(away_trips: int, *, per_trip: float = 3.0) -> float:
+    """Пункты за рейс не домой в хвосте цепочки, не больше 9. ``per_trip`` по умолчанию 3."""
     if away_trips < 0:
         raise ValueError("away trips must be >= 0")
-    return min(9.0, away_trips * 3.0)
+    return min(9.0, away_trips * per_trip)
 
 
 def away_tail(destinations: Sequence[str], home: str) -> int:
@@ -88,9 +88,24 @@ def away_tail(destinations: Sequence[str], home: str) -> int:
     return count
 
 
-def carrier_margin(*, direction: float, idle_hours: float, away_trips: int) -> float:
-    """Маржа в процентных пунктах поверх себестоимости, зажатая в [0, 30]."""
-    raw = direction - idle_relief(idle_hours) + chain_margin(away_trips)
+def carrier_margin(
+    *,
+    direction: float,
+    idle_hours: float,
+    away_trips: int,
+    idle_discount: float = 1.0,
+    chain_surcharge: float = 3.0,
+) -> float:
+    """Маржа в процентных пунктах поверх себестоимости, зажатая в [0, 30].
+
+    Скидка простоя и надбавка цепочки — параметры компании. По умолчанию это прежние 1 и 3.
+    Шаг уступки сюда не входит: его вычитают позже и не зажимают.
+    """
+    raw = (
+        direction
+        - idle_relief(idle_hours, per_three_hours=idle_discount)
+        + chain_margin(away_trips, per_trip=chain_surcharge)
+    )
     return min(30.0, max(0.0, raw))
 
 
@@ -99,29 +114,44 @@ def passes_margin(rate: float, cost: float, margin: float) -> bool:
     return rate + 1e-6 >= cost * (1 + margin / 100)
 
 
-def combined_margin_clears(rate_a: float, rate_b: float, cost_a: float, cost_b: float) -> bool:
-    """Пара проходит, когда общая маржа строго больше 5 % от суммы себестоимостей.
+def combined_margin_clears(
+    rate_a: float,
+    rate_b: float,
+    cost_a: float,
+    cost_b: float,
+    *,
+    threshold_pct: float = ROUND_COMBINED_MARGIN_PCT,
+) -> bool:
+    """Пара проходит, когда общая маржа строго больше порога от суммы себестоимостей.
 
     Общая маржа = (ставка₁ + ставка₂ − себестоимость₁ − себестоимость₂) / (себестоимость₁ + себестоимость₂).
-    Ровно 5 % не проходит. Обычный порог каждого плеча здесь не проверяется.
+    Порог по умолчанию 5 %. Ровно порог не проходит. Обычный порог каждого плеча здесь не проверяется.
     """
     total_cost = cost_a + cost_b
     if total_cost <= 0:
         return False
-    return (rate_a + rate_b) * 100 > total_cost * (100 + ROUND_COMBINED_MARGIN_PCT)
+    return (rate_a + rate_b) * 100 > total_cost * (100 + threshold_pct)
 
 
-def minimum_combined_rate(partner_rate: float, cost: float, partner_cost: float) -> int:
-    """Наименьшая целая ставка, с которой пара уже строго выше 5 %."""
+def minimum_combined_rate(
+    partner_rate: float,
+    cost: float,
+    partner_cost: float,
+    *,
+    threshold_pct: float = ROUND_COMBINED_MARGIN_PCT,
+) -> int:
+    """Наименьшая целая ставка, с которой пара уже строго выше порога."""
     if cost < 0 or partner_cost < 0:
         raise ValueError("cost must be >= 0")
-    need = (cost + partner_cost) * (100 + ROUND_COMBINED_MARGIN_PCT) - partner_rate * 100
+    need = (cost + partner_cost) * (100 + threshold_pct) - partner_rate * 100
     if need <= 0:
         return 0
     candidate = int(need // 100) + 1
-    if not combined_margin_clears(candidate, partner_rate, cost, partner_cost):
+    if not combined_margin_clears(candidate, partner_rate, cost, partner_cost, threshold_pct=threshold_pct):
         candidate += 1
-    while candidate > 0 and combined_margin_clears(candidate - 1, partner_rate, cost, partner_cost):
+    while candidate > 0 and combined_margin_clears(
+        candidate - 1, partner_rate, cost, partner_cost, threshold_pct=threshold_pct
+    ):
         candidate -= 1
     return candidate
 

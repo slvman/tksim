@@ -12,6 +12,7 @@ from heapq import heappop, heappush
 from typing import Any
 
 from tksim.agents.carrier import CarrierAgent
+from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_tuning
 from tksim.agents.forwarder import ForwarderAgent
 from tksim.agents.rules import deadline_seconds
 from tksim.bus.local import BusMessage, LocalBus
@@ -55,7 +56,14 @@ __all__ = [
 
 
 class WorldSim:
-    def __init__(self, engine: WorldEngine, provider: RateProvider, *, seed: int) -> None:
+    def __init__(
+        self,
+        engine: WorldEngine,
+        provider: RateProvider,
+        *,
+        seed: int,
+        daily_agent: DailyParameterAgent | None = None,
+    ) -> None:
         if engine.bus_mode != "local":
             raise ValueError("phase 1 runs on the local bus only")
         self.engine = engine
@@ -83,6 +91,8 @@ class WorldSim:
         self._offer_seq = 0
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
+        self.daily_agent = daily_agent
+        self.parameter_journal: list[ParameterDay] = []
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
         self._fixed_days: set[tuple[str, int, int, int]] = set()
@@ -160,7 +170,12 @@ class WorldSim:
             if moment > self.engine.clock.now:
                 self.engine.advance_to(moment)
             self._interrupt_dialogs(moment)
+            # Настенные часы ждут ответ. Симулированное время стоит на конце дня,
+            # новые параметры включаются только после прыжка на следующее утро.
+            pending = None if self.daily_agent is None else self.daily_agent.propose(self, moment)
             self.engine.advance_to(self._next_morning(moment))
+            if pending is not None and self.daily_agent is not None:
+                apply_tuning(self, self.daily_agent.company_id, pending)
             self._accrue_fixed_costs()
             self._refresh()
             self._fire_agenda()
@@ -195,7 +210,9 @@ class WorldSim:
         now = self.engine.clock.now
         if self._dirty:
             return now
-        times = [item for item in (self.generator.next_at(), self.engine.next_event_at(), self._next_price_at()) if item]
+        times = [
+            item for item in (self.generator.next_at(), self.engine.next_event_at(), self._next_price_at()) if item
+        ]
         if self._agenda:
             times.append(self._agenda[0][0])
         for negotiation in self.negotiations.values():
@@ -408,9 +425,15 @@ class WorldSim:
         return self.carrier._decide(carrier_id, cargo, rate, avoid=avoid)
 
     def _rate_plans(
-        self, carrier_id: str, cargo: Cargo, rate: float, plans: list[TripPlan]
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float,
+        plans: list[TripPlan],
+        *,
+        negotiate: bool = True,
     ) -> list[TripPlan]:
-        return self.carrier._rate_plans(carrier_id, cargo, rate, plans)
+        return self.carrier._rate_plans(carrier_id, cargo, rate, plans, negotiate=negotiate)
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
         return self.carrier._min_rate(carrier_id, cargo)
@@ -472,7 +495,9 @@ class WorldSim:
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         return self.forwarder._send_round(forwarder_id, cargo, negotiation)
 
-    def _send_offer(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float) -> None:
+    def _send_offer(
+        self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float
+    ) -> None:
         return self.forwarder._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate)
 
     def _previous_offer(self, conversation_id: str) -> dict[str, Any] | None:

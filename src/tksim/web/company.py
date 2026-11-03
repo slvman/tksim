@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from tksim.agents.daily import DAILY_COMPANY
 from tksim.labels import label
 from tksim.ledger import fixed_day_label
 from tksim.sim.runner import WorldSim
@@ -36,11 +37,7 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
                 "segments": _active_segments(sim, truck.truck_id, now),
             }
         )
-    cargos = [
-        row
-        for row in snap["cargos"]
-        if company_id in row["visibility"] or row["owner"] == company_id
-    ]
+    cargos = [row for row in snap["cargos"] if company_id in row["visibility"] or row["owner"] == company_id]
     deals = []
     for deal in sim.deals.values():
         if company_id not in {deal.customer_id, deal.carrier_id}:
@@ -116,6 +113,8 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
         "trips": _company_trips(sim, snap["trips"], company_id),
         "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
         "events": events,
+        "daily_agent": company_id == DAILY_COMPANY,
+        "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
         "labels": snap.get("labels", {}),
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],

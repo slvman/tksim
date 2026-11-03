@@ -47,7 +47,9 @@ class CarrierAgent:
                 if cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
                     continue
                 plan = self.world._best_plan(company.company_id, cargo, external=False)
-                if plan is None or not self.world._commit(plan, kind="own_fleet", customer=company.company_id, rate=None, offer_id=None):
+                if plan is None or not self.world._commit(
+                    plan, kind="own_fleet", customer=company.company_id, rate=None, offer_id=None
+                ):
                     continue
                 changed = True
         proposals: dict[str, list[tuple[Claim, TripPlan]]] = {}
@@ -129,7 +131,7 @@ class CarrierAgent:
         policy = self.world._company(carrier_id).policy
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
         truck = self.world.engine.trucks[plan.truck_id]
-        margin = self._truck_margin(carrier_id, cargo, truck)
+        margin = self._negotiated_margin(carrier_id, cargo, truck)
         if cost is not None and passes_margin(rate, cost, margin + INSTANT_MARGIN_EXTRA):
             return self._ready(offer, plan)
         now = self.world.engine.clock.now
@@ -198,7 +200,7 @@ class CarrierAgent:
         plans = [plan for plan in plans if not self._blocks_own(carrier_id, plan)]
         if not plans:
             return ("no_truck", None)
-        free = self._rate_plans(carrier_id, cargo, rate, plans)
+        free = self._rate_plans(carrier_id, cargo, rate, plans, negotiate=True)
         if not free:
             return ("low_rate", None)
         for plan in free:
@@ -208,24 +210,40 @@ class CarrierAgent:
 
     def _truck_margin(self, carrier_id: str, cargo: Cargo, truck: TruckRuntime) -> float:
         """Маржа этой машины на этом грузе: направление, простой, цепочка рейсов не домой."""
-        home = self.world._company(carrier_id).home_city
+        company = self.world._company(carrier_id)
+        tuning = company.tuning
         now = self.world.engine.clock.now
         since = idle_since(self.world.engine, truck)
         hours = self.world._elapsed(since, now) / 3600
         ordered = sorted(truck.bindings, key=lambda binding: (binding.end, binding.cargo_id))
-        away = away_tail([binding.dest for binding in ordered], home)
+        away = away_tail([binding.dest for binding in ordered], company.home_city)
         return carrier_margin(
-            direction=direction_margin(cargo.origin, cargo.dest, home),
+            direction=direction_margin(
+                cargo.origin, cargo.dest, company.home_city, home_margin=tuning.home_direction_margin
+            ),
             idle_hours=hours,
             away_trips=away,
+            idle_discount=tuning.idle_margin_discount,
+            chain_surcharge=tuning.chain_surcharge,
         )
 
+    def _negotiated_margin(self, carrier_id: str, cargo: Cargo, truck: TruckRuntime) -> float:
+        """Маржа чужого запроса: маржа машины минус шаг уступки. Шаг не зажимается."""
+        return self._truck_margin(carrier_id, cargo, truck) - self.world._company(carrier_id).tuning.concession_step
+
     def _rate_plans(
-        self, carrier_id: str, cargo: Cargo, rate: float, plans: list[TripPlan]
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float,
+        plans: list[TripPlan],
+        *,
+        negotiate: bool = False,
     ) -> list[TripPlan]:
         """Планы, у которых ставка проходит маржу машины или пару «в круг» на этой машине.
 
         Себестоимость у каждого плана своя: гружёное плечо плюс порожний подгон этой машины.
+        ``negotiate`` вычитает шаг уступки: так решается чужой запрос. Свой груз и общий лот — нет.
         """
         trucks = self.world.engine.trucks
         accepted: list[TripPlan] = []
@@ -235,7 +253,10 @@ class CarrierAgent:
                 accepted.append(plan)
                 continue
             truck = trucks[plan.truck_id]
-            if passes_margin(rate, cost, self._truck_margin(carrier_id, cargo, truck)):
+            margin = self._truck_margin(carrier_id, cargo, truck)
+            if negotiate:
+                margin -= self.world._company(carrier_id).tuning.concession_step
+            if passes_margin(rate, cost, margin):
                 accepted.append(plan)
                 continue
             if self._round_pair(carrier_id, cargo, rate, truck, plan):
@@ -245,29 +266,30 @@ class CarrierAgent:
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
         """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз.
 
-        Учитывается и пара «в круг»: встречная не выше ставки, с которой общая маржа уже больше 5 %.
+        Учитывается и пара «в круг»: встречная не выше ставки, с которой общая маржа уже выше порога компании.
+        Шаг уступки снижает обычный порог, но не порог пары.
         """
         if self.world._cost(cargo, carrier_id) is None:
             return None
-        plans = [
-            plan
-            for plan in self._ranked_plans(carrier_id, cargo)
-            if not self._blocks_own(carrier_id, plan)
-        ]
+        plans = [plan for plan in self._ranked_plans(carrier_id, cargo) if not self._blocks_own(carrier_id, plan)]
         if not plans:
             return None
         trucks = self.world.engine.trucks
+        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         best: int | None = None
         for plan in plans:
             trip = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
             if trip is None:
                 continue
             truck = trucks[plan.truck_id]
-            candidate = minimum_rate(trip, self._truck_margin(carrier_id, cargo, truck))
+            candidate = minimum_rate(trip, self._negotiated_margin(carrier_id, cargo, truck))
             for partner_rate, partner_cost, partner in self._partner_quotes(carrier_id, cargo, plan):
                 if partner is not None and not self._fits_after(truck, plan, partner):
                     continue
-                candidate = min(candidate, minimum_combined_rate(partner_rate, trip, partner_cost))
+                candidate = min(
+                    candidate,
+                    minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold),
+                )
             best = candidate if best is None else min(best, candidate)
         return best
 
@@ -279,23 +301,22 @@ class CarrierAgent:
         truck: TruckRuntime,
         plan: TripPlan,
     ) -> bool:
-        """Ставка ниже порога машины, но пара с другим рейсом этой машины строго выше 5 %.
+        """Ставка ниже порога машины, но пара с другим рейсом этой машины строго выше порога компании.
 
         Сначала деньги, потом план: неуспевающий по марже партнёр не требует расчёта рейса.
         """
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
         if cost is None:
             return False
+        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         for partner_rate, partner_cost, partner in self._partner_quotes(carrier_id, cargo, plan):
-            if not combined_margin_clears(rate, partner_rate, cost, partner_cost):
+            if not combined_margin_clears(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
                 continue
             if partner is None or self._fits_after(truck, plan, partner):
                 return True
         return False
 
-    def _partner_quotes(
-        self, carrier_id: str, cargo: Cargo, plan: TripPlan
-    ) -> list[tuple[float, float, Cargo | None]]:
+    def _partner_quotes(self, carrier_id: str, cargo: Cargo, plan: TripPlan) -> list[tuple[float, float, Cargo | None]]:
         """Пары (ставка, себестоимость, груз) рейса сразу перед планом или сразу после.
 
         Третий элемент None — уже взятый незавершённый рейс: окно проверил планировщик, ещё раз его
@@ -452,7 +473,7 @@ class CarrierAgent:
         ranked = self._ranked_plans(carrier_id, cargo)
         plans = [
             plan
-            for plan in self._rate_plans(carrier_id, cargo, offer.rate_rub, ranked)
+            for plan in self._rate_plans(carrier_id, cargo, offer.rate_rub, ranked, negotiate=True)
             if not self._blocks_own(carrier_id, plan)
         ]
         if not plans:
@@ -601,7 +622,13 @@ class CarrierAgent:
             plan = plan_trip(self.world.engine, truck, cargo)
             if plan is not None:
                 ranked.append(plan)
-        ranked.sort(key=lambda plan: (plan.deadhead_km, idle_since(self.world.engine, self.world.engine.trucks[plan.truck_id]), plan.truck_id))
+        ranked.sort(
+            key=lambda plan: (
+                plan.deadhead_km,
+                idle_since(self.world.engine, self.world.engine.trucks[plan.truck_id]),
+                plan.truck_id,
+            )
+        )
         return ranked
 
     def _best_plan(self, carrier_id: str, cargo: Cargo, *, external: bool) -> TripPlan | None:
@@ -633,9 +660,7 @@ class CarrierAgent:
         others = [
             truck
             for truck in self.world._company_trucks(carrier_id)
-            if truck.truck_id != plan.truck_id
-            and truck.city == city
-            and truck.state == "free"
+            if truck.truck_id != plan.truck_id and truck.city == city and truck.state == "free"
         ]
         return not others
 
@@ -669,7 +694,7 @@ class CarrierAgent:
             self._decline(offer, "truck_busy" if busy else "late")
             return None
         if self.world._cost(cargo, offer.carrier_id) is None or not self._rate_plans(
-            offer.carrier_id, cargo, offer.rate_rub, [plan]
+            offer.carrier_id, cargo, offer.rate_rub, [plan], negotiate=True
         ):
             # Обычная маржа машины выросла или пара «в круг» уже не собирается.
             self._decline(offer, "low_rate")

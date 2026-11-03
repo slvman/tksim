@@ -12,6 +12,7 @@ from datetime import time
 from pathlib import Path
 from typing import Any, cast
 
+from tksim.agents.daily import DEFAULT_MODEL
 from tksim.scenario import START_TRUCKS, Policy, Scenario, scenario_path
 
 JOURNAL_QUERY_LIMIT = 80
@@ -54,6 +55,7 @@ class SystemSettings:
     company_events_limit: int
     sim_hour_seconds: int
     start_trucks: str
+    daily_agent_model: str
 
     @classmethod
     def from_scenario(cls, scenario: Scenario) -> SystemSettings:
@@ -85,6 +87,7 @@ class SystemSettings:
             company_events_limit=COMPANY_EVENTS_LIMIT,
             sim_hour_seconds=SIM_HOUR_SECONDS,
             start_trucks=scenario.policy.start_trucks,
+            daily_agent_model=DEFAULT_MODEL,
         )
 
     @classmethod
@@ -114,8 +117,12 @@ class SystemSettings:
             _need(speed, "default_local", "Скорость по умолчанию"),
             presets,
         )
-        shared_min = _positive_int(_need(cargo, "shared_min", "Общий лот, минимум компаний"), "Общий лот, минимум компаний")
-        shared_max = _positive_int(_need(cargo, "shared_max", "Общий лот, максимум компаний"), "Общий лот, максимум компаний")
+        shared_min = _positive_int(
+            _need(cargo, "shared_min", "Общий лот, минимум компаний"), "Общий лот, минимум компаний"
+        )
+        shared_max = _positive_int(
+            _need(cargo, "shared_max", "Общий лот, максимум компаний"), "Общий лот, максимум компаний"
+        )
         if not 1 <= shared_min <= shared_max <= company_count:
             raise SettingsError(f"Общий лот: нужно 1 ≤ минимум ≤ максимум ≤ {company_count}")
         window_min = _positive_int(
@@ -131,6 +138,11 @@ class SystemSettings:
         start_trucks = _need(policy, "start_trucks", "Расстановка машин")
         if not isinstance(start_trucks, str) or start_trucks not in START_TRUCKS:
             raise SettingsError("Расстановка машин: нужно random или home")
+        if "agent" in data:
+            agent = _object(data, "agent", "Дневной агент")
+            daily_agent_model = _model_name(_need(agent, "model", "Модель дневного агента"))
+        else:
+            daily_agent_model = DEFAULT_MODEL
         return cls(
             day_start=day_start,
             day_end=day_end,
@@ -152,7 +164,9 @@ class SystemSettings:
                 _need(cargo, "forwarder_per_day", "Грузов экспедитора в сутки"),
                 "Грузов экспедитора в сутки",
             ),
-            shared_per_day=_positive_float(_need(cargo, "shared_per_day", "Общих лотов в сутки"), "Общих лотов в сутки"),
+            shared_per_day=_positive_float(
+                _need(cargo, "shared_per_day", "Общих лотов в сутки"), "Общих лотов в сутки"
+            ),
             home_origin_bias=_positive_float(
                 _need(cargo, "home_origin_bias", "Вес домашнего города"),
                 "Вес домашнего города",
@@ -188,6 +202,7 @@ class SystemSettings:
                 "Час диалогов, секунды",
             ),
             start_trucks=start_trucks,
+            daily_agent_model=daily_agent_model,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -228,6 +243,7 @@ class SystemSettings:
                 "company_events_limit": self.company_events_limit,
             },
             "sim_hour_seconds": self.sim_hour_seconds,
+            "agent": {"model": self.daily_agent_model},
         }
 
 
@@ -359,6 +375,12 @@ def _hhmm(value: Any, label: str) -> str:
     if parsed.isoformat(timespec="minutes") != value:
         raise SettingsError(f"{label}: ожидается ЧЧ:ММ")
     return value
+
+
+def _model_name(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or any(char.isspace() for char in value):
+        raise SettingsError("Модель дневного агента: нужно непустое имя без пробелов")
+    return value.strip()
 
 
 def _clock(value: str) -> time:

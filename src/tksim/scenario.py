@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
@@ -62,6 +62,34 @@ class Policy:
     max_open_trips: int = 2
 
 
+# Имена полей — контракт JSON дневного агента. Значения по умолчанию совпадают с прежней формулой.
+TUNING_FIELDS = (
+    "home_direction_margin",
+    "idle_margin_discount",
+    "chain_surcharge",
+    "round_trip_margin_pct",
+    "concession_step",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CarrierTuning:
+    """Пять параметров порога ТК. Хранятся как есть: min/max на них нет.
+
+    По умолчанию это прежние константы: домой 4, пункт за 3 часа простоя, 3 пункта за рейс
+    не домой, круг строго выше 5 %, уступки нет.
+    """
+
+    home_direction_margin: float = 4.0
+    idle_margin_discount: float = 1.0
+    chain_surcharge: float = 3.0
+    round_trip_margin_pct: float = 5.0
+    concession_step: float = 0.0
+
+    def as_dict(self) -> dict[str, float]:
+        return {key: float(getattr(self, key)) for key in TUNING_FIELDS}
+
+
 @dataclass(frozen=True, slots=True)
 class Company:
     company_id: str
@@ -75,6 +103,7 @@ class Company:
     policy: Policy
     fixed_cost_rub_per_month: int = 0
     fleet_size: int = 0
+    tuning: CarrierTuning = field(default_factory=CarrierTuning)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +191,21 @@ class Scenario:
     @property
     def day_seconds(self) -> int:
         return day_length_seconds(self.day_start, self.day_end)
+
+
+def with_company_tuning(scenario: Scenario, company_id: str, tuning: CarrierTuning) -> Scenario:
+    """Новый сценарий: у одной компании другие пять параметров. Остальные компании те же."""
+    found = False
+    companies: list[Company] = []
+    for company in scenario.companies:
+        if company.company_id == company_id:
+            companies.append(replace(company, tuning=tuning))
+            found = True
+        else:
+            companies.append(company)
+    if not found:
+        raise KeyError(company_id)
+    return replace(scenario, companies=tuple(companies))
 
 
 def scenario_path() -> Path:

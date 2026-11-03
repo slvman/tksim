@@ -1,0 +1,406 @@
+"""Дневной агент ТК1: пауза в 18:00, пять чисел с утра, журнал, чужие данные не уходят."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from test_phase1_sim import _cargo
+from tksim.agents.daily import (
+    DAILY_COMPANY,
+    ISOLATION,
+    DailyAgentError,
+    DailyParameterAgent,
+    apply_tuning,
+    build_prompt,
+    company_view,
+    parse_patch,
+)
+from tksim.rates.provider import GapRateProvider
+from tksim.scenario import CarrierTuning, Scenario, with_company_tuning
+from tksim.sim.planner import plan_trip
+from tksim.sim.runner import WorldSim
+from tksim.sim.types import Offer
+from tksim.web.app import create_app
+from tksim.web.company import build_company
+from tksim.web.company_settings import apply_company_patch, patch_from_company
+from tksim.web.session import LiveSession
+from tksim.web.settings import SystemSettings, apply_system_settings
+from tksim.world.clock import MSK
+from tksim.world.engine import WorldEngine
+
+CLOSE = datetime(2026, 11, 2, 18, 0, tzinfo=MSK)
+NEXT_CLOSE = datetime(2026, 11, 3, 18, 0, tzinfo=MSK)
+MORNING = datetime(2026, 11, 3, 8, 0, tzinfo=MSK)
+SECOND = datetime(2026, 11, 4, 8, 0, tzinfo=MSK)
+SECRET = "СЕКРЕТ-ТК2-ЖУРНАЛ-77"
+OWN_TEXT = "своя ставка 1000"
+
+
+def _json(**overrides: object) -> str:
+    body: dict[str, object] = {
+        "home_direction_margin": 6,
+        "idle_margin_discount": 2,
+        "chain_surcharge": 1,
+        "round_trip_margin_pct": 8,
+        "concession_step": 1.5,
+        "reasoning": "Поднимаю маржу домой, потому что порожний пробег съел день.",
+    }
+    body.update(overrides)
+    return json.dumps(body)
+
+
+class Script:
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = list(responses)
+        self.prompts: list[str] = []
+        self.seen: list[tuple[datetime, CarrierTuning]] = []
+        self.sim: WorldSim | None = None
+
+    def complete(self, prompt: str) -> str:
+        assert self.sim is not None
+        self.prompts.append(prompt)
+        self.seen.append((self.sim.engine.clock.now, self.sim._company(DAILY_COMPANY).tuning))
+        if not self.responses:
+            return ""
+        return self.responses.pop(0)
+
+
+class Sleeper:
+    def complete(self, prompt: str) -> str:
+        time.sleep(30)
+        return _json()
+
+
+class Boom:
+    def complete(self, prompt: str) -> str:
+        raise DailyAgentError("ошибка API (401)")
+
+
+def _world(
+    scenario: Scenario,
+    tmp_path: Path,
+    client: Script | Sleeper | Boom,
+    *,
+    timeout_s: float = 30.0,
+) -> tuple[WorldEngine, WorldSim]:
+    engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "day.sqlite", run_id="day")
+    sim = WorldSim(
+        engine,
+        GapRateProvider(),
+        seed=4,
+        daily_agent=DailyParameterAgent(client, timeout_s=timeout_s),
+    )
+    if isinstance(client, Script):
+        client.sim = sim
+    return engine, sim
+
+
+def test_parse_requires_exactly_five_numbers_and_reasoning() -> None:
+    parsed = parse_patch(_json())
+    assert not isinstance(parsed, str)
+    assert parsed.tuning.home_direction_margin == 6
+    assert parsed.tuning.concession_step == 1.5
+    assert parse_patch("") == "пустой ответ"
+    assert parse_patch("   ") == "пустой ответ"
+    assert parse_patch("не json") == "неверная форма ответа"
+    assert parse_patch(_json(reasoning="  ")) == "неверная форма ответа"
+    extra = json.loads(_json())
+    extra["note"] = 1
+    assert parse_patch(json.dumps(extra)) == "неверная форма ответа"
+    missing = json.loads(_json())
+    del missing["chain_surcharge"]
+    assert parse_patch(json.dumps(missing)) == "неверная форма ответа"
+    flagged = json.loads(_json())
+    flagged["home_direction_margin"] = True
+    assert parse_patch(json.dumps(flagged)) == "неверная форма ответа"
+
+
+def test_eighteen_waits_then_applies_on_the_next_morning(scenario: Scenario, tmp_path: Path) -> None:
+    first = json.loads(_json())
+    script = Script([_json(), _json(home_direction_margin=7, reasoning="Второй день чуть выше.")])
+    engine, sim = _world(scenario, tmp_path, script)
+    now = engine.clock.now
+    cargo = _cargo(
+        now,
+        cargo_id="C-KEEP",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        load_to=now + timedelta(days=4),
+    )
+    sim.add_cargo(cargo)
+    truck = next(item for item in engine.trucks.values() if item.company_id == "ТК1")
+    plan = plan_trip(engine, truck, cargo)
+    assert plan is not None
+    assert sim._commit(plan, kind="own_fleet", customer="ТК1", rate=None, offer_id=None)
+    kept_rate = sim.deals[cargo.cargo_id].carrier_rate_rub
+    kept_end = sim.plans[cargo.cargo_id].unload_end
+    kept_dead = sim.plans[cargo.cargo_id].deadhead_km
+    offer = Offer(
+        offer_id="O-OPEN",
+        cargo_id=cargo.cargo_id,
+        forwarder_id="Эксп1",
+        carrier_id="ТК1",
+        round=1,
+        rate_rub=1,
+        state="sent",
+    )
+    sim.offers[offer.offer_id] = offer
+    try:
+        sim.run_until(SECOND)
+        assert [moment for moment, _tuning in script.seen] == [CLOSE, NEXT_CLOSE]
+        assert script.seen[0][1] == CarrierTuning()
+        assert script.seen[1][1].home_direction_margin == first["home_direction_margin"]
+        assert engine.clock.now == SECOND
+        tuning = sim._company("ТК1").tuning
+        assert tuning.home_direction_margin == 7
+        assert tuning.idle_margin_discount == 2
+        assert tuning.chain_surcharge == 1
+        assert tuning.round_trip_margin_pct == 8
+        assert tuning.concession_step == 1.5
+        assert sim._company("ТК2").tuning == CarrierTuning()
+        assert sim._company("ТК3").tuning == CarrierTuning()
+        assert sim.plans[cargo.cargo_id].unload_end == kept_end
+        assert sim.plans[cargo.cargo_id].deadhead_km == kept_dead
+        assert sim.deals[cargo.cargo_id].carrier_rate_rub == kept_rate
+        assert offer.state == "released"
+        assert offer.reason == "day_end"
+        assert [row.sim_date for row in sim.parameter_journal] == ["02.11.2026", "03.11.2026"]
+        assert all(not row.unchanged for row in sim.parameter_journal)
+        assert (
+            "4 → 6" in sim.parameter_journal[0].title() or "4 → 6" in sim.parameter_journal[0].detail()["transitions"]
+        )
+    finally:
+        engine.close()
+
+
+def test_invalid_response_leaves_parameters_and_writes_unchanged(scenario: Scenario, tmp_path: Path) -> None:
+    script = Script(["", "не json"])
+    engine, sim = _world(scenario, tmp_path, script)
+    try:
+        sim.run_until(SECOND)
+        assert sim._company("ТК1").tuning == CarrierTuning()
+        assert [row.reason for row in sim.parameter_journal] == ["пустой ответ", "неверная форма ответа"]
+        assert all(row.unchanged and row.before == row.after == CarrierTuning() for row in sim.parameter_journal)
+        assert all("без изменений" in row.title() for row in sim.parameter_journal)
+        assert all(row.company_id == "ТК1" for row in sim.parameter_journal)
+    finally:
+        engine.close()
+
+
+def test_api_error_is_an_unchanged_row(scenario: Scenario, tmp_path: Path) -> None:
+    engine, sim = _world(scenario, tmp_path, Boom())
+    try:
+        pending = sim.daily_agent.propose(sim, engine.clock.now) if sim.daily_agent is not None else "skip"
+        assert pending is None
+        assert sim._company("ТК1").tuning == CarrierTuning()
+        assert sim.parameter_journal[0].unchanged
+        assert sim.parameter_journal[0].reason == "ошибка API (401)"
+        assert "без изменений" in sim.parameter_journal[0].title()
+    finally:
+        engine.close()
+
+
+def test_timeout_does_not_hold_the_day(scenario: Scenario, tmp_path: Path) -> None:
+    engine, sim = _world(scenario, tmp_path, Sleeper(), timeout_s=0.2)
+    started = time.monotonic()
+    try:
+        sim.run_until(MORNING)
+        assert time.monotonic() - started < 20
+        assert engine.clock.now == MORNING
+        assert sim._company("ТК1").tuning == CarrierTuning()
+        assert sim.parameter_journal[-1].unchanged
+        assert sim.parameter_journal[-1].reason == "таймаут"
+    finally:
+        engine.close()
+
+
+def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scenario, tmp_path: Path) -> None:
+    script = Script([_json()])
+    engine, sim = _world(scenario, tmp_path, script)
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(
+            replace(company, cost_rub_per_km=654321.0) if company.company_id == "ТК2" else company
+            for company in engine.scenario.companies
+        ),
+    )
+    engine.scenario = with_company_tuning(
+        engine.scenario,
+        "ТК2",
+        CarrierTuning(home_direction_margin=19.75, concession_step=19.75),
+    )
+    sim.generator.scenario = engine.scenario
+    secret = sim.bus.start(forwarder_id="Эксп2", carrier_id="ТК2", cargo_id="C-SECRET", title="чужой")
+    assert secret is not None
+    sim.bus.send(
+        conversation_id=secret.conversation_id,
+        sender="Эксп2",
+        recipient="ТК2",
+        text=SECRET,
+        envelope=None,
+    )
+    own = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id="C-OWN", title="свой")
+    assert own is not None
+    sim.bus.send(
+        conversation_id=own.conversation_id,
+        sender="Эксп1",
+        recipient="ТК1",
+        text=OWN_TEXT,
+        envelope=None,
+    )
+    view = company_view(sim, engine.clock.now)
+    dumped = json.dumps(view, ensure_ascii=False)
+    assert set(view) == {
+        "company_id",
+        "sim_date",
+        "objective",
+        "isolation",
+        "parameters",
+        "money",
+        "fleet",
+        "idle_hours_total",
+        "empty_km",
+        "deals",
+        "dialogs",
+    }
+    assert view["company_id"] == "ТК1"
+    assert view["isolation"] == ISOLATION
+    assert SECRET not in dumped
+    assert "654321" not in dumped
+    assert "19.75" not in dumped
+    assert "ТК2" not in dumped
+    assert "ТК3" not in dumped
+    assert OWN_TEXT in dumped
+    prompt = build_prompt(sim, engine.clock.now)
+    assert ISOLATION in prompt
+    assert SECRET not in prompt
+    assert "654321" not in prompt
+    assert "19.75" not in prompt
+    assert "ТК2" not in prompt
+    try:
+        sim.run_until(MORNING)
+        assert len(script.prompts) == 1
+        sent = script.prompts[0]
+        assert ISOLATION in sent
+        assert SECRET not in sent
+        assert "654321" not in sent
+        assert "19.75" not in sent
+        assert "ТК2" not in sent
+        assert "ТК3" not in sent
+        assert OWN_TEXT in sent
+        assert sim._company("ТК1").tuning.home_direction_margin == 6
+        assert sim._company("ТК2").tuning.home_direction_margin == 19.75
+        assert sim._company("ТК2").cost_rub_per_km == 654321.0
+        assert sim._company("ТК3").tuning == CarrierTuning()
+        page = build_company(sim, "ТК1", events=[])
+        assert page is not None and page["daily_agent"] is True
+        row = page["parameter_journal"][0]
+        assert row["sim_date"] == "02.11.2026"
+        assert row["unchanged"] is False
+        assert [change["label"] for change in row["changes"]] == [
+            "маржа направления домой",
+            "скидка маржи за простой",
+            "надбавка за цепочку не домой",
+            "порог пары «в круг», %",
+            "шаг уступки",
+        ]
+        home = next(change for change in row["changes"] if change["key"] == "home_direction_margin")
+        assert home["before"] == 4
+        assert home["after"] == 6
+        assert "порожний" in row["reasoning"]
+        other = build_company(sim, "ТК2", events=[])
+        assert other is not None and other["daily_agent"] is False and other["parameter_journal"] == []
+        engine.flush()
+        stored = [event for event in engine.store.events(engine.run_id) if event.type == "daily_parameters"]
+        assert stored and stored[0].payload["company_id"] == "ТК1"
+        assert "654321" not in json.dumps(stored[0].payload, ensure_ascii=False)
+    finally:
+        engine.close()
+
+
+def test_journal_row_reaches_the_company_page(tmp_path: Path) -> None:
+    script = Script(["{}"])
+    session = LiveSession(tmp_path / "live.sqlite", seed=4)
+    assert session.sim.daily_agent is not None
+    session.sim.daily_agent = DailyParameterAgent(script)
+    script.sim = session.sim
+    try:
+        session.sim.run_until(MORNING)
+        session._capture()
+        rows = [item for item in session.journal if item["type"] == "parameters"]
+        assert len(rows) == 1
+        assert rows[0]["companies"] == ["ТК1"]
+        assert "без изменений" in rows[0]["title"]
+        assert rows[0]["detail"]["reason"] == "неверная форма ответа"
+        page = session.company("ТК1")
+        assert page is not None
+        assert page["parameter_journal"][0]["unchanged"] is True
+        assert page["parameter_journal"][0]["sim_date"] == "02.11.2026"
+        absent = session.company("ТК2")
+        assert absent is not None and absent["parameter_journal"] == []
+    finally:
+        session.close()
+
+
+def test_concession_step_lowers_only_the_negotiated_rate(engine: WorldEngine) -> None:
+    sim = WorldSim(engine, GapRateProvider(), seed=1)
+    now = engine.clock.now
+    cargo = _cargo(now, cargo_id="C-CONC", load_to=now + timedelta(days=6))
+    sim.add_cargo(cargo)
+    base = sim._min_rate("ТК1", cargo)
+    assert base is not None and base > 0
+    apply_tuning(sim, "ТК1", CarrierTuning(concession_step=5))
+    lowered = sim._min_rate("ТК1", cargo)
+    assert lowered is not None and lowered < base
+    cargo.price_rub = float(lowered)
+    assert sim._best_plan("ТК1", cargo, external=False) is None
+    reason, plan = sim._decide("ТК1", cargo, float(lowered))
+    assert reason is None and plan is not None
+    assert sim._decide("ТК1", cargo, float(lowered - 1)) == ("low_rate", None)
+
+
+def test_company_and_system_patches_keep_tuning(scenario: Scenario) -> None:
+    tuned = with_company_tuning(scenario, "ТК1", CarrierTuning(home_direction_margin=9, concession_step=2))
+    patched = apply_company_patch(tuned, "ТК1", patch_from_company(tuned, "ТК1"))
+    assert patched.find_company("ТК1").tuning.home_direction_margin == 9
+    assert patched.find_company("ТК2").tuning == CarrierTuning()
+    again = apply_system_settings(tuned, SystemSettings.from_scenario(tuned))
+    assert again.find_company("ТК1").tuning.concession_step == 2
+
+
+def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journal(tmp_path: Path) -> None:
+    path = tmp_path / "system_settings.json"
+    app = create_app(db_path=tmp_path / "ui.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        page = client.get("/settings")
+        assert page.status_code == 200
+        assert 'data-key="agent.model"' in page.text
+        assert "OPENAI_API_KEY" in page.text
+        body = client.get("/api/settings").json()
+        assert body["agent"] == {"model": "gpt-4.1-mini"}
+        body["agent"]["model"] = "gpt-test-model"
+        saved = client.post("/api/settings", json=body)
+        assert saved.status_code == 200
+        assert saved.json()["agent"]["model"] == "gpt-test-model"
+        assert client.app.state.session.system.daily_agent_model == "gpt-test-model"
+        bare = json.loads(json.dumps(body))
+        del bare["agent"]
+        fallback = client.post("/api/settings", json=bare)
+        assert fallback.status_code == 200
+        assert fallback.json()["agent"]["model"] == "gpt-4.1-mini"
+        blank = json.loads(json.dumps(fallback.json()))
+        blank["agent"]["model"] = " "
+        assert client.post("/api/settings", json=blank).status_code == 422
+        company = client.get("/company/ТК1")
+        assert 'id="parameter-journal"' in company.text
+        assert "Дневные параметры" in company.text
+        script = client.get("/static/company.js").text
+        assert "parameter_journal" in script
+        assert "без изменений" in script
+        assert "→" in script
