@@ -376,13 +376,26 @@ dialog.sheet {
 #cargo-events .cargo-round summary:hover, #cargo-events .cargo-round summary:focus-visible { color: var(--amber); }
 #cargo-events .cargo-round ul { margin: 4px 0 0; padding-left: 14px; }
 details { color: var(--muted); }
-.linkish, #cargo-list button, #trip-list button, #cargo-events button {
+.linkish, #cargo-list button, #trip-list button, #cargo-list a.linkish, #trip-list a.linkish, #cargo-events button {
   background: transparent;
   border: 0;
   color: var(--amber);
   padding: 0;
   text-align: left;
   cursor: pointer;
+  text-decoration: none;
+}
+a.row-btn { text-decoration: none; }
+a.entity-title {
+  color: inherit;
+  text-decoration: none;
+}
+a.entity-title:hover, a.share-link:hover { color: var(--amber); }
+.share-link {
+  display: inline-block;
+  margin: 0 12px 0 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 #cargo-life { margin: 0 0 12px; padding-left: 18px; }
 #cargo-life li { margin: 4px 0; }

@@ -44,15 +44,15 @@ def test_entity_pager_markup_and_wiring(tmp_path):
             assert "eventPager.sync()" in js
 
         app_js = client.get("/static/app.js").text
-        assert "openCargo(trip.cargo_id, tripCargoIds)" in app_js
-        assert "openCargo(cargo.id, panelCargoIds)" in app_js
-        assert "openThread(row.id, () => dialogRows.map((item) => item.id))" in app_js
+        assert "getIds: tripCargoIds" in app_js or "openTrip(trip.cargo_id" in app_js
+        assert "getIds: panelCargoIds" in app_js
+        assert "dialogRows.map((item) => item.id)" in app_js
         assert "openEvent(row, () => journalRows)" in app_js
 
         company_js = client.get("/static/company.js").text
-        assert "openCargo(trip.cargo_id, companyTripCargoIds)" in company_js
-        assert "openCargo(cargo.id, companyCargoIds)" in company_js
-        assert "openThread(row.id, () => payload.dialogs.map((item) => item.id))" in company_js
+        assert "getIds: companyTripCargoIds" in company_js or "openTrip(trip.cargo_id" in company_js
+        assert "getIds: companyCargoIds" in company_js
+        assert "payload.dialogs.map((item) => item.id)" in company_js
         # Журнал панели компании убран (#64); события листаются из журнала карточки груза.
         assert "openEvent(row, getRows)" in company_js
         assert "payload.events.filter(" not in company_js
