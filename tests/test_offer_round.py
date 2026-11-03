@@ -18,7 +18,9 @@ def _dialog_offers(sim, conversation_id: str) -> list:
     return [
         message
         for message in sim.bus.messages.values()
-        if message.conversation_id == conversation_id and message.envelope and message.envelope.get("type") == "offer"
+        if message.conversation_id == conversation_id
+        and message.envelope
+        and message.envelope.get("type") in {"ask_price", "offer"}
     ]
 
 
@@ -31,10 +33,10 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
         session.set_speed(3600)
         rounds: dict[tuple[str, str, str], list[int]] = {}
         placed: dict[tuple[str, str, str], tuple[int, int]] = {}
-        for _ in range(240):
-            session.tick(0.5)
+        for _ in range(60):
+            session.tick(5)
             for index, row in enumerate(session.journal):
-                if row["type"] != "offer" or row["title"].startswith("Отказы"):
+                if row["type"] != "offer" or row["title"].startswith("Отказы") or row["title"].startswith("Запрос цены"):
                     continue
                 detail = row["detail"]
                 match = ROW.match(row["title"])
@@ -43,7 +45,11 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
                 assert (forwarder, carrier, cargo_id) == (detail["forwarder_id"], detail["carrier_id"], detail["cargo_id"])
 
                 offers = _dialog_offers(sim, detail["conversation_id"])
-                first, last = offers[0], offers[-1]
+                assert offers
+                first = offers[0]
+                rate_offers = [message for message in offers if message.envelope.get("type") == "offer"]
+                assert rate_offers, row["title"]
+                last = rate_offers[-1]
                 assert int(round_no) == detail["round"] == last.envelope["round"] >= 1
                 assert rate == _money(last.envelope["rate_rub"]) and detail["rate_rub"] == last.envelope["rate_rub"]
                 assert detail["first_sent_at"] == first.sim_at.isoformat()
@@ -57,13 +63,19 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
                     assert row["id"] == old_id
                     assert index <= old_index
                 placed[thread] = (index, row["id"])
+            if any(max(values) >= 2 for values in rounds.values()):
+                break
 
         assert any(max(values) >= 2 for values in rounds.values())
         for thread, values in rounds.items():
             assert values == sorted(values), thread
 
         rows = client.get("/api/events", params={"type": "offer", "limit": 2000}).json()
-        live = [row for row in rows if not row["title"].startswith("Отказы")]
+        live = [
+            row
+            for row in rows
+            if not row["title"].startswith("Отказы") and not row["title"].startswith("Запрос цены")
+        ]
         threads = [(r["detail"]["forwarder_id"], r["detail"]["carrier_id"], r["detail"]["cargo_id"]) for r in live]
         assert len(threads) == len(set(threads))
         for row in live:

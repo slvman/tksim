@@ -183,12 +183,7 @@ class LiveSession:
 
     def company(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
-            events = [item for item in self.journal if not item["companies"] or company_id in item["companies"]]
-            return build_company(
-                self.sim,
-                company_id,
-                events=list(reversed(events[-self.system.company_events_limit :])),
-            )
+            return build_company(self.sim, company_id)
 
     def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict[str, Any]]:
         with self._lock:
@@ -453,7 +448,7 @@ class LiveSession:
         messages = self.sim.bus.messages
         for message in islice(messages.values(), self._offers_read, None):
             envelope = message.envelope
-            if not envelope or envelope.get("type") != "offer" or message.sim_at is None:
+            if not envelope or envelope.get("type") not in {"offer", "ask_price"} or message.sim_at is None:
                 continue
             first_at = self._dialog_offers.get(message.conversation_id, (message.sim_at, None))[0]
             self._dialog_offers[message.conversation_id] = (first_at, envelope)
@@ -530,13 +525,21 @@ class LiveSession:
         reason = f" ({label(offer.reason)})" if offer.reason else ""
         first_at, last = self._dialog_offers.get(offer.conversation_id or "", (None, None))
         round_no = int(last["round"]) if last else offer.round
-        rate = last["rate_rub"] if last else offer.rate_rub
+        if last and "rate_rub" in last:
+            rate = last["rate_rub"]
+        elif offer.rate_rub:
+            rate = offer.rate_rub
+        else:
+            rate = offer.counter_rate_rub
         since = "" if first_at is None else f" (с {_when(first_at.isoformat())})"
+        # Пока в диалоге не было ставки экспедитора — это запрос цены, в т.ч. после снятия quoted.
+        kind = "Запрос цены" if offer.ask_price and not (last and last.get("type") == "offer") else "Предложение"
+        rate_part = "" if rate is None else f" · {_money(rate)} ₽"
         self._append(
             "offer",
             [offer.forwarder_id, offer.carrier_id],
-            f"Предложение {offer.forwarder_id} → {offer.carrier_id} · {offer.cargo_id} · раунд {round_no}"
-            f" · {_money(rate)} ₽{since}: {label(offer.state)}{reason}",
+            f"{kind} {offer.forwarder_id} → {offer.carrier_id} · {offer.cargo_id} · раунд {round_no}"
+            f"{rate_part}{since}: {label(offer.state)}{reason}",
             {
                 "offer_id": offer.offer_id,
                 "state": offer.state,

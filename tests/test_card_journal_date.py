@@ -27,10 +27,14 @@ def test_multiday_cargo_card_shows_date_for_past_days(tmp_path):
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(200):
-            session.tick(0.5)
+        start = session.sim.engine.clock.start.date()
+        for _ in range(80):
+            session.tick(5)
+            now = datetime.fromisoformat(client.get("/api/state").json()["clock"]["sim_now"]).astimezone(MSK)
+            if (now.date() - start).days >= 2:
+                break
         now = datetime.fromisoformat(client.get("/api/state").json()["clock"]["sim_now"]).astimezone(MSK)
-        assert (now.date() - session.sim.engine.clock.start.date()).days >= 2
+        assert (now.date() - start).days >= 2
         mixed = 0
         for cargo_id in session.sim.cargos:
             rows = client.get(f"/api/cargos/{cargo_id}").json()["events"]

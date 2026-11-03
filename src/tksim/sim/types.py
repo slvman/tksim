@@ -32,6 +32,9 @@ def _reply_text(offer: Offer, kind: str, fields: dict[str, Any]) -> str:
         pickup = _when(fields.get("eta_pickup"))
         text = f"Готов, машина {fields.get('truck_id')}"
         return f"{text}, подача {pickup}." if pickup else f"{text}."
+    if kind == "quote":
+        rate = fields.get("rate_rub", fields.get("min_rate_rub"))
+        return f"Готов от {_money(rate)} ₽." if rate is not None else "Готов назвать ставку."
     if kind == "deal_confirm":
         return "Подтверждаю перевозку."
     if kind == "decline":
@@ -48,7 +51,8 @@ def _reply_text(offer: Offer, kind: str, fields: dict[str, Any]) -> str:
 class Offer:
     """Опрос экспедитора и ответы ТК по одному грузу.
 
-    Состояния: sent (опрос у ТК) → ready (ТК готово, машина-кандидат без брони) →
+    Первый шаг диалога — ``ask_price`` (без ставки экспедитора): ТК отвечает ``quoted`` со своей
+    ставкой. Дальше: sent (опрос со ставкой) → ready (ТК готово, машина-кандидат без брони) →
     proposed (экспедитор предложил сделку) → agreed (ТК подтвердило перевозку) →
     confirmed (машина забронирована, сделка). Боковые исходы: declined, released.
     """
@@ -67,6 +71,7 @@ class Offer:
     counter_rate_rub: int | None = None
     ready_at: datetime | None = None
     stall_until: datetime | None = None
+    ask_price: bool = False
 
 
 @dataclass
@@ -83,6 +88,12 @@ class Negotiation:
     counters: dict[str, int] = field(default_factory=dict)
     proposed: list[str] = field(default_factory=list)
     deal_wait_until: datetime | None = None
+    # Первый раунд ещё не ушёл: вместо ставки экспедитора — запрос цены у ТК.
+    price_asked: bool = False
+    # Очередь последовательного опроса со ставкой: следующий offer — после отказа / таймаута / снятия.
+    queue: list[str] = field(default_factory=list)
+    pending_rates: dict[str, float] = field(default_factory=dict)
+    awaiting_counter: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -112,13 +123,17 @@ class Deal:
 
 @dataclass
 class Rating:
-    """Рейтинг одной пары экспедитор–ТК: запросы и «Готов» по грузам, не по сообщениям раундов.
+    """Рейтинг, который наблюдатель держит о контрагенте: запросы, «Готов» и отмены.
 
-    У каждого экспедитора свой набор. Доставки в рейтинг не входят.
+    Ключ в мире — (наблюдатель, субъект). Экспедитор копит запросу/«Готов» по ТК.
+    Отмена предварительно заключенной сделки (`proposed` / `agreed`) пишет груз в
+    ``cancels`` у пострадавшей стороны (рейтинг отменяющего в её глазах).
+    Доставки в рейтинг не входят.
     """
 
     asked: set[str] = field(default_factory=set)
     ready: set[str] = field(default_factory=set)
+    cancels: set[str] = field(default_factory=set)
 
     @property
     def requests(self) -> int:

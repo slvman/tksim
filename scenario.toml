@@ -46,9 +46,13 @@ reposition_empty = false
 margin_pct = 15
 margin_floor_pct = 10
 margin_lift_max_pct = 20
+# Сколько ТК поставить в очередь одного раунда. Опрос идёт по одному: следующий —
+# после отказа, таймаута окна сбора или снятия, не параллельно.
 fanout_local = 5
 # fanout_panda зарезервирован (фаза 4/сеть Panda): в локальной симуляции не используется.
 fanout_panda = 3
+# Сколько «готовых» отнимает одна отмена предварительной сделки (proposed/agreed) в _score.
+cancel_rating_penalty = 1
 # Порог ставки ТК этими ключами не задаётся: маржа считается по машине
 # (направление, простой, цепочка). Старые ключи home_min_profit_pct,
 # return_min_profit_pct, round_min_profit_pct, instant_accept_profit_pct загрузчик не читает.

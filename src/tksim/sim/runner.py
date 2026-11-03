@@ -408,6 +408,9 @@ class WorldSim:
     def _read_inbox(self, carrier_id: str) -> bool:
         return self.carrier._read_inbox(carrier_id)
 
+    def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
+        return self.carrier._on_ask_price(carrier_id, envelope, conversation_id)
+
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
         return self.carrier._on_offer(carrier_id, envelope, conversation_id)
 
@@ -494,6 +497,11 @@ class WorldSim:
 
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         return self.forwarder._send_round(forwarder_id, cargo, negotiation)
+
+    def _send_ask_price(
+        self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation
+    ) -> None:
+        return self.forwarder._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
 
     def _send_offer(
         self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float
@@ -865,23 +873,30 @@ class WorldSim:
     def _company_trucks(self, company_id: str) -> list[TruckRuntime]:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]
 
-    def _rating(self, forwarder_id: str, carrier_id: str) -> Rating:
-        key = (forwarder_id, carrier_id)
+    def _rating(self, observer_id: str, subject_id: str) -> Rating:
+        key = (observer_id, subject_id)
         rating = self.ratings.get(key)
         if rating is None:
             rating = Rating()
             self.ratings[key] = rating
         return rating
 
-    def _score(self, forwarder_id: str, carrier_id: str) -> float:
-        """Доля грузов с «Готов» среди грузов, которые этот экспедитор спрашивал у этой ТК.
+    def _note_cancel(self, *, canceller: str, other: str, cargo_id: str) -> None:
+        """Отмена предварительной сделки: рейтинг отменяющего падает в глазах другой стороны."""
+        self._rating(other, canceller).cancels.add(cargo_id)
 
-        Чужой экспедитор этот счёт не видит. Доставки балл не добавляют.
+    def _score(self, observer_id: str, subject_id: str) -> float:
+        """Рейтинг субъекта в глазах наблюдателя: (готовые − штраф × отмены) / запросы.
+
+        Запросы и «Готов» копит экспедитор по ТК. Отмены предварительной сделки пишет
+        пострадавшая сторона. Доставки балл не добавляют. Чужой наблюдатель этот счёт не видит.
         """
-        rating = self._rating(forwarder_id, carrier_id)
+        rating = self._rating(observer_id, subject_id)
         if rating.requests == 0:
             return 0.0
-        return rating.accepted / rating.requests
+        penalty = self._company(observer_id).policy.cancel_rating_penalty
+        effective = rating.accepted - penalty * len(rating.cancels)
+        return max(0.0, effective / rating.requests)
 
     def _schedule_stamp_now(self) -> tuple[object, ...]:
         scenario = self.engine.scenario
@@ -945,7 +960,7 @@ class WorldSim:
         """В конец дня все открытые диалоги закрываются, живые опросы снимаются."""
         self.day_ends.append(at)
         for offer in self.offers.values():
-            if offer.state not in {"sent", "ready", "proposed", "agreed"}:
+            if offer.state not in {"sent", "quoted", "ready", "proposed", "agreed"}:
                 continue
             self._stop_stall(offer)
             offer.state = "released"

@@ -58,6 +58,8 @@ class Policy:
     forwarder_deal_wait_floor_real_s: int = 10
     carrier_stall_max_min: int = 40
     carrier_stall_floor_real_s: int = 20
+    # Сколько «готовых» отнимает одна отмена предварительной сделки в формуле _score.
+    cancel_rating_penalty: float = 1.0
     start_trucks: str = "random"
     max_open_trips: int = 2
 
@@ -348,6 +350,9 @@ def _policy(raw: dict[str, Any]) -> Policy:
     start_trucks = row.get("start_trucks", defaults["start_trucks"].default)
     if start_trucks not in START_TRUCKS:
         raise ScenarioError('policy.start_trucks must be "random" or "home"')
+    cancel_penalty = row.get("cancel_rating_penalty", defaults["cancel_rating_penalty"].default)
+    if isinstance(cancel_penalty, bool) or not isinstance(cancel_penalty, (int, float)) or float(cancel_penalty) < 0:
+        raise ScenarioError("policy.cancel_rating_penalty must be a number >= 0")
     return Policy(
         margin_pct=float(row["margin_pct"]),
         margin_floor_pct=float(row["margin_floor_pct"]),
@@ -362,6 +367,7 @@ def _policy(raw: dict[str, Any]) -> Policy:
         margin_cut_after_min=int(row["margin_cut_after_min"]),
         margin_cut_points=float(row["margin_cut_points"]),
         next_round_hours=int(row["next_round_hours"]),
+        cancel_rating_penalty=float(cancel_penalty),
         start_trucks=start_trucks,
         **timeouts,
     )

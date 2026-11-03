@@ -251,7 +251,10 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
         kind = envelope.get("type")
         text = _human(message.text)
         short = text
-        if kind == "offer" and message.conversation_id not in offered:
+        if kind == "ask_price" and message.conversation_id not in offered:
+            short = "Запрос цены."
+            offered.add(message.conversation_id)
+        elif kind == "offer" and message.conversation_id not in offered:
             short = f"Ставка {_money(envelope['rate_rub'])} ₽."
             offered.add(message.conversation_id)
         elif kind == "round_ask":

@@ -1,0 +1,106 @@
+"""Первое сообщение диалога — запрос цены у ТК, без ставки экспедитора."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from test_phase1_sim import _cargo
+from tksim.agents.rules import offer_rate
+from tksim.bus.envelope import PREFIX
+from tksim.cargo.ladder import Ladder
+from tksim.rates.provider import GapRateProvider
+from tksim.sim.runner import WorldSim
+from tksim.world.engine import WorldEngine
+
+
+def _sim(engine: WorldEngine, *, price: float, carriers=("ТК1",)) -> tuple[WorldSim, object]:
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim._targets = lambda forwarder_id, cargo: list(carriers)
+    cargo = _cargo(
+        engine.clock.now,
+        cargo_id="C-ASK",
+        price_rub=price,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=price, ceiling_rub=price + 4_000),
+    )
+    sim.add_cargo(cargo)
+    return sim, cargo
+
+
+def _human(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.startswith(PREFIX))
+
+
+def _dialog(sim: WorldSim, conversation_id: str) -> list[tuple[str, int | None, str]]:
+    rows = []
+    for message in sim.bus.messages.values():
+        if message.conversation_id != conversation_id or not message.envelope:
+            continue
+        rows.append(
+            (
+                message.envelope["type"],
+                message.envelope.get("rate_rub"),
+                _human(message.text),
+            )
+        )
+    return rows
+
+
+def test_ask_price_then_accept_carrier_quote_and_close_deal(engine: WorldEngine) -> None:
+    """Ставка ТК укладывается в потолок экспедитора — сделка по этой ставке."""
+    sim, cargo = _sim(engine, price=12_500)
+    start = engine.clock.now
+    sim._settle()
+
+    ask = sim.offers["O-C-ASK-1-1"]
+    assert ask.ask_price and ask.state == "released" and ask.rate_rub == 0
+    assert ask.counter_rate_rub == 11_200
+    assert _dialog(sim, ask.conversation_id)[:2] == [
+        ("ask_price", None, "Груз C-ASK Москва → Казань, какая ставка на перевозку?"),
+        ("quote", 11_200, "Готов от 11\u00a0200 ₽."),
+    ]
+
+    offered = next(offer for offer in sim.offers.values() if offer.round == 2)
+    assert offered.rate_rub == 11_200 and offered.ask_price is False
+    assert offered.conversation_id == ask.conversation_id
+    assert _dialog(sim, ask.conversation_id)[2][0] == "offer"
+    assert _dialog(sim, ask.conversation_id)[2][2] == "Моя ставка 11\u00a0200 ₽."
+
+    ceiling = offer_rate(12_500, 10)
+    assert 11_200 <= ceiling
+
+    sim.run_until(start + timedelta(minutes=29))
+    deal = sim.deals[cargo.cargo_id]
+    assert deal.kind == "carriage" and deal.carrier_rate_rub == 11_200
+    assert offered.state == "confirmed"
+    assert sim.negotiations[cargo.cargo_id].margin_pct == 15
+    engine.audit()
+
+
+def test_ask_price_then_forwarder_sends_its_maximum_when_quote_is_too_high(engine: WorldEngine) -> None:
+    """Ставка ТК выше потолка — экспедитор шлёт свой максимум (пол маржи), дальше прежние правила."""
+    sim, cargo = _sim(engine, price=10_000)
+    start = engine.clock.now
+    sim._settle()
+
+    ask = sim.offers["O-C-ASK-1-1"]
+    assert ask.state == "released" and ask.counter_rate_rub == 11_200
+    ceiling = offer_rate(10_000, 10)
+    assert ask.counter_rate_rub > ceiling == 9_000
+
+    maximum = next(offer for offer in sim.offers.values() if offer.round == 2)
+    assert maximum.rate_rub == ceiling
+    assert maximum.state == "declined" and maximum.reason == "low_rate"
+    assert maximum.counter_rate_rub == 11_200
+    assert _dialog(sim, ask.conversation_id)[2] == ("offer", 9_000, "Моя ставка 9\u00a0000 ₽.")
+
+    negotiation = sim.negotiations[cargo.cargo_id]
+    assert negotiation.pending_cut is True
+    assert negotiation.next_round_at == start + timedelta(minutes=30)
+    assert negotiation.countered == set()
+    assert negotiation.counters == {"ТК1": 11_200}
+    assert cargo.cargo_id not in sim.deals
+
+    sim.run_until(start + timedelta(minutes=31))
+    assert sim.negotiations[cargo.cargo_id].margin_pct == 10
+    assert cargo.cargo_id not in sim.deals
+    engine.audit()

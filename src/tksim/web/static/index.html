@@ -73,8 +73,17 @@
     </section>
   </main>
   <dialog id="event-dialog">
-    <h2 id="event-title"></h2>
-    <p id="event-time"></p>
+    <header class="sheet-head">
+      <div class="sheet-who">
+        <h2 id="event-title"></h2>
+        <p id="event-time"></p>
+      </div>
+      <nav class="entity-pager" id="event-pager" aria-label="События журнала">
+        <button type="button" data-pager="prev" aria-label="Предыдущий" disabled>‹</button>
+        <span data-pager="pos" class="entity-pager-pos"></span>
+        <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
+      </nav>
+    </header>
     <dl id="event-detail"></dl>
     <button type="button" id="event-cargo" hidden>Карточка груза</button>
     <button type="button" id="event-thread" hidden>Диалог</button>
@@ -86,18 +95,38 @@
         <h2 id="thread-title"></h2>
         <p id="thread-meta"></p>
       </div>
+      <nav class="entity-pager" id="thread-pager" aria-label="Диалоги">
+        <button type="button" data-pager="prev" aria-label="Предыдущий" disabled>‹</button>
+        <span data-pager="pos" class="entity-pager-pos"></span>
+        <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
+      </nav>
+      <a id="thread-share" class="share-link" href="#">ссылка</a>
       <button type="button" id="thread-cargo">Груз</button>
       <button type="button" id="thread-close" aria-label="Закрыть">×</button>
     </header>
     <ol id="thread-messages" class="chat-log"></ol>
   </dialog>
   <dialog id="cargo-dialog" class="sheet">
-    <h2 id="cargo-title"></h2>
-    <p id="cargo-state"></p>
+    <header class="sheet-head">
+      <div class="sheet-who">
+        <h2><a id="cargo-title" class="entity-title" href="#"></a></h2>
+        <p id="cargo-state"></p>
+      </div>
+      <nav class="entity-pager" id="cargo-pager" aria-label="Грузы">
+        <button type="button" data-pager="prev" aria-label="Предыдущий" disabled>‹</button>
+        <span data-pager="pos" class="entity-pager-pos"></span>
+        <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
+      </nav>
+    </header>
     <ol id="cargo-life"></ol>
     <h3>Журнал</h3>
     <ul id="cargo-events"></ul>
+    <a id="cargo-share" class="share-link" href="#">Скопировать ссылку</a>
     <button type="button" id="cargo-close">Закрыть</button>
+  </dialog>
+  <dialog id="miss-dialog">
+    <p id="miss-text"></p>
+    <button type="button" id="miss-close">Закрыть</button>
   </dialog>
   <dialog id="reset-dialog">
     <h2>Сбросить прогон?</h2>

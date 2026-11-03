@@ -14,6 +14,7 @@ STATUS_RU = {
     "expired": "снят",
     "sent": "отправлено",
     "ready": "готов",
+    "quoted": "ставка ТК",
     "proposed": "предложение сделки",
     "agreed": "подтверждение перевозки",
     "declined": "отказ",
@@ -46,6 +47,8 @@ REASON_RU = {
 }
 
 ENVELOPE_RU = {
+    "ask_price": "запрос цены",
+    "quote": "ставка ТК",
     "offer": "предложение",
     "propose_deal": "предложение сделки",
     "deal_confirm": "подтверждение перевозки",

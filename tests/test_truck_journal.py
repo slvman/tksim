@@ -107,12 +107,16 @@ def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(360):
-            session.tick(0.5)
-        rows = [row for row in session.journal if row["type"] == "truck"]
         names = "|".join(re.escape(city.name) for city in load_scenario().cities)
         trip = re.compile(rf"^ТК\d-\d в рейсе: (?:{names}) → (?:{names}), груз C-\d{{4}}$")
         empty = re.compile(rf"^ТК\d-\d в рейсе: (?:{names}) → (?:{names}) порожний, далее (?:{names}) → (?:{names}), груз C-\d{{4}}$")
+        rows = []
+        for _ in range(80):
+            session.tick(5)
+            rows = [row for row in session.journal if row["type"] == "truck"]
+            titles = [row["title"] for row in rows]
+            if any(trip.match(title) for title in titles) and any(empty.match(title) for title in titles):
+                break
         titles = [row["title"] for row in rows]
         assert any(trip.match(title) for title in titles)
         assert any(empty.match(title) for title in titles)
@@ -128,9 +132,12 @@ def test_cargo_card_lists_truck_trip_and_release(tmp_path) -> None:
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(360):
-            session.tick(0.5)
-        delivered = [cargo.cargo_id for cargo in session.sim.cargos.values() if cargo.state == "delivered"]
+        delivered: list[str] = []
+        for _ in range(80):
+            session.tick(5)
+            delivered = [cargo.cargo_id for cargo in session.sim.cargos.values() if cargo.state == "delivered"]
+            if delivered:
+                break
         assert delivered
         started = 0
         for cargo_id in delivered:

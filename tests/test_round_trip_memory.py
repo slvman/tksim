@@ -244,7 +244,7 @@ def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) ->
     assert deal["pair_cargo_id"] == "C-BACK" and deal["pair_deal_id"] == sim.deals["C-BACK"].deal_id
     assert trip["pair_cargo_id"] == "C-BACK" and trip["pair_deal_id"] == sim.deals["C-BACK"].deal_id
 
-    company = build_company(sim, "ТК1", events=[])
+    company = build_company(sim, "ТК1")
     assert company is not None
     row = next(item for item in company["deals"] if item["cargo_id"] == "C-OUT")
     assert row["pair_cargo_id"] == "C-BACK" and row["pair_deal_id"] == sim.deals["C-BACK"].deal_id

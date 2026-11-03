@@ -12,7 +12,7 @@ from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
 
 
-def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]]) -> dict[str, Any] | None:
+def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
     scenario = sim.engine.scenario
     company = next((item for item in scenario.companies if item.company_id == company_id), None)
     if company is None:
@@ -90,6 +90,7 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
         for offer in sim.offers.values()
         if company_id in {offer.forwarder_id, offer.carrier_id}
     ]
+    ratings = _company_ratings(sim, company_id)
     earned = head["earned_rub"]
     expected = head["expected_rub"]
     history = _profit_history(sim, company_id)
@@ -104,6 +105,7 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
         "trucks": trucks,
         "cargos": cargos,
         "deals": deals,
+        "ratings": ratings,
         "offers": offers,
         "money": {
             "earned_rub": earned,
@@ -114,13 +116,32 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
         },
         "trips": _company_trips(sim, snap["trips"], company_id),
         "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
-        "events": events,
         "daily_agent": company_id == DAILY_COMPANY,
         "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
         "labels": snap.get("labels", {}),
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],
     }
+
+
+def _company_ratings(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
+    """Рейтинги, которые эта компания держит о контрагентах (то, что она сама знает)."""
+    rows: list[dict[str, Any]] = []
+    for (observer, subject), rating in sorted(sim.ratings.items()):
+        if observer != company_id:
+            continue
+        if rating.requests == 0 and not rating.cancels:
+            continue
+        rows.append(
+            {
+                "company_id": subject,
+                "requests": rating.requests,
+                "accepted": rating.accepted,
+                "cancels": len(rating.cancels),
+                "score": sim._score(observer, subject),
+            }
+        )
+    return rows
 
 
 def _company_trips(sim: WorldSim, trips: list[dict[str, Any]], company_id: str) -> list[dict[str, Any]]:

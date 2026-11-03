@@ -27,6 +27,8 @@ const eventDetail = document.querySelector("#event-detail");
 const threadDialog = document.querySelector("#thread-dialog");
 const cargoDialog = document.querySelector("#cargo-dialog");
 const resetDialog = document.querySelector("#reset-dialog");
+const missDialog = document.querySelector("#miss-dialog");
+const missText = document.querySelector("#miss-text");
 
 let state = null;
 let anchorPerf = performance.now();
@@ -36,6 +38,15 @@ let journalRows = [];
 let dialogRows = [];
 let openThreadId = null;
 let openCargoId = null;
+let openEventId = null;
+/** Какой entity-параметр сейчас в URL у открытой карточки груза: cargo | trip. */
+let openCargoKind = "cargo";
+/** Не очищать URL при программном close перед сменой карточки. */
+let suppressLinkClear = false;
+/** Списки, из которых открыли карточку: getter актуального порядка (SSE обновляет содержимое). */
+let cargoBrowseIds = () => [];
+let threadBrowseIds = () => [];
+let eventBrowseRows = () => [];
 const cityByCode = new Map();
 const companyById = new Map();
 
@@ -686,24 +697,49 @@ function tripExceptionNote(trip) {
   return "";
 }
 
+function tripCargoIds() {
+  return uniqueIds(((state && state.trips) || []).map((trip) => trip.cargo_id));
+}
+
+function panelCargoIds() {
+  if (!state) return [];
+  const order = { searching: 0, new: 1, assigned: 2, loading: 3, in_transit: 4, delivered: 5, expired: 6 };
+  return uniqueIds([...state.cargos].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9)).map((cargo) => cargo.id));
+}
+
+function entityListLink(kind, id, className, text, onOpen) {
+  const item = document.createElement("li");
+  const link = document.createElement("a");
+  link.href = entityHref(kind, id);
+  link.className = className;
+  link.dataset.key = id;
+  link.textContent = text;
+  link.addEventListener("click", (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    onOpen();
+  });
+  item.append(link);
+  return item;
+}
+
 function renderTrips() {
   if (!tripList || !state) return;
   const rows = state.trips || [];
   if (unchanged("trips", rows.map((t) => [t.truck_id, t.origin, t.dest, t.cargo_id, t.status, t.empty, t.pair_cargo_id, t.pair_deal_id]))) return;
   tripList.replaceChildren(
     ...rows.map((trip) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
       const note = tripExceptionNote(trip);
-      button.className = `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`;
       const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
       const pair = pairPhrase(trip);
       const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
-      button.textContent = `${trip.truck_id} ${route} · ${tail}`;
-      button.addEventListener("click", () => openCargo(trip.cargo_id));
-      item.append(button);
-      return item;
+      return entityListLink(
+        "trip",
+        trip.cargo_id,
+        `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`,
+        `${trip.truck_id} ${route} · ${tail}`,
+        () => openTrip(trip.cargo_id, { getIds: tripCargoIds }),
+      );
     }),
   );
   if (!rows.length) {
@@ -711,6 +747,7 @@ function renderTrips() {
     empty.textContent = "Нет рейсов";
     tripList.append(empty);
   }
+  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
 }
 
 function renderCargos() {
@@ -721,15 +758,14 @@ function renderCargos() {
   if (unchanged("cargos", rows.map((c) => [c.id, c.origin, c.dest, c.price_rub, c.state]))) return;
   cargoList.replaceChildren(
     ...rows.map((cargo) => {
-      const item = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
       const stateKey = cargo.state || "new";
-      button.className = `linkish cargo-row cargo-${stateKey}`;
-      button.textContent = `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`;
-      button.addEventListener("click", () => openCargo(cargo.id));
-      item.append(button);
-      return item;
+      return entityListLink(
+        "cargo",
+        cargo.id,
+        `linkish cargo-row cargo-${stateKey}`,
+        `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`,
+        () => openCargo(cargo.id, { getIds: panelCargoIds }),
+      );
     }),
   );
   if (!rows.length) {
@@ -737,6 +773,7 @@ function renderCargos() {
     empty.textContent = "Нет грузов";
     cargoList.append(empty);
   }
+  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
 }
 
 function renderClock() {
@@ -799,7 +836,7 @@ function replaceRows(list, items) {
   const key = active && list.contains(active) ? active.dataset.key : undefined;
   list.replaceChildren(...items);
   if (key === undefined) return;
-  const same = [...list.querySelectorAll("button")].find((button) => button.dataset.key === key);
+  const same = [...list.querySelectorAll("button, a")].find((node) => node.dataset.key === key);
   if (same) same.focus();
 }
 
@@ -815,6 +852,22 @@ function rowItem(key, onOpen, ...content) {
   return item;
 }
 
+function rowLink(key, href, onOpen, ...content) {
+  const item = document.createElement("li");
+  const link = document.createElement("a");
+  link.href = href;
+  link.className = "linkish row-btn";
+  link.dataset.key = key;
+  link.append(...content);
+  link.addEventListener("click", (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    onOpen();
+  });
+  item.append(link);
+  return item;
+}
+
 function renderJournal() {
   if (unchanged("journal", journalRows)) return;
   replaceRows(
@@ -822,12 +875,16 @@ function renderJournal() {
     journalRows.map((row) => {
       const time = document.createElement("time");
       time.textContent = when(row.sim_at);
-      return rowItem(String(row.id), () => openEvent(row), time, document.createTextNode(cityText(row.title)));
+      return rowItem(String(row.id), () => openEvent(row, () => journalRows), time, document.createTextNode(cityText(row.title)));
     }),
   );
+  if (typeof eventPager !== "undefined" && typeof dialog !== "undefined" && dialog.open) eventPager.sync();
 }
 
-function openEvent(row) {
+function openEvent(row, getRows) {
+  if (typeof getRows === "function") eventBrowseRows = getRows;
+  else if (!dialog.open || openEventId == null) eventBrowseRows = () => [row];
+  openEventId = row.id;
   eventTitle.textContent = cityText(row.title);
   eventTime.textContent = when(row.sim_at);
   eventDetail.replaceChildren();
@@ -854,6 +911,7 @@ function openEvent(row) {
   const conversationId = row.detail && row.detail.conversation_id;
   threadButton.hidden = !conversationId;
   threadButton.onclick = () => openThread(conversationId);
+  eventPager.sync();
   if (!dialog.open) dialog.showModal();
 }
 
@@ -868,12 +926,43 @@ function profitRow(part) {
 }
 
 function cargoLink(cargoId) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "linkish";
-  button.textContent = cargoId;
-  button.addEventListener("click", () => openCargo(cargoId));
-  return button;
+  const link = document.createElement("a");
+  link.href = entityHref("cargo", cargoId);
+  link.className = "linkish";
+  link.textContent = cargoId;
+  link.addEventListener("click", (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    openCargo(cargoId);
+  });
+  return link;
+}
+
+function missLabel(kind) {
+  if (kind === "dialog") return "Диалог";
+  if (kind === "trip") return "Рейс";
+  return "Груз";
+}
+
+function showMissing(kind, id) {
+  missText.textContent = `${missLabel(kind)} «${id}» не найден`;
+  clearEntityLink({ replace: true });
+  if (!missDialog.open) missDialog.showModal();
+}
+
+function bindShare(el, kind, id) {
+  if (!el) return;
+  el.href = entityHref(kind, id);
+  el.onclick = async (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    const url = new URL(el.href, location.href).href;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(url);
+    } catch {
+      /* адрес уже в href */
+    }
+  };
 }
 
 function fillSelect(select, blankLabel, pairs) {
@@ -910,7 +999,12 @@ function renderDialogs() {
     dialogsEl,
     dialogRows.map((row) => {
       const at = row.sim_at ? when(row.sim_at) : "—";
-      return rowItem(String(row.id), () => openThread(row.id), `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id}`);
+      return rowLink(
+        String(row.id),
+        entityHref("dialog", row.id),
+        () => openThread(row.id, { getIds: () => dialogRows.map((item) => item.id) }),
+        `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id}`,
+      );
     }),
   );
   if (!dialogRows.length) {
@@ -918,6 +1012,7 @@ function renderDialogs() {
     empty.textContent = "Нет диалогов со сделкой";
     dialogsEl.append(empty);
   }
+  if (typeof threadPager !== "undefined" && typeof threadDialog !== "undefined" && threadDialog.open) threadPager.sync();
 }
 
 function chatText(text) {
@@ -962,23 +1057,37 @@ function renderChat(list, conversationId, messages, me) {
 }
 
 async function loadThread(conversationId) {
-  const response = await api(`/api/dialogs/${conversationId}`);
-  if (!response || !response.ok) return;
+  const response = await api(`/api/dialogs/${encodeURIComponent(conversationId)}`);
+  if (!response || !response.ok) return false;
   const payload = await response.json();
   const head = payload.conversation;
   openThreadId = conversationId;
   document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
   document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
   document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
+  bindShare(document.querySelector("#thread-share"), "dialog", conversationId);
   const me = [head.forwarder_id, head.carrier_id].includes(dialogCompany.value) ? dialogCompany.value : head.forwarder_id;
   renderChat(document.querySelector("#thread-messages"), conversationId, payload.messages, me);
+  threadPager.sync();
+  return true;
 }
 
-async function openThread(conversationId) {
-  await loadThread(conversationId);
+async function openThread(conversationId, opts) {
+  const { syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  if (typeof getIds === "function") threadBrowseIds = getIds;
+  else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [String(conversationId)];
+  const ok = await loadThread(conversationId);
+  if (!ok) {
+    openThreadId = null;
+    if (syncUrl) showMissing("dialog", conversationId);
+    return;
+  }
+  suppressLinkClear = true;
   if (cargoDialog.open) cargoDialog.close();
   if (dialog.open) dialog.close();
+  suppressLinkClear = false;
   if (!threadDialog.open) threadDialog.showModal();
+  if (syncUrl) setEntityLink("dialog", conversationId);
 }
 
 function pollsBlock(card, open) {
@@ -992,12 +1101,16 @@ function pollsBlock(card, open) {
     const offers = card.offers.filter((offer) => offer.conversation_id === row.id);
     const last = offers[offers.length - 1];
     const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "linkish";
-    button.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${last ? `${label(last.state)}${last.reason ? ` (${label(last.reason)})` : ""}` : row.status}${offers.length > 1 ? ` · раундов: ${offers.length}` : ""}`;
-    button.addEventListener("click", () => openThread(row.id));
-    item.append(button);
+    const link = document.createElement("a");
+    link.href = entityHref("dialog", row.id);
+    link.className = "linkish";
+    link.textContent = `${row.forwarder_id} → ${row.carrier_id} · ${last ? `${label(last.state)}${last.reason ? ` (${label(last.reason)})` : ""}` : row.status}${offers.length > 1 ? ` · раундов: ${offers.length}` : ""}`;
+    link.addEventListener("click", (event) => {
+      if (!samePageEntityClick(event)) return;
+      event.preventDefault();
+      openThread(row.id, { getIds: () => uniqueIds(card.dialogs.map((dialogRow) => dialogRow.id)) });
+    });
+    item.append(link);
     return item;
   }));
   block.append(head, list);
@@ -1051,16 +1164,20 @@ function roundSummary(group) {
 
 let roundChoice = { cargoId: null, open: new Map() };
 
-function eventButton(row) {
+function cargoCardEvents(card) {
+  return card.events || [];
+}
+
+function eventButton(row, getRows) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "linkish";
   button.textContent = `${row.card_time} ${cityText(row.card_title || row.title)}`;
-  button.addEventListener("click", () => openEvent(row));
+  button.addEventListener("click", () => openEvent(row, getRows));
   return button;
 }
 
-function roundBlock(group, open) {
+function roundBlock(group, open, getRows) {
   const block = document.createElement("details");
   block.className = "cargo-round";
   block.open = open;
@@ -1070,7 +1187,7 @@ function roundBlock(group, open) {
   const list = document.createElement("ul");
   list.replaceChildren(...group.rows.map((row) => {
     const item = document.createElement("li");
-    item.append(eventButton(row));
+    item.append(eventButton(row, getRows));
     return item;
   }));
   block.append(head, list);
@@ -1078,14 +1195,17 @@ function roundBlock(group, open) {
 }
 
 async function loadCargo(cargoId) {
-  const response = await api(`/api/cargos/${cargoId}`);
-  if (!response || !response.ok) return;
+  const response = await api(`/api/cargos/${encodeURIComponent(cargoId)}`);
+  if (!response || !response.ok) return null;
   const card = await response.json();
   const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   openCargoId = cargoId;
   if (roundChoice.cargoId !== cargoId) roundChoice = { cargoId, open: new Map() };
-  document.querySelector("#cargo-title").textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
+  const title = document.querySelector("#cargo-title");
+  title.textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
+  title.href = entityHref(openCargoKind, cargoId);
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
+  bindShare(document.querySelector("#cargo-share"), openCargoKind, cargoId);
   const life = document.querySelector("#cargo-life");
   life.replaceChildren(...cargoLines(card, pollsBlock(card, pollsOpen)).map((line) => {
     const item = document.createElement("li");
@@ -1093,21 +1213,65 @@ async function loadCargo(cargoId) {
     else item.append(line);
     return item;
   }));
+  const getRows = () => cargoCardEvents(card);
   const items = groupRounds(card.events);
   const lastRound = Math.max(0, ...items.filter((item) => item.round != null).map((item) => item.round));
   document.querySelector("#cargo-events").replaceChildren(...items.map((entry) => {
     const item = document.createElement("li");
-    if (entry.row) item.append(eventButton(entry.row));
-    else item.append(roundBlock(entry, roundChoice.open.get(entry.round) ?? entry.round === lastRound));
+    if (entry.row) item.append(eventButton(entry.row, getRows));
+    else item.append(roundBlock(entry, roundChoice.open.get(entry.round) ?? entry.round === lastRound, getRows));
     return item;
   }));
+  cargoPager.sync();
+  return card;
 }
 
-async function openCargo(cargoId) {
-  await loadCargo(cargoId);
+async function openCargo(cargoId, opts) {
+  const { kind = "cargo", syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  openCargoKind = kind;
+  if (typeof getIds === "function") cargoBrowseIds = getIds;
+  else if (!cargoDialog.open || openCargoId == null) cargoBrowseIds = () => [String(cargoId)];
+  const card = await loadCargo(cargoId);
+  if (!card) {
+    openCargoId = null;
+    if (syncUrl) showMissing(kind, cargoId);
+    return;
+  }
+  if (kind === "trip" && !card.trip) {
+    openCargoId = null;
+    if (cargoDialog.open) cargoDialog.close();
+    if (syncUrl) showMissing("trip", cargoId);
+    return;
+  }
+  suppressLinkClear = true;
   if (threadDialog.open) threadDialog.close();
   if (dialog.open) dialog.close();
+  suppressLinkClear = false;
   if (!cargoDialog.open) cargoDialog.showModal();
+  if (syncUrl) setEntityLink(kind, cargoId);
+}
+
+async function openTrip(cargoId, opts) {
+  const normalized = normalizeEntityOpen(opts);
+  return openCargo(cargoId, { ...normalized, kind: "trip" });
+}
+
+async function applyDeepLink() {
+  const link = currentEntityLink();
+  if (!link) {
+    suppressLinkClear = true;
+    if (cargoDialog.open) cargoDialog.close();
+    if (threadDialog.open) threadDialog.close();
+    suppressLinkClear = false;
+    return;
+  }
+  if (link.kind === "dialog") await openThread(link.id, { syncUrl: false });
+  else if (link.kind === "trip") await openTrip(link.id, { syncUrl: false, getIds: tripCargoIds });
+  else await openCargo(link.id, { kind: "cargo", syncUrl: false, getIds: panelCargoIds });
+  const opened =
+    (link.kind === "dialog" && openThreadId === link.id && threadDialog.open) ||
+    (link.kind !== "dialog" && openCargoId === link.id && cargoDialog.open);
+  if (!opened) showMissing(link.kind, link.id);
 }
 
 async function postJson(url, body) {
@@ -1156,6 +1320,10 @@ document.querySelector("#reset-confirm").addEventListener("click", async () => {
   dialogCargo.value = "";
   openThreadId = null;
   openCargoId = null;
+  openEventId = null;
+  cargoBrowseIds = () => [];
+  threadBrowseIds = () => [];
+  eventBrowseRows = () => [];
   fitted = false;
   citySig = "";
   lineSig = "";
@@ -1164,9 +1332,13 @@ document.querySelector("#reset-confirm").addEventListener("click", async () => {
   truckMarkers.clear();
   truckLayer.clearLayers();
   lineLayer.clearLayers();
+  suppressLinkClear = true;
   if (dialog.open) dialog.close();
   if (threadDialog.open) threadDialog.close();
   if (cargoDialog.open) cargoDialog.close();
+  if (missDialog.open) missDialog.close();
+  suppressLinkClear = false;
+  clearEntityLink({ replace: true });
   const snap = await postJson("/api/sim/reset");
   if (!snap) return;
   applySnapshot(snap);
@@ -1197,11 +1369,58 @@ filterCompany.addEventListener("change", () => eventsSoon(true));
 filterType.addEventListener("change", () => eventsSoon(true));
 dialogCompany.addEventListener("change", () => dialogsSoon(true));
 dialogCargo.addEventListener("change", () => dialogsSoon(true));
-document.querySelector("#event-close").addEventListener("click", () => dialog.close());
+const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
+  getIds: () => cargoBrowseIds(),
+  getCurrent: () => openCargoId,
+  go: (id) => openCargo(id),
+  dialog: cargoDialog,
+});
+const threadPager = bindEntityPager(document.querySelector("#thread-pager"), {
+  getIds: () => threadBrowseIds(),
+  getCurrent: () => openThreadId,
+  go: (id) => openThread(id),
+  dialog: threadDialog,
+});
+const eventPager = bindEntityPager(document.querySelector("#event-pager"), {
+  getIds: () => eventBrowseRows().map((row) => row.id),
+  getCurrent: () => openEventId,
+  go: (id) => {
+    const row = eventBrowseRows().find((item) => String(item.id) === String(id));
+    if (row) openEvent(row);
+  },
+  dialog,
+});
+document.querySelector("#event-close").addEventListener("click", () => {
+  openEventId = null;
+  dialog.close();
+});
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
-document.querySelector("#cargo-close").addEventListener("click", () => {
+document.querySelector("#cargo-close").addEventListener("click", () => cargoDialog.close());
+document.querySelector("#miss-close").addEventListener("click", () => missDialog.close());
+
+cargoDialog.addEventListener("close", () => {
   openCargoId = null;
-  cargoDialog.close();
+  if (!suppressLinkClear) {
+    const link = currentEntityLink();
+    if (link && (link.kind === "cargo" || link.kind === "trip")) clearEntityLink({ replace: true });
+  }
+});
+threadDialog.addEventListener("close", () => {
+  openThreadId = null;
+  if (!suppressLinkClear) {
+    const link = currentEntityLink();
+    if (link && link.kind === "dialog") clearEntityLink({ replace: true });
+  }
+});
+
+document.querySelector("#cargo-title").addEventListener("click", (event) => {
+  if (!openCargoId || !samePageEntityClick(event)) return;
+  event.preventDefault();
+  setEntityLink(openCargoKind, openCargoId, { replace: true });
+});
+
+window.addEventListener("popstate", () => {
+  applyDeepLink();
 });
 
 function frame() {
@@ -1236,6 +1455,7 @@ async function connect() {
   }
   applySnapshot(await response.json());
   openStream();
+  await applyDeepLink();
 }
 
 connect();

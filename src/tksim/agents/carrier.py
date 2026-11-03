@@ -61,7 +61,7 @@ class _RoundInquiry:
 
 
 class CarrierAgent:
-    """Решения перевозчика. Публикует только свои конверты: ready, decline, deal_confirm, round_ask."""
+    """Решения перевозчика. Публикует: quote, ready, decline, deal_confirm, round_ask."""
 
     def __init__(self, world: WorldSim) -> None:
         self.world = world
@@ -167,7 +167,9 @@ class CarrierAgent:
                 self.world.bus.ack(message.message_id)
                 continue
             kind = envelope.get("type")
-            if kind == "offer":
+            if kind == "ask_price":
+                changed |= self._on_ask_price(carrier_id, envelope, message.conversation_id)
+            elif kind == "offer":
                 changed |= self._on_offer(carrier_id, envelope, message.conversation_id)
             elif kind == "round_answer":
                 changed |= self._on_round_answer(carrier_id, envelope)
@@ -177,6 +179,42 @@ class CarrierAgent:
                 changed |= self._on_release(carrier_id, envelope)
             self.world.bus.ack(message.message_id)
         return changed
+
+    def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
+        """Запрос цены без ставки экспедитора: ТК называет свой минимум или отказывает без ставки."""
+        offer_id = str(envelope["offer_id"])
+        if offer_id in self.world.offers:
+            return False
+        cargo = self.world.cargos.get(str(envelope["cargo_id"]))
+        if cargo is None or cargo.state not in {"new", "searching"}:
+            return False
+        offer = Offer(
+            offer_id=offer_id,
+            cargo_id=cargo.cargo_id,
+            forwarder_id=str(envelope["forwarder_id"]),
+            carrier_id=carrier_id,
+            round=int(envelope.get("round") or 1),
+            rate_rub=0.0,
+            state="sent",
+            conversation_id=conversation_id,
+            ask_price=True,
+        )
+        self.world.offers[offer_id] = offer
+        self.world._offer_epoch += 1
+        self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
+        reason, _plan = self._decide(carrier_id, cargo, float("inf"), avoid=self._promised_trucks(carrier_id))
+        if reason is not None and reason != "low_rate":
+            self._decline(offer, reason)
+            return True
+        counter = self._min_rate(carrier_id, cargo)
+        if counter is None:
+            self._decline(offer, "low_rate")
+            return True
+        offer.counter_rate_rub = counter
+        offer.state = "quoted"
+        self.world._offer_epoch += 1
+        self._reply(offer, "quote", {"rate_rub": int(counter), "min_rate_rub": int(counter)})
+        return True
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
         offer_id = str(envelope["offer_id"])
@@ -921,7 +959,7 @@ class CarrierAgent:
         return True
 
     def _decline(self, offer: Offer, reason: str) -> None:
-        if offer.state not in {"sent"} | LIVE_STATES:
+        if offer.state not in {"sent", "quoted"} | LIVE_STATES:
             return
         self._stop_stall(offer)
         offer.state = "declined"
@@ -1072,7 +1110,7 @@ class CarrierAgent:
         if offer is None or offer.carrier_id != carrier_id:
             return False
         self._stop_stall(offer)
-        if offer.state in {"sent"} | LIVE_STATES:
+        if offer.state in {"sent", "quoted"} | LIVE_STATES:
             offer.state = "released"
             self.world._offer_epoch += 1
         if offer.state != "released":
