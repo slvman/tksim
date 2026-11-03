@@ -117,6 +117,7 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert policy.margin_lift_max_pct == 20
     assert policy.fanout_local == 5
     assert policy.fanout_panda == 3
+    assert policy.cancel_rating_penalty == 1.0
     assert not hasattr(policy, "home_min_profit_pct")
     assert not hasattr(policy, "return_min_profit_pct")
     assert not hasattr(policy, "round_min_profit_pct")

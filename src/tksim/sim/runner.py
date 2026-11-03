@@ -835,23 +835,30 @@ class WorldSim:
     def _company_trucks(self, company_id: str) -> list[TruckRuntime]:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]
 
-    def _rating(self, forwarder_id: str, carrier_id: str) -> Rating:
-        key = (forwarder_id, carrier_id)
+    def _rating(self, observer_id: str, subject_id: str) -> Rating:
+        key = (observer_id, subject_id)
         rating = self.ratings.get(key)
         if rating is None:
             rating = Rating()
             self.ratings[key] = rating
         return rating
 
-    def _score(self, forwarder_id: str, carrier_id: str) -> float:
-        """Доля грузов с «Готов» среди грузов, которые этот экспедитор спрашивал у этой ТК.
+    def _note_cancel(self, *, canceller: str, other: str, cargo_id: str) -> None:
+        """Отмена предварительной сделки: рейтинг отменяющего падает в глазах другой стороны."""
+        self._rating(other, canceller).cancels.add(cargo_id)
 
-        Чужой экспедитор этот счёт не видит. Доставки балл не добавляют.
+    def _score(self, observer_id: str, subject_id: str) -> float:
+        """Рейтинг субъекта в глазах наблюдателя: (готовые − штраф × отмены) / запросы.
+
+        Запросы и «Готов» копит экспедитор по ТК. Отмены предварительной сделки пишет
+        пострадавшая сторона. Доставки балл не добавляют. Чужой наблюдатель этот счёт не видит.
         """
-        rating = self._rating(forwarder_id, carrier_id)
+        rating = self._rating(observer_id, subject_id)
         if rating.requests == 0:
             return 0.0
-        return rating.accepted / rating.requests
+        penalty = self._company(observer_id).policy.cancel_rating_penalty
+        effective = rating.accepted - penalty * len(rating.cancels)
+        return max(0.0, effective / rating.requests)
 
     def _schedule_stamp_now(self) -> tuple[object, ...]:
         scenario = self.engine.scenario

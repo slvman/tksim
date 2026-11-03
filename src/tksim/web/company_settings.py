@@ -33,6 +33,7 @@ _FORWARDER_FIELDS = (
     "next_round_hours",
     "fanout_local",
     "fanout_panda",
+    "cancel_rating_penalty",
     "forwarder_collect_min",
     "forwarder_collect_floor_real_s",
     "forwarder_deal_wait_min",
@@ -58,6 +59,7 @@ class CompanyPatch:
     next_round_hours: int
     fanout_local: int
     fanout_panda: int
+    cancel_rating_penalty: float
     forwarder_collect_min: int
     forwarder_collect_floor_real_s: int
     forwarder_deal_wait_min: int
@@ -82,6 +84,7 @@ class CompanyPatch:
             "next_round_hours": self.next_round_hours,
             "fanout_local": self.fanout_local,
             "fanout_panda": self.fanout_panda,
+            "cancel_rating_penalty": self.cancel_rating_penalty,
             "forwarder_collect_min": self.forwarder_collect_min,
             "forwarder_collect_floor_real_s": self.forwarder_collect_floor_real_s,
             "forwarder_deal_wait_min": self.forwarder_deal_wait_min,
@@ -119,6 +122,7 @@ def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
         next_round_hours=policy.next_round_hours,
         fanout_local=policy.fanout_local,
         fanout_panda=policy.fanout_panda,
+        cancel_rating_penalty=policy.cancel_rating_penalty,
         forwarder_collect_min=policy.forwarder_collect_min,
         forwarder_collect_floor_real_s=policy.forwarder_collect_floor_real_s,
         forwarder_deal_wait_min=policy.forwarder_deal_wait_min,
@@ -165,8 +169,9 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         margin_cut_after_min=_int(data["margin_cut_after_min"], "Снижать маржу через", minimum=0),
         margin_cut_points=_float(data["margin_cut_points"], "Снижение маржи"),
         next_round_hours=_int(data["next_round_hours"], "Пауза до раунда", minimum=1),
-        fanout_local=_int(data["fanout_local"], "Ширина рассылки", minimum=0),
+        fanout_local=_int(data["fanout_local"], "ТК в очереди раунда", minimum=0),
         fanout_panda=_int(data["fanout_panda"], "Ширина рассылки Panda", minimum=0),
+        cancel_rating_penalty=_float(data["cancel_rating_penalty"], "Штраф рейтинга за отмену"),
         forwarder_collect_min=_int(data["forwarder_collect_min"], "Окно сбора ответов", minimum=0),
         forwarder_collect_floor_real_s=_int(
             data["forwarder_collect_floor_real_s"],
@@ -217,6 +222,7 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
             next_round_hours=patch.next_round_hours,
             fanout_local=patch.fanout_local,
             fanout_panda=patch.fanout_panda,
+            cancel_rating_penalty=patch.cancel_rating_penalty,
             forwarder_collect_min=patch.forwarder_collect_min,
             forwarder_collect_floor_real_s=patch.forwarder_collect_floor_real_s,
             forwarder_deal_wait_min=patch.forwarder_deal_wait_min,

@@ -48,6 +48,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["max_open_trips"] == 2
         assert carrier["margin_pct"] == 15
         assert carrier["fanout_panda"] == 3
+        assert carrier["cancel_rating_penalty"] == 1
         forwarder = client.get("/api/companies/Эксп2/settings").json()
         assert "cost_rub_per_km" not in forwarder
         assert "fleet_size" not in forwarder

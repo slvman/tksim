@@ -83,6 +83,10 @@ class Negotiation:
     counters: dict[str, int] = field(default_factory=dict)
     proposed: list[str] = field(default_factory=list)
     deal_wait_until: datetime | None = None
+    # Очередь последовательного опроса: следующий offer — только после отказа / таймаута / снятия.
+    queue: list[str] = field(default_factory=list)
+    pending_rates: dict[str, float] = field(default_factory=dict)
+    awaiting_counter: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -110,13 +114,17 @@ class Deal:
 
 @dataclass
 class Rating:
-    """Рейтинг одной пары экспедитор–ТК: запросы и «Готов» по грузам, не по сообщениям раундов.
+    """Рейтинг, который наблюдатель держит о контрагенте: запросы, «Готов» и отмены.
 
-    У каждого экспедитора свой набор. Доставки в рейтинг не входят.
+    Ключ в мире — (наблюдатель, субъект). Экспедитор копит запросу/«Готов» по ТК.
+    Отмена предварительно заключенной сделки (`proposed` / `agreed`) пишет груз в
+    ``cancels`` у пострадавшей стороны (рейтинг отменяющего в её глазах).
+    Доставки в рейтинг не входят.
     """
 
     asked: set[str] = field(default_factory=set)
     ready: set[str] = field(default_factory=set)
+    cancels: set[str] = field(default_factory=set)
 
     @property
     def requests(self) -> int:
