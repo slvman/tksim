@@ -433,8 +433,9 @@ def test_offer_event_opens_its_dialog(tmp_path):
             assert "openCargoId && cargoDialog.open) cargoSoon(" in js
             assert "cargoDialog.open) openCargo(" not in js
             assert "cargoDialog.open && openCargo(" not in js
-            loop = js[js.index("function openEvent(") : js.index("function openEvent(") + 400]
-            assert 'if (key === "conversation_id") continue;' in loop
+            start = js.index("function openEvent(")
+            end = js.index("\nfunction ", start + 1)
+            assert 'if (key === "conversation_id") continue;' in js[start:end]
 
 
 def test_cargo_card_polls_collapsed(tmp_path):
