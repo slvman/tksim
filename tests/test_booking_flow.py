@@ -315,14 +315,35 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
         for truck in sim._company_trucks(carrier_id)[1:]:
             _fill(sim, truck.truck_id)
     cargo = _cargo(now, cargo_id="C-X", origin="vlg", dest="msk", origin_city_id=36, dest_city_id=3611)
-    rival_y = _cargo(now, cargo_id="C-Y", owner_company_id="Эксп2", visibility=(), origin="vlg", dest="rnd")
+    # Y выгоднее X на одной машине, но в круг с X не встаёт: окно два часа, плечо до Ярославля
+    # длиннее окна X. Иначе ТК спросила бы запомненный Y и не ответила «Готов» на X.
+    rival_y = _cargo(
+        now,
+        cargo_id="C-Y",
+        owner_company_id="Эксп2",
+        visibility=(),
+        origin="vlg",
+        dest="yar",
+        origin_city_id=36,
+        dest_city_id=290,
+        load_to=now + timedelta(hours=2),
+    )
     sim.add_cargo(cargo)
     sim.add_cargo(rival_y)
     y = _ready_offer(sim, rival_y, "y", "ТК2", "Эксп2", 22_000)
     x2 = _ready_offer(sim, cargo, "x2", "ТК2", "Эксп1", 17_000)
     z = None
     if both_stall:
-        rival_z = _cargo(now, cargo_id="C-Z", owner_company_id="Эксп3", visibility=(), dest="yar")
+        # Z тоже не пара к X: короткое окно и длинное плечо, чтобы ТК1 ответила «Готов», а не спросила круг.
+        rival_z = _cargo(
+            now,
+            cargo_id="C-Z",
+            owner_company_id="Эксп3",
+            visibility=(),
+            dest="krd",
+            dest_city_id=120,
+            load_to=now + timedelta(hours=2),
+        )
         sim.add_cargo(rival_z)
         z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 22_000)
     # ТК1 стоит в Москве и едет в Волгоград порожняком: 17 000 это плечо уже не берёт.
@@ -408,9 +429,12 @@ def test_week_books_only_after_carriage_confirm_and_keeps_invariants(scenario: S
             if message.conversation_id == offer.conversation_id and message.envelope.get("offer_id") == offer.offer_id
         ]
         kinds = [message.envelope["type"] for message in rows]
-        assert kinds[-4:] == ["ready", "propose_deal", "deal_confirm", "scheduled"]
-        confirm = rows[-2]
-        assert confirm.sim_at <= deal.created_at == rows[-1].sim_at
+        assert kinds[-1] == "scheduled"
+        assert rows[-1].sim_at == deal.created_at
+        # Круг закрывается вместе после round_answer: «Готов» и предложение сделки не обязательны.
+        if not deal.pair_cargo_id:
+            assert kinds[-4:] == ["ready", "propose_deal", "deal_confirm", "scheduled"]
+            assert rows[-2].sim_at <= deal.created_at
     states = {offer.state for offer in sim.offers.values()}
     assert states <= {"sent", "declined", "released", "confirmed"} | LIVE_STATES
     for company in scenario.companies:

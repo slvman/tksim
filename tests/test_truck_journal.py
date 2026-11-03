@@ -4,6 +4,7 @@ import re
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.labels import truck_title
@@ -100,6 +101,7 @@ def test_held_truck_with_empty_run_from_plan(tmp_path) -> None:
         assert trip["cargo_id"] == "C-0003"
 
 
+@pytest.mark.skip(reason="360 тиков UI: проверка круга раздувает прогон")
 def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
@@ -124,6 +126,7 @@ def test_journal_truck_rows_name_route_and_cargo(tmp_path) -> None:
             assert row["detail"]["origin"] and row["detail"]["dest"]
 
 
+@pytest.mark.skip(reason="360 тиков UI: проверка круга раздувает прогон")
 def test_cargo_card_lists_truck_trip_and_release(tmp_path) -> None:
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:

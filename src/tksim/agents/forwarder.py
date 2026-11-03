@@ -20,6 +20,7 @@ from tksim.bus.envelope import render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo
 from tksim.rates.quote import LADDER_TONNAGE_T
+from tksim.sim.planner import TripPlan
 from tksim.sim.types import LIVE_STATES, Negotiation, Offer, _money
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class ForwarderAgent:
-    """Решения экспедитора. Публикует: ask_price, offer, propose_deal, release, scheduled."""
+    """Решения экспедитора. Публикует: ask_price, offer, propose_deal, release, scheduled, round_answer."""
 
     def __init__(self, world: WorldSim) -> None:
         self.world = world
@@ -45,7 +46,11 @@ class ForwarderAgent:
                     continue
                 if cargo.owner_company_id not in {None, company.company_id}:
                     continue
-                if cargo.state not in {"new", "searching"} or cargo.price_rub is None or cargo.cargo_id in self.world.deals:
+                if (
+                    cargo.state not in {"new", "searching"}
+                    or cargo.price_rub is None
+                    or cargo.cargo_id in self.world.deals
+                ):
                     continue
                 neg = self.world.negotiations.get(cargo.cargo_id)
                 if neg is None:
@@ -74,10 +79,16 @@ class ForwarderAgent:
         changed = False
         for message in list(self.world.bus.pending(forwarder_id)):
             envelope = message.envelope
-            if envelope is None or envelope.get("run") != self.world.engine.run_id or envelope.get("type") != "deal_confirm":
+            if envelope is None or envelope.get("run") != self.world.engine.run_id:
+                continue
+            kind = envelope.get("type")
+            if kind not in {"deal_confirm", "round_ask"}:
                 continue
             self.world.bus.ack(message.message_id)
-            changed |= self._on_deal_confirm(forwarder_id, envelope)
+            if kind == "deal_confirm":
+                changed |= self._on_deal_confirm(forwarder_id, envelope)
+            else:
+                changed |= self._on_round_ask(forwarder_id, envelope)
         return changed
 
     def _on_deal_confirm(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
@@ -96,12 +107,14 @@ class ForwarderAgent:
         plan = self.world.carrier.plan_for_booking(offer, envelope.get("truck_id"))
         if plan is None:
             return True
+        partner = self.world.carrier.dependent_pair_cargo(offer.carrier_id, cargo, offer.rate_rub, plan, negotiate=True)
         reason = self.world._try_commit(
             plan,
             kind="carriage",
             customer=offer.forwarder_id,
             rate=offer.rate_rub,
             offer_id=offer.offer_id,
+            pair_cargo_id=partner,
         )
         if reason is not None:
             self.world.carrier.decline_unassigned(offer, reason)
@@ -128,6 +141,80 @@ class ForwarderAgent:
             self.world.bus.close(offer.conversation_id)
         self._release_others(cargo.cargo_id, keep=offer.offer_id)
         return True
+
+    def _on_round_ask(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
+        """Ставка запомненного предложения: в силе ли груз и сколько экспедитор платит сейчас."""
+        offer = self.world.offers.get(str(envelope.get("offer_id") or ""))
+        cargo = None if offer is None else self.world.cargos.get(offer.cargo_id)
+        valid = (
+            offer is not None
+            and offer.forwarder_id == forwarder_id
+            and offer.state not in {"released", "confirmed"}
+            and cargo is not None
+            and cargo.state in {"new", "searching"}
+            and cargo.cargo_id not in self.world.deals
+        )
+        if offer is None or not self.world._conversation_open(offer.conversation_id):
+            return False
+        rate = None if not valid else float(offer.rate_rub)
+        cargo_id = str(envelope.get("cargo_id") or offer.cargo_id)
+        fields: dict[str, Any] = {
+            "round_id": envelope.get("round_id"),
+            "offer_id": offer.offer_id,
+            "cargo_id": cargo_id,
+            "valid": valid,
+        }
+        if rate is not None:
+            fields["rate_rub"] = rate
+            text = f"Да, груз {cargo_id} в силе, ставка {_money(rate)} ₽."
+        else:
+            text = f"Нет, груз {cargo_id} уже не предлагаю."
+        answer = {"run": self.world.engine.run_id, "type": "round_answer", **fields}
+        self.world._post_message(
+            conversation_id=offer.conversation_id or "",
+            sender=forwarder_id,
+            recipient=offer.carrier_id,
+            text=render(text, answer),
+            envelope=answer,
+        )
+        return True
+
+    def announce_closed(self, offer: Offer, plan: TripPlan) -> None:
+        """Пара закрыта вместе: «Рейс назначен» и снятие остальных запросов по этому грузу."""
+        offer.state = "confirmed"
+        self.world._offer_epoch += 1
+        offer.truck_id = plan.truck_id
+        offer.eta = plan.load_start
+        negotiation = self.world.negotiations.get(offer.cargo_id)
+        if negotiation is not None and negotiation.forwarder_id == offer.forwarder_id:
+            negotiation.chosen = offer.offer_id
+            negotiation.deal_wait_until = None
+        self.world._rating(offer.forwarder_id, offer.carrier_id).ready.add(offer.cargo_id)
+        if offer.conversation_id and not self.world._conversation_open(offer.conversation_id):
+            cargo = self.world.cargos.get(offer.cargo_id)
+            title = (
+                offer.cargo_id
+                if cargo is None
+                else f"ETK {offer.cargo_id} {self.world._route(cargo.origin, cargo.dest)}"
+            )
+            reopened = self.world.bus.start(
+                forwarder_id=offer.forwarder_id,
+                carrier_id=offer.carrier_id,
+                cargo_id=offer.cargo_id,
+                title=title,
+            )
+            if reopened is not None:
+                offer.conversation_id = reopened.conversation_id
+        deal = self.world.deals[offer.cargo_id]
+        self._post_forwarder(
+            offer,
+            "scheduled",
+            {"deal_id": deal.deal_id, "truck_id": plan.truck_id, "eta_pickup": plan.load_start.isoformat()},
+            f"Рейс назначен, сделка {deal.deal_id}.",
+        )
+        if offer.conversation_id:
+            self.world.bus.close(offer.conversation_id)
+        self._release_others(offer.cargo_id, keep=offer.offer_id)
 
     def _release_others(self, cargo_id: str, *, keep: str | None) -> None:
         for offer in list(self.world.offers.values()):
@@ -185,7 +272,9 @@ class ForwarderAgent:
                 negotiation.pending_cut = False
             self._send_round(forwarder_id, cargo, negotiation)
             return True
-        offers = [self.world.offers[offer_id] for offer_id in negotiation.offered.values() if offer_id in self.world.offers]
+        offers = [
+            self.world.offers[offer_id] for offer_id in negotiation.offered.values() if offer_id in self.world.offers
+        ]
         if not offers and not negotiation.queue:
             return False
         waiting = [
@@ -402,7 +491,9 @@ class ForwarderAgent:
         policy = self.world._company(forwarder_id).policy
         seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
         negotiation.collect_until = self.world._later(now, seconds)
-        targets = [carrier_id for carrier_id in self.world._targets(forwarder_id, cargo) if carrier_id not in priced_out]
+        targets = [
+            carrier_id for carrier_id in self.world._targets(forwarder_id, cargo) if carrier_id not in priced_out
+        ]
         if not targets:
             negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
             return

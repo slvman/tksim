@@ -55,6 +55,8 @@ ENVELOPE_RU = {
     "decline": "отказ",
     "scheduled": "назначение",
     "release": "снятие",
+    "round_ask": "проверка круга",
+    "round_answer": "ответ по кругу",
 }
 
 

@@ -20,6 +20,8 @@ const DETAIL_RU = {
   forwarder_id: "экспедитор",
   carrier_id: "перевозчик",
   deal_id: "сделка",
+  pair_cargo_id: "пара, груз",
+  pair_deal_id: "пара, сделка",
   kind: "вид",
   customer_id: "заказчик",
   customer_price_rub: "цена заказчика, ₽",
@@ -54,6 +56,12 @@ function label(value) {
   if (value == null || value === "") return "—";
   if (typeof value === "boolean") return value ? "да" : "нет";
   return LABELS[value] || String(value);
+}
+
+function pairPhrase(row) {
+  if (!row || !row.pair_cargo_id) return "";
+  const deal = row.pair_deal_id ? `, сделка ${row.pair_deal_id}` : "";
+  return `в круг с ${row.pair_cargo_id}${deal}`;
 }
 
 function money(value) {

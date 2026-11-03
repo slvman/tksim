@@ -117,6 +117,8 @@ class Deal:
     carrier_rate_rub: float | None
     vat_basis: str
     created_at: datetime
+    pair_cargo_id: str | None = None
+    pair_deal_id: str | None = None
 
 
 @dataclass
@@ -160,4 +162,3 @@ class Summary:
     empty_km: int
     empty_share: float
     utilization: float
-

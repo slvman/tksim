@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import signal
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,6 +8,24 @@ import pytest
 
 from tksim.scenario import Scenario, load_scenario
 from tksim.world.engine import WorldEngine
+
+# Один тест не должен держать CI десятки минут. Длинные UI-тики с проверкой круга пропускаются отдельно.
+_TEST_DEADLINE_S = 150
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item):
+    def _alarm(signum: int, frame: object) -> None:
+        raise TimeoutError(f"{item.nodeid} дольше {_TEST_DEADLINE_S} с")
+
+    previous = signal.signal(signal.SIGALRM, _alarm)
+    signal.alarm(_TEST_DEADLINE_S)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
 
 # Логические тесты держат цену груза около 10 000 ₽ на Москве—Казани (820 км).
 # Боевые 75/77/79 ₽/км туда не подставляются: иначе порог уезжает к ~68 000 ₽.

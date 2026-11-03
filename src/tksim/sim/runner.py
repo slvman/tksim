@@ -558,8 +558,19 @@ class WorldSim:
         customer: str,
         rate: float | None,
         offer_id: str | None,
+        pair_cargo_id: str | None = None,
     ) -> bool:
-        return self._try_commit(plan, kind=kind, customer=customer, rate=rate, offer_id=offer_id) is None
+        return (
+            self._try_commit(
+                plan,
+                kind=kind,
+                customer=customer,
+                rate=rate,
+                offer_id=offer_id,
+                pair_cargo_id=pair_cargo_id,
+            )
+            is None
+        )
 
     def _try_commit(
         self,
@@ -569,6 +580,7 @@ class WorldSim:
         customer: str,
         rate: float | None,
         offer_id: str | None,
+        pair_cargo_id: str | None = None,
     ) -> str | None:
         """Бронирует машину в движке и создаёт сделку; возвращает None при успехе либо причину отказа."""
         if kind == "subcontract" or self.engine.scenario.flags.subcontract:
@@ -594,8 +606,24 @@ class WorldSim:
             truck_id=plan.truck_id,
             rate=rate,
             offer_id=offer_id,
+            pair_cargo_id=pair_cargo_id,
         )
         return None
+
+    def _link_pair(self, cargo_id: str, pair_cargo_id: str | None) -> None:
+        """Связать две сделки, взятые одной парой. Вторую сделку дописывает, когда она уже есть."""
+        if not pair_cargo_id:
+            return
+        deal = self.deals.get(cargo_id)
+        if deal is None:
+            return
+        deal.pair_cargo_id = pair_cargo_id
+        other = self.deals.get(pair_cargo_id)
+        if other is None:
+            return
+        deal.pair_deal_id = other.deal_id
+        other.pair_cargo_id = cargo_id
+        other.pair_deal_id = deal.deal_id
 
     def _store_deal(
         self,
@@ -607,6 +635,7 @@ class WorldSim:
         truck_id: str,
         rate: float | None,
         offer_id: str | None,
+        pair_cargo_id: str | None = None,
     ) -> None:
         if cargo.cargo_id in self.deals:
             return
@@ -624,6 +653,7 @@ class WorldSim:
             vat_basis="without_vat",
             created_at=self.engine.clock.now,
         )
+        self._link_pair(cargo.cargo_id, pair_cargo_id)
 
     def _deliver(self, cargo: Cargo, plan: TripPlan) -> None:
         if cargo.state == "delivered":
