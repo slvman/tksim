@@ -45,13 +45,16 @@ class Node_ {
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
   }
-  click() {
-    for (const fn of this.listeners.click || []) fn();
+  click(event) {
+    const ev = event || { button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    for (const fn of this.listeners.click || []) fn(ev);
   }
   keydown(key) {
     const event = { key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     for (const fn of this.listeners.keydown || []) fn(event);
-    if (!event.defaultPrevented && this.tag === "button" && (key === "Enter" || key === " ")) this.click();
+    if (event.defaultPrevented) return;
+    if (this.tag === "button" && (key === "Enter" || key === " ")) this.click();
+    if (this.tag === "a" && key === "Enter") this.click();
   }
   set textContent(value) {
     this.children = [{ tag: "#text", text: String(value) }];
@@ -62,8 +65,12 @@ class Node_ {
   contains(other) {
     return other === this || this.children.some((child) => child.contains && child.contains(other));
   }
-  querySelectorAll(tag) {
-    return this.children.flatMap((child) => (child.tag === tag ? [child] : []).concat(child.querySelectorAll ? child.querySelectorAll(tag) : []));
+  querySelectorAll(selector) {
+    const tags = String(selector).split(",").map((part) => part.trim());
+    return this.children.flatMap((child) => {
+      const hit = tags.includes(child.tag) ? [child] : [];
+      return hit.concat(child.querySelectorAll ? child.querySelectorAll(selector) : []);
+    });
   }
   focus() {
     document.activeElement = this;
@@ -103,7 +110,9 @@ const run = (code) => vm.runInContext(code, sandbox);
 
 function rowsScenario() {
   run("let journalRows = []; let dialogRows = []; const renderSigs = new Map();");
-  for (const name of ["unchanged", "replaceRows", "rowItem", "renderJournal", "renderDialogs"]) run(grab(name));
+  run("const entityHref = (kind, id) => `/?${kind}=${encodeURIComponent(id)}`;");
+  run("const samePageEntityClick = () => true;");
+  for (const name of ["unchanged", "replaceRows", "rowItem", "rowLink", "renderJournal", "renderDialogs"]) run(grab(name));
   const journal = (rows) => {
     sandbox.rows = rows;
     run("journalRows = rows; renderJournal();");
@@ -120,8 +129,8 @@ function rowsScenario() {
   const dialogData = [{ id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1" }];
   sandbox.dialogData = dialogData;
   run("dialogRows = dialogData; renderDialogs();");
-  const dialogButton = sandbox.dialogsEl.children[0].children[0];
-  dialogButton.keydown(" ");
+  const dialogLink = sandbox.dialogsEl.children[0].children[0];
+  dialogLink.keydown("Enter");
 
   const sameItem = sandbox.journalEl.children[0];
   journal(first.map((row) => ({ ...row })));
@@ -134,9 +143,9 @@ function rowsScenario() {
   return {
     buttons,
     calls,
-    dialogTag: dialogButton.tag,
-    dialogType: dialogButton.type,
-    dialogText: dialogButton.text,
+    dialogTag: dialogLink.tag,
+    dialogHref: dialogLink.href,
+    dialogText: dialogLink.text,
     rebuilt,
     focusKept: focused !== target && focused.tag === "button" && focused.dataset.key === "2" && focused.text.includes("Сделка D-1"),
     focusInList: sandbox.journalEl.contains(focused),
@@ -145,6 +154,8 @@ function rowsScenario() {
 
 function companyRowsScenario() {
   run("const renderSigs = new Map();");
+  run("const entityHref = (kind, id) => `/?${kind}=${encodeURIComponent(id)}`;");
+  run("const samePageEntityClick = () => true;");
   sandbox.filterType = { value: "" };
   sandbox.payload = {
     events: [
@@ -153,13 +164,13 @@ function companyRowsScenario() {
     ],
     dialogs: [{ id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1", status: "закрыт", delivery: "доставлено" }],
   };
-  for (const name of ["unchanged", "replaceRows", "rowButton", "renderJournal", "renderDialogs"]) run(grab(name));
+  for (const name of ["unchanged", "replaceRows", "rowButton", "rowLink", "renderJournal", "renderDialogs"]) run(grab(name));
   run("renderJournal(); renderDialogs();");
   const items = sandbox.journalEl.children;
-  const dialogButton = sandbox.dialogsEl.children[0].children[0];
+  const dialogLink = sandbox.dialogsEl.children[0].children[0];
   items[1].children[0].keydown("Enter");
   items[1].children[0].keydown(" ");
-  dialogButton.keydown(" ");
+  dialogLink.keydown("Enter");
   const kept = sandbox.journalEl.children[0];
   run("renderJournal();");
   const rebuilt = sandbox.journalEl.children[0] !== kept;
@@ -176,9 +187,9 @@ function companyRowsScenario() {
   run("renderJournal();");
   return {
     buttons: items.map((li) => li.children.map((child) => [child.tag, child.type])),
-    dialogButtons: [dialogButton.tag, dialogButton.type],
+    dialogButtons: [dialogLink.tag, dialogLink.href],
     calls,
-    dialogText: dialogButton.textContent,
+    dialogText: dialogLink.text,
     rebuilt,
     focusKept: focused !== target && focused.tag === "button" && focused.dataset.key === "2" && focused.textContent.includes("Сделка D-1"),
     focusInList,
@@ -205,7 +216,8 @@ async function companyConnectScenario() {
     if (!online) throw new TypeError("Failed to fetch");
     return { ok: true, json: async () => ({ cities: [], company: { name: "Эксп1" } }) };
   };
-  run("var openThreadId = null; var openCargoId = null; var payload; var cityByCode; let stream;");
+  run("var openThreadId = null; var openCargoId = null; var payload; var cityByCode; let stream; var deepLinkDone = false;");
+  run("var applyDeepLink = async () => {};");
   run(src.match(/const RECONNECT_MS = \d+;/)[0].replace(/\d+/, "20"));
   for (const name of ["setOffline", "api", "refresh", "attachStream"]) run(grab(name));
   const log = {};
@@ -264,6 +276,7 @@ async function connectScenario() {
     if (!online) throw new TypeError("Failed to fetch");
     return { ok: true, json: async () => ({ tag: "state" }) };
   };
+  run("var applyDeepLink = async () => {};");
   run(src.match(/const RECONNECT_MS = \d+;/)[0].replace(/\d+/, "20"));
   for (const name of ["setOffline", "api", "openStream", "connect", "postJson"]) run(grab(name));
 
@@ -331,7 +344,8 @@ def test_journal_and_dialog_rows_are_buttons_that_keep_focus(tmp_path):
     result = _run(tmp_path, "rows")
     assert result["buttons"] == [[["button", "button"]], [["button", "button"]]]
     assert result["calls"] == [["event", "Сделка D-1"], ["event", "Сделка D-1"], ["thread", "K-1"]]
-    assert (result["dialogTag"], result["dialogType"]) == ("button", "button")
+    assert result["dialogTag"] == "a"
+    assert result["dialogHref"] == "/?dialog=K-1"
     assert "Эксп1–ТК1 · C-1" in result["dialogText"]
     assert result["rebuilt"] is False
     assert result["focusKept"] is True
@@ -341,7 +355,7 @@ def test_journal_and_dialog_rows_are_buttons_that_keep_focus(tmp_path):
 def test_company_journal_and_dialog_rows_are_buttons(tmp_path):
     result = _run(tmp_path, "company-rows", "company.js")
     assert result["buttons"] == [[["button", "button"]], [["button", "button"]]]
-    assert result["dialogButtons"] == ["button", "button"]
+    assert result["dialogButtons"] == ["a", "/?dialog=K-1"]
     assert result["calls"] == [["event", "Сделка D-1"], ["event", "Сделка D-1"], ["thread", "K-1"]]
     assert "Эксп1–ТК1 · C-1" in result["dialogText"]
     assert result["rebuilt"] is False

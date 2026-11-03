@@ -84,18 +84,24 @@
         <h2 id="thread-title"></h2>
         <p id="thread-meta"></p>
       </div>
+      <a id="thread-share" class="share-link" href="#">ссылка</a>
       <button type="button" id="thread-cargo">Груз</button>
       <button type="button" id="thread-close" aria-label="Закрыть">×</button>
     </header>
     <ol id="thread-messages" class="chat-log"></ol>
   </dialog>
   <dialog id="cargo-dialog" class="sheet">
-    <h2 id="cargo-title"></h2>
+    <h2><a id="cargo-title" class="entity-title" href="#"></a></h2>
     <p id="cargo-state"></p>
     <ol id="cargo-life"></ol>
     <h3>Журнал</h3>
     <ul id="cargo-events"></ul>
+    <a id="cargo-share" class="share-link" href="#">Скопировать ссылку</a>
     <button type="button" id="cargo-close">Закрыть</button>
+  </dialog>
+  <dialog id="miss-dialog">
+    <p id="miss-text"></p>
+    <button type="button" id="miss-close">Закрыть</button>
   </dialog>
   <script src="/static/format.js"></script>
   <script src="/static/company.js"></script>
