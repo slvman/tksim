@@ -528,7 +528,8 @@ class LiveSession:
         else:
             rate = offer.counter_rate_rub
         since = "" if first_at is None else f" (с {_when(first_at.isoformat())})"
-        kind = "Запрос цены" if offer.ask_price and offer.state in {"sent", "quoted"} and not (last and last.get("type") == "offer") else "Предложение"
+        # Пока в диалоге не было ставки экспедитора — это запрос цены, в т.ч. после снятия quoted.
+        kind = "Запрос цены" if offer.ask_price and not (last and last.get("type") == "offer") else "Предложение"
         rate_part = "" if rate is None else f" · {_money(rate)} ₽"
         self._append(
             "offer",

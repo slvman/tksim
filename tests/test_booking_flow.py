@@ -145,20 +145,20 @@ def test_ready_reply_does_not_book_the_truck(engine: WorldEngine) -> None:
 
 
 def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(engine: WorldEngine) -> None:
+    """Две уже готовые ТК: раньше подача выигрывает; вторая снимается после брони (без параллельных ставок)."""
     sim = _sim(engine, ("ТК2", "ТК1"))
-    # Цена покрывает порожний подгон ТК2 из Волгограда: иначе дальняя ТК не отвечает «Готов».
     cargo = _cargo(engine.clock.now, cargo_id="C-RANK", price_rub=29_000.0)
     sim.add_cargo(cargo)
-    by_carrier = _ready_after_ask(sim)
-    near, far = by_carrier["ТК1"], by_carrier["ТК2"]
-    assert near.state == far.state == "ready"
+    far = _ready_offer(sim, cargo, "far", "ТК2", "Эксп1", 24_650)
+    near = _ready_offer(sim, cargo, "near", "ТК1", "Эксп1", 24_650)
     assert near.eta < far.eta
     near_rate = int(near.rate_rub)
+    negotiation = _negotiation(sim, cargo, "Эксп1", {"ТК2": "far", "ТК1": "near"})
 
-    sim._forwarders()
+    assert sim._advance_negotiation("Эксп1", cargo, negotiation)
     assert near.state == "proposed" and far.state == "ready"
     assert _texts(sim, near.conversation_id)[-1] == f"Предлагаю заключить сделку по ставке {_money(near_rate)} ₽."
-    assert _types(sim, far.conversation_id)[-2:] == ["offer", "ready"]
+    assert _types(sim, far.conversation_id) == ["ready"]
     assert _no_bindings(engine)
 
     sim._carriers()
@@ -171,7 +171,7 @@ def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(en
     assert near.state == "confirmed" and deal.carrier_id == "ТК1" and deal.truck_id == near.truck_id
     assert engine.cargo_at(near.truck_id, sim.plans[cargo.cargo_id].depart_at) == cargo.cargo_id
     assert far.state == "released"
-    assert _texts(sim, near.conversation_id)[-3:] == [
+    assert _texts(sim, near.conversation_id)[1:] == [
         f"Предлагаю заключить сделку по ставке {_money(near_rate)} ₽.",
         "Подтверждаю перевозку.",
         f"Рейс назначен, сделка {deal.deal_id}.",
@@ -219,9 +219,10 @@ def test_carrier_backs_out_and_the_next_ready_carrier_gets_the_deal_at_once(engi
     start = engine.clock.now
     cargo = _cargo(start, cargo_id="C-BACKOUT", price_rub=29_000.0)
     sim.add_cargo(cargo)
-    by_carrier = _ready_after_ask(sim)
-    sim._forwarders()
-    first, second = by_carrier["ТК1"], by_carrier["ТК2"]
+    first = _ready_offer(sim, cargo, "first", "ТК1", "Эксп1", 24_650)
+    second = _ready_offer(sim, cargo, "second", "ТК2", "Эксп1", 24_650)
+    negotiation = _negotiation(sim, cargo, "Эксп1", {"ТК1": "first", "ТК2": "second"})
+    assert sim._advance_negotiation("Эксп1", cargo, negotiation)
     assert first.state == "proposed" and second.state == "ready"
 
     for truck in sim._company_trucks("ТК1"):
@@ -237,7 +238,7 @@ def test_carrier_backs_out_and_the_next_ready_carrier_gets_the_deal_at_once(engi
     sim._forwarders()
     deal = sim.deals[cargo.cargo_id]
     assert deal.carrier_id == "ТК2" and second.state == "confirmed"
-    assert sim.negotiations[cargo.cargo_id].round == 2
+    assert sim.negotiations[cargo.cargo_id].round == 1
     engine.audit()
 
 

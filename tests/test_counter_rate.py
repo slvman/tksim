@@ -184,7 +184,11 @@ def test_carrier_with_a_counter_above_the_margin_floor_is_not_asked_again(engine
 
 
 def test_each_declining_carrier_gets_only_its_own_acceptable_counter(engine: WorldEngine) -> None:
-    """ТК1 уже в Москве. ТК3 едет из Казани порожняком и выше потолка — получает максимум экспедитора."""
+    """ТК1 уже в Москве. ТК3 едет из Казани порожняком и выше потолка.
+
+    Ставки уходят по одной: сначала приемлемая ТК1; ТК3 с максимумом ждёт в очереди,
+    пока жив опрос ТК1.
+    """
     sim, cargo = _sim(engine, price=12_500, carriers=("ТК1", "ТК3"))
     sim._settle()
     first = {offer.carrier_id: offer for offer in sim.offers.values() if offer.round == 1}
@@ -193,7 +197,10 @@ def test_each_declining_carrier_gets_only_its_own_acceptable_counter(engine: Wor
     assert first["ТК3"].counter_rate_rub == minimum_rate(away, 4)
     assert first["ТК3"].counter_rate_rub > first["ТК1"].counter_rate_rub
     answers = {offer.carrier_id: offer.rate_rub for offer in sim.offers.values() if offer.round == 2}
-    assert answers == {"ТК1": 11_200, "ТК3": 11_250}
+    assert answers == {"ТК1": 11_200}
+    negotiation = sim.negotiations[cargo.cargo_id]
+    assert "ТК3" in negotiation.queue
+    assert negotiation.pending_rates["ТК3"] == 11_250
 
 
 def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: WorldEngine) -> None:

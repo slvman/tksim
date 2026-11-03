@@ -6,6 +6,7 @@ const trucksEl = document.querySelector("#trucks");
 const cargosEl = document.querySelector("#cargos");
 const tripListEl = document.querySelector("#trip-list");
 const dealsEl = document.querySelector("#deals");
+const ratingsEl = document.querySelector("#ratings");
 const offersEl = document.querySelector("#offers");
 const moneySummaryEl = document.querySelector("#money-summary");
 const moneyHistoryEl = document.querySelector("#money-history");
@@ -217,6 +218,25 @@ function renderAll() {
     const empty = document.createElement("li");
     empty.textContent = "Нет сделок";
     dealsEl.append(empty);
+  }
+
+  const ratings = payload.ratings || [];
+  ratingsEl.replaceChildren(
+    ...ratings.map((row) => {
+      const item = document.createElement("li");
+      const score = Number(row.score).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+      item.textContent =
+        `${row.company_id}: рейтинг ${score}` +
+        ` · запросов ${row.requests}` +
+        ` · готов ${row.accepted}` +
+        ` · отмен ${row.cancels}`;
+      return item;
+    }),
+  );
+  if (!ratings.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "Пока нет оценок контрагентов";
+    ratingsEl.append(empty);
   }
 
   offersEl.replaceChildren(

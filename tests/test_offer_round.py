@@ -43,8 +43,11 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
                 assert (forwarder, carrier, cargo_id) == (detail["forwarder_id"], detail["carrier_id"], detail["cargo_id"])
 
                 offers = _dialog_offers(sim, detail["conversation_id"])
-                first, last = offers[0], offers[-1]
-                assert last.envelope["type"] == "offer"
+                assert offers
+                first = offers[0]
+                rate_offers = [message for message in offers if message.envelope.get("type") == "offer"]
+                assert rate_offers, row["title"]
+                last = rate_offers[-1]
                 assert int(round_no) == detail["round"] == last.envelope["round"] >= 1
                 assert rate == _money(last.envelope["rate_rub"]) and detail["rate_rub"] == last.envelope["rate_rub"]
                 assert detail["first_sent_at"] == first.sim_at.isoformat()
@@ -66,7 +69,11 @@ def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
             assert values == sorted(values), thread
 
         rows = client.get("/api/events", params={"type": "offer", "limit": 2000}).json()
-        live = [row for row in rows if not row["title"].startswith("Отказы")]
+        live = [
+            row
+            for row in rows
+            if not row["title"].startswith("Отказы") and not row["title"].startswith("Запрос цены")
+        ]
         threads = [(r["detail"]["forwarder_id"], r["detail"]["carrier_id"], r["detail"]["cargo_id"]) for r in live]
         assert len(threads) == len(set(threads))
         for row in live:
