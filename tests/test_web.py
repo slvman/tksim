@@ -305,7 +305,8 @@ def test_event_window_opens_cargo_card(tmp_path):
             js = client.get(f"/static/{script}").text
             assert 'key === "cargo_id" && value' in js
             assert "replaceChildren(cargoLink(value))" in js
-            assert 'addEventListener("click", () => openCargo(cargoId))' in js
+            assert "function cargoLink" in js and "openCargo(cargoId)" in js
+            assert 'entityHref("cargo"' in js
 
 
 def test_cargo_card_journal_skips_header_repeats(tmp_path):

@@ -170,3 +170,77 @@ function bindEntityPager(root, { getIds, getCurrent, go, dialog }) {
   }
   return { sync, step };
 }
+
+/** Query-параметры адресных ссылок: груз, диалог, рейс (id рейса = cargo_id плана). */
+const ENTITY_PARAMS = ["cargo", "dialog", "trip"];
+
+/** Разбор `?cargo=` / `?dialog=` / `?trip=` из search или URLSearchParams. Первый найденный ключ. */
+function parseEntityLink(search) {
+  const params =
+    search instanceof URLSearchParams
+      ? search
+      : new URLSearchParams(String(search || "").replace(/^\?/, ""));
+  for (const kind of ENTITY_PARAMS) {
+    const raw = params.get(kind);
+    if (raw == null) continue;
+    const id = String(raw).trim();
+    if (id) return { kind, id };
+  }
+  return null;
+}
+
+/** Относительный href с одним entity-параметром; path по умолчанию — текущий pathname. */
+function entityHref(kind, id, path) {
+  const base = path == null ? (typeof location !== "undefined" ? location.pathname : "/") : path;
+  const params = new URLSearchParams();
+  params.set(kind, id);
+  return `${base}?${params.toString()}`;
+}
+
+/** Текущая entity-ссылка из location.search (или null). */
+function currentEntityLink() {
+  if (typeof location === "undefined") return null;
+  return parseEntityLink(location.search);
+}
+
+/**
+ * Пишет `?kind=id` в адресную строку, остальные query сбрасывает.
+ * replace: true — replaceState (закрытие / та же сущность), иначе pushState при смене.
+ */
+function setEntityLink(kind, id, { replace = false } = {}) {
+  if (typeof history === "undefined" || typeof location === "undefined") return;
+  const next = entityHref(kind, id);
+  const same = location.pathname + location.search === next;
+  if (same && !replace) return;
+  const state = { entity: { kind, id } };
+  if (replace || same) history.replaceState(state, "", next);
+  else history.pushState(state, "", next);
+}
+
+/** Убирает entity-параметры из URL, оставляя path. */
+function clearEntityLink({ replace = true } = {}) {
+  if (typeof history === "undefined" || typeof location === "undefined") return;
+  if (!parseEntityLink(location.search)) return;
+  const next = location.pathname;
+  if (replace) history.replaceState({}, "", next);
+  else history.pushState({}, "", next);
+}
+
+/** Клик по своей же странице без модификаторов — SPA-открытие; иначе браузер сам. */
+function samePageEntityClick(event) {
+  return !(
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  );
+}
+
+/** opts: function getIds (pager) или { kind, syncUrl, getIds }. */
+function normalizeEntityOpen(opts) {
+  if (typeof opts === "function") return { getIds: opts };
+  if (opts && typeof opts === "object") return opts;
+  return {};
+}

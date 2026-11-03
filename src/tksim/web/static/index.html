@@ -100,6 +100,7 @@
         <span data-pager="pos" class="entity-pager-pos"></span>
         <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
       </nav>
+      <a id="thread-share" class="share-link" href="#">ссылка</a>
       <button type="button" id="thread-cargo">Груз</button>
       <button type="button" id="thread-close" aria-label="Закрыть">×</button>
     </header>
@@ -108,7 +109,7 @@
   <dialog id="cargo-dialog" class="sheet">
     <header class="sheet-head">
       <div class="sheet-who">
-        <h2 id="cargo-title"></h2>
+        <h2><a id="cargo-title" class="entity-title" href="#"></a></h2>
         <p id="cargo-state"></p>
       </div>
       <nav class="entity-pager" id="cargo-pager" aria-label="Грузы">
@@ -120,7 +121,12 @@
     <ol id="cargo-life"></ol>
     <h3>Журнал</h3>
     <ul id="cargo-events"></ul>
+    <a id="cargo-share" class="share-link" href="#">Скопировать ссылку</a>
     <button type="button" id="cargo-close">Закрыть</button>
+  </dialog>
+  <dialog id="miss-dialog">
+    <p id="miss-text"></p>
+    <button type="button" id="miss-close">Закрыть</button>
   </dialog>
   <dialog id="reset-dialog">
     <h2>Сбросить прогон?</h2>
