@@ -48,24 +48,9 @@
       <h2>Предложения</h2>
       <ul id="offers"></ul>
     </section>
-    <section class="panel wide">
-      <div class="toolbar">
-        <h2>Журнал</h2>
-        <select id="filter-type" aria-label="Тип события">
-          <option value="">Все типы</option>
-          <option value="cargo">Грузы</option>
-          <option value="deal">Сделки</option>
-          <option value="offer">Предложения</option>
-          <option value="truck">Машины</option>
-          <option value="clock">Часы</option>
-          <option value="parameters">Параметры</option>
-        </select>
-      </div>
-      <div id="parameter-journal-block" hidden>
-        <h3>Дневные параметры</h3>
-        <ol id="parameter-journal"></ol>
-      </div>
-      <ul id="journal"></ul>
+    <section class="panel wide" id="parameter-journal-block" hidden>
+      <h2>Дневные параметры</h2>
+      <ol id="parameter-journal"></ol>
     </section>
     <section class="panel wide">
       <div class="toolbar">
@@ -75,8 +60,17 @@
     </section>
   </main>
   <dialog id="event-dialog">
-    <h2 id="event-title"></h2>
-    <p id="event-time"></p>
+    <header class="sheet-head">
+      <div class="sheet-who">
+        <h2 id="event-title"></h2>
+        <p id="event-time"></p>
+      </div>
+      <nav class="entity-pager" id="event-pager" aria-label="События журнала">
+        <button type="button" data-pager="prev" aria-label="Предыдущий" disabled>‹</button>
+        <span data-pager="pos" class="entity-pager-pos"></span>
+        <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
+      </nav>
+    </header>
     <dl id="event-detail"></dl>
     <button type="button" id="event-cargo" hidden>Карточка груза</button>
     <button type="button" id="event-thread" hidden>Диалог</button>
@@ -88,14 +82,28 @@
         <h2 id="thread-title"></h2>
         <p id="thread-meta"></p>
       </div>
+      <nav class="entity-pager" id="thread-pager" aria-label="Диалоги">
+        <button type="button" data-pager="prev" aria-label="Предыдущий" disabled>‹</button>
+        <span data-pager="pos" class="entity-pager-pos"></span>
+        <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
+      </nav>
       <button type="button" id="thread-cargo">Груз</button>
       <button type="button" id="thread-close" aria-label="Закрыть">×</button>
     </header>
     <ol id="thread-messages" class="chat-log"></ol>
   </dialog>
   <dialog id="cargo-dialog" class="sheet">
-    <h2 id="cargo-title"></h2>
-    <p id="cargo-state"></p>
+    <header class="sheet-head">
+      <div class="sheet-who">
+        <h2 id="cargo-title"></h2>
+        <p id="cargo-state"></p>
+      </div>
+      <nav class="entity-pager" id="cargo-pager" aria-label="Грузы">
+        <button type="button" data-pager="prev" aria-label="Предыдущий" disabled>‹</button>
+        <span data-pager="pos" class="entity-pager-pos"></span>
+        <button type="button" data-pager="next" aria-label="Следующий" disabled>›</button>
+      </nav>
+    </header>
     <ol id="cargo-life"></ol>
     <h3>Журнал</h3>
     <ul id="cargo-events"></ul>

@@ -12,7 +12,7 @@ from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
 
 
-def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]]) -> dict[str, Any] | None:
+def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
     scenario = sim.engine.scenario
     company = next((item for item in scenario.companies if item.company_id == company_id), None)
     if company is None:
@@ -114,7 +114,6 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
         },
         "trips": _company_trips(sim, snap["trips"], company_id),
         "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
-        "events": events,
         "daily_agent": company_id == DAILY_COMPANY,
         "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
         "labels": snap.get("labels", {}),

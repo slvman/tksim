@@ -14,7 +14,7 @@ from tksim.bus.envelope import PREFIX
 from tksim.rates.provider import FixtureRateProvider, GapRateProvider
 from tksim.scenario import Scenario
 from tksim.sim.planner import plan_trip
-from tksim.sim.runner import LIVE_STATES, Negotiation, WorldSim
+from tksim.sim.runner import LIVE_STATES, Negotiation, WorldSim, _money
 from tksim.world.engine import WorldEngine
 
 NEIGHBOUR = {"msk": "yar", "yar": "msk", "vlg": "rnd", "rnd": "vlg", "kzn": "sam", "sam": "kzn"}
@@ -95,9 +95,22 @@ def _negotiation(sim: WorldSim, cargo, forwarder_id: str, offered: dict[str, str
         round=1,
         collect_until=sim.engine.clock.now - timedelta(minutes=1),
         offered=offered,
+        price_asked=True,
     )
     sim.negotiations[cargo.cargo_id] = negotiation
     return negotiation
+
+
+def _ready_after_ask(sim: WorldSim) -> dict[str, object]:
+    """Запрос цены → ставка ТК → опрос по ней → закрытие окна вариантов → «Готов»."""
+    sim._settle()
+    for carrier_id in list(sim.boards):
+        sim._close_board(carrier_id)
+    return {
+        offer.carrier_id: offer
+        for offer in sim.offers.values()
+        if offer.state == "ready" and not offer.ask_price
+    }
 
 
 def test_ready_reply_does_not_book_the_truck(engine: WorldEngine) -> None:
@@ -105,13 +118,13 @@ def test_ready_reply_does_not_book_the_truck(engine: WorldEngine) -> None:
     now = engine.clock.now
     cargo = _cargo(now, cargo_id="C-READY", price_rub=14_000.0)
     sim.add_cargo(cargo)
-    sim._forwarders()
-    sim._carriers()
-    offer = next(iter(sim.offers.values()))
+    by_carrier = _ready_after_ask(sim)
+    offer = by_carrier["ТК1"]
     assert offer.state == "ready" and offer.truck_id and offer.ready_at == now
-    assert _texts(sim, offer.conversation_id)[1] == f"Готов, машина {offer.truck_id}, подача 02.11 08:00."
+    assert offer.rate_rub == 11_200
+    assert "Готов, машина" in _texts(sim, offer.conversation_id)[-1]
     ready = next(m.envelope for m in sim.bus.messages.values() if m.envelope["type"] == "ready")
-    assert ready["truck_id"] == offer.truck_id and ready["rate_rub"] == 11_900 and ready["eta_pickup"]
+    assert ready["truck_id"] == offer.truck_id and ready["rate_rub"] == 11_200 and ready["eta_pickup"]
     assert _no_bindings(engine)
     assert engine.cargo_at(offer.truck_id, now) is None
     assert not hasattr(sim, "reservations")
@@ -132,18 +145,19 @@ def test_ready_reply_does_not_book_the_truck(engine: WorldEngine) -> None:
 
 
 def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(engine: WorldEngine) -> None:
-    """Две уже готовые ТК: раньше подача выигрывает; вторая снимается после брони (без параллельной рассылки)."""
+    """Две уже готовые ТК: раньше подача выигрывает; вторая снимается после брони (без параллельных ставок)."""
     sim = _sim(engine, ("ТК2", "ТК1"))
     cargo = _cargo(engine.clock.now, cargo_id="C-RANK", price_rub=29_000.0)
     sim.add_cargo(cargo)
     far = _ready_offer(sim, cargo, "far", "ТК2", "Эксп1", 24_650)
     near = _ready_offer(sim, cargo, "near", "ТК1", "Эксп1", 24_650)
     assert near.eta < far.eta
+    near_rate = int(near.rate_rub)
     negotiation = _negotiation(sim, cargo, "Эксп1", {"ТК2": "far", "ТК1": "near"})
 
     assert sim._advance_negotiation("Эксп1", cargo, negotiation)
     assert near.state == "proposed" and far.state == "ready"
-    assert _texts(sim, near.conversation_id)[-1] == "Предлагаю заключить сделку по ставке 24\u00a0650 ₽."
+    assert _texts(sim, near.conversation_id)[-1] == f"Предлагаю заключить сделку по ставке {_money(near_rate)} ₽."
     assert _types(sim, far.conversation_id) == ["ready"]
     assert _no_bindings(engine)
 
@@ -158,7 +172,7 @@ def test_forwarder_ranks_ready_carriers_and_books_only_after_carriage_confirm(en
     assert engine.cargo_at(near.truck_id, sim.plans[cargo.cargo_id].depart_at) == cargo.cargo_id
     assert far.state == "released"
     assert _texts(sim, near.conversation_id)[1:] == [
-        "Предлагаю заключить сделку по ставке 24\u00a0650 ₽.",
+        f"Предлагаю заключить сделку по ставке {_money(near_rate)} ₽.",
         "Подтверждаю перевозку.",
         f"Рейс назначен, сделка {deal.deal_id}.",
     ]
@@ -174,11 +188,10 @@ def test_scheduled_closes_the_deal_dialog_and_frees_the_slot(engine: WorldEngine
     sim.bus.dialog_limit = 1
     cargo = _cargo(engine.clock.now, cargo_id="C-SLOT", price_rub=14_000.0)
     sim.add_cargo(cargo)
+    by_carrier = _ready_after_ask(sim)
+    offer = by_carrier["ТК1"]
     sim._forwarders()
     sim._carriers()
-    sim._forwarders()
-    sim._carriers()
-    offer = next(iter(sim.offers.values()))
     conversation = sim.bus.conversations[offer.conversation_id]
     assert offer.state == "agreed" and conversation.open
     assert sim.bus.open_count("Эксп1") == sim.bus.open_count("ТК1") == 1

@@ -62,34 +62,39 @@ def test_release_of_ready_does_not_count_as_cancel(engine: WorldEngine) -> None:
 
 
 def test_forwarder_does_not_send_parallel_rate_offers_for_same_cargo(engine: WorldEngine) -> None:
+    """ask_price может уйти нескольким; ставки (offer) — строго по одной."""
     sim = _sim(engine, ("ТК1", "ТК2", "ТК3"))
     cargo = _cargo(engine.clock.now, cargo_id="C-SEQ", price_rub=29_000.0)
     sim.add_cargo(cargo)
     sim._forwarders()
     negotiation = sim.negotiations[cargo.cargo_id]
-    assert list(negotiation.offered) == ["ТК1"]
-    assert negotiation.queue == ["ТК2", "ТК3"]
-    bus_offers = [
+    assert negotiation.price_asked and set(negotiation.offered) == {"ТК1", "ТК2", "ТК3"}
+    asks = [
+        message
+        for message in sim.bus.messages.values()
+        if message.envelope and message.envelope.get("type") == "ask_price" and message.envelope.get("cargo_id") == cargo.cargo_id
+    ]
+    assert len(asks) == 3
+    assert not [
         message
         for message in sim.bus.messages.values()
         if message.envelope and message.envelope.get("type") == "offer" and message.envelope.get("cargo_id") == cargo.cargo_id
     ]
-    assert len(bus_offers) == 1
 
-    sim._carriers()
-    live = [offer for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id]
-    assert len(live) == 1 and live[0].carrier_id == "ТК1" and live[0].state == "ready"
-    # Пока первая ТК «Готов», второй опрос не уходит.
-    sim._forwarders()
+    sim._settle()
+    rate_offers = [
+        offer
+        for offer in sim.offers.values()
+        if offer.cargo_id == cargo.cargo_id and not offer.ask_price and offer.state in {"sent", "ready", "proposed", "agreed"}
+    ]
+    assert len(rate_offers) == 1
+    assert rate_offers[0].carrier_id == "ТК1"
     bus_offers = [
         message
         for message in sim.bus.messages.values()
         if message.envelope and message.envelope.get("type") == "offer" and message.envelope.get("cargo_id") == cargo.cargo_id
     ]
     assert len(bus_offers) == 1
-    carriers = {offer.carrier_id for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id}
-    assert carriers == {"ТК1"}
-    assert live[0].state == "proposed"
 
 
 def test_forwarder_asks_next_carrier_after_decline(engine: WorldEngine) -> None:
@@ -97,11 +102,15 @@ def test_forwarder_asks_next_carrier_after_decline(engine: WorldEngine) -> None:
     cargo = _cargo(engine.clock.now, cargo_id="C-NXT", price_rub=8_000.0)
     sim.add_cargo(cargo)
     sim._settle()
-    by_carrier = {offer.carrier_id: offer for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id}
+    rate_offers = [
+        offer
+        for offer in sim.offers.values()
+        if offer.cargo_id == cargo.cargo_id and not offer.ask_price
+    ]
+    by_carrier = {offer.carrier_id: offer for offer in rate_offers}
     assert "ТК1" in by_carrier
     assert by_carrier["ТК1"].state == "declined"
     assert "ТК2" in by_carrier
-    # Одновременно живых опросов по грузу не было: у ТК2 свой offer после отказа ТК1.
     first_at = min(
         message.sim_at
         for message in sim.bus.messages.values()

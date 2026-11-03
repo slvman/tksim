@@ -21,8 +21,16 @@ def test_card_messages_carry_offer_round(tmp_path):
     with TestClient(app) as client:
         session = client.app.state.session
         session.set_speed(3600)
-        for _ in range(120):
-            session.tick(0.5)
+        for _ in range(40):
+            session.tick(5)
+            if any(
+                len({session.sim.offers[row["detail"]["offer_id"]].round
+                     for row in client.get(f"/api/cargos/{cargo_id}").json()["events"]
+                     if row["type"] == "message"})
+                > 1
+                for cargo_id in session.sim.cargos
+            ):
+                break
         rounds_by_cargo = {}
         for cargo_id in session.sim.cargos:
             events = client.get(f"/api/cargos/{cargo_id}").json()["events"]
