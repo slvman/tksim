@@ -8,7 +8,11 @@ from tksim.web.app import create_app
 def _dealt_dialogs(client: TestClient) -> list[dict]:
     session = client.app.state.session
     session.set_speed(3600)
-    session.tick(400)
+    for _ in range(80):
+        session.tick(5)
+        dealt = client.get("/api/dialogs", params={"with_deal": True}).json()
+        if len(dealt) >= 2:
+            return dealt
     return client.get("/api/dialogs", params={"with_deal": True}).json()
 
 
@@ -38,4 +42,4 @@ def test_dialog_messages_carry_envelope_for_panel(tmp_path):
         for message in messages:
             assert "ETK/1" not in message["text"]
             assert message["envelope"]["type"] and message["envelope"]["run"]
-        assert messages[0]["envelope"]["type"] == "offer"
+        assert messages[0]["envelope"]["type"] == "ask_price"

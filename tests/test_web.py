@@ -347,14 +347,18 @@ def test_cargo_card_journal_has_every_event(tmp_path):
         session = client.app.state.session
         sim = session.sim
         session.set_speed(3600)
-        for _ in range(360):
-            session.tick(0.5)
-        delivered = [
-            cargo_id
-            for cargo_id, deal in sim.deals.items()
-            if deal.kind == "carriage" and sim.cargos[cargo_id].state == "delivered"
-        ]
-        expired = [cargo.cargo_id for cargo in sim.cargos.values() if cargo.state == "expired"]
+        delivered: list[str] = []
+        expired: list[str] = []
+        for _ in range(100):
+            session.tick(5)
+            delivered = [
+                cargo_id
+                for cargo_id, deal in sim.deals.items()
+                if deal.kind == "carriage" and sim.cargos[cargo_id].state == "delivered"
+            ]
+            expired = [cargo.cargo_id for cargo in sim.cargos.values() if cargo.state == "expired"]
+            if delivered and expired:
+                break
         assert delivered and expired
         trips = 0
         for cargo_id in delivered + expired[:1]:
@@ -672,6 +676,11 @@ def test_journal_keeps_one_offer_row_per_dialog(tmp_path):
         assert client.get("/api/events", params={"type": "offer"}).json() == []
 
 
+def _close_boards(sim) -> None:
+    for carrier_id in list(sim.boards):
+        sim._close_board(carrier_id)
+
+
 def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
     from test_phase1_sim import _cargo
 
@@ -680,17 +689,27 @@ def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
         session = client.app.state.session
         sim = session.sim
         sim._targets = lambda forwarder_id, cargo: ["ТК1"]
-        steps = (sim._forwarders, sim._carriers, sim._forwarders, sim._carriers, sim._forwarders)
+
+        def finish(cargo_id: str, *, capture_each: bool) -> None:
+            sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id=cargo_id, price_rub=150_000.0))
+            if capture_each:
+                session._capture()
+            for step in (sim._forwarders, sim._carriers, sim._forwarders, sim._carriers):
+                step()
+                if capture_each:
+                    session._capture()
+            _close_boards(sim)
+            if capture_each:
+                session._capture()
+            for step in (sim._forwarders, sim._carriers, sim._forwarders):
+                step()
+                if capture_each:
+                    session._capture()
+
         # C-STEP: захват после каждого шага, строка диалога переписывается при том же sim-time.
         # C-ONCE: поиск, предложения и сделка между двумя захватами.
-        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-STEP", price_rub=150_000.0))
-        for step in steps:
-            step()
-            session._capture()
-        sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-ONCE", price_rub=150_000.0))
-        session._capture()
-        for step in steps:
-            step()
+        finish("C-STEP", capture_each=True)
+        finish("C-ONCE", capture_each=False)
         session._capture()
         journal = list(reversed(client.get("/api/events", params={"limit": 500}).json()))
         for cargo_id in ("C-STEP", "C-ONCE"):
@@ -730,23 +749,29 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
         carrier_trips = counts("ТК1")[1]
         sim.add_cargo(_cargo(sim.engine.clock.now, cargo_id="C-WEB", price_rub=150_000.0))
         sim._forwarders()
-        titles = []
-        for step in (sim._carriers, sim._forwarders, sim._carriers, sim._forwarders):
+        sim._carriers()
+        sim._forwarders()
+        sim._carriers()
+        _close_boards(sim)
+        session._capture()
+        titles = [offer_rows()[0]["title"]]
+        assert titles[-1].endswith(": готов")
+        assert counts("Эксп1") == (base_open + 1, base_trips)
+        card = client.get("/api/cargos/C-WEB").json()
+        assert [row["carrier_id"] for row in card["ready"]] == ["ТК1"]
+        assert card["ready"][0]["truck_id"] and card["deal"] is None
+        assert "holds" not in card
+        for step in (sim._forwarders, sim._carriers, sim._forwarders):
             step()
             session._capture()
             rows = offer_rows()
             assert len(rows) == 1
             titles.append(rows[0]["title"])
-            if step is sim._carriers and titles[-1].endswith(": готов"):
-                assert counts("Эксп1") == (base_open + 1, base_trips)
-                card = client.get("/api/cargos/C-WEB").json()
-                assert [row["carrier_id"] for row in card["ready"]] == ["ТК1"]
-                assert card["ready"][0]["truck_id"] and card["deal"] is None
-                assert "holds" not in card
+        ask = next(m for m in sim.bus.messages.values() if m.envelope and m.envelope.get("type") == "ask_price" and m.envelope["cargo_id"] == "C-WEB")
         sent = next(m for m in sim.bus.messages.values() if m.envelope and m.envelope.get("type") == "offer" and m.envelope["cargo_id"] == "C-WEB")
         prefix = (
-            f"Предложение Эксп1 → ТК1 · C-WEB · раунд 1 · {_money(sent.envelope['rate_rub'])} ₽"
-            f" (с {_when(sent.sim_at.isoformat())}): "
+            f"Предложение Эксп1 → ТК1 · C-WEB · раунд {sent.envelope['round']} · {_money(sent.envelope['rate_rub'])} ₽"
+            f" (с {_when(ask.sim_at.isoformat())}): "
         )
         assert titles == [prefix + "готов", prefix + "предложение сделки", prefix + "подтверждение перевозки", prefix + "подтверждено"]
         assert counts("Эксп1") == (base_open, base_trips + 1)
@@ -756,9 +781,11 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
         dialog = next(row for row in client.get("/api/dialogs", params={"cargo": "C-WEB"}).json())
         assert dialog["last_type"] == "scheduled"
         texts = [m["text"] for m in client.get(f"/api/dialogs/{dialog['id']}").json()["messages"]]
-        assert texts[0].startswith("Груз C-WEB ")
-        assert texts[1].startswith("Готов, машина ТК1-")
-        assert texts[2:] == [
+        assert texts[0].startswith("Груз C-WEB ") and "какая ставка" in texts[0]
+        assert texts[1].startswith("Готов от ")
+        assert texts[2].startswith("Моя ставка ")
+        assert texts[3].startswith("Готов, машина ТК1-")
+        assert texts[4:] == [
             f"Предлагаю заключить сделку по ставке {_money(card['deal']['rate_rub'])} ₽.",
             "Подтверждаю перевозку.",
             f"Рейс назначен, сделка {card['deal']['id']}.",

@@ -10,10 +10,11 @@ from tksim.scenario import Scenario
 from tksim.sim.runner import WorldSim, _money
 from tksim.world.engine import WorldEngine
 
-ENVELOPE_FIELDS = {
+OFFER_FIELDS = {
     "run", "type", "offer_id", "cargo_id", "forwarder_id", "from", "to",
     "weight_t", "load_from", "load_to", "rate_rub", "round",
 }
+ASK_FIELDS = OFFER_FIELDS - {"rate_rub"}
 
 
 def _run(scenario: Scenario, tmp_path) -> WorldSim:
@@ -33,11 +34,11 @@ def _human(text: str) -> str:
 
 def test_follow_up_offers_carry_only_the_change(scenario: Scenario, tmp_path) -> None:
     sim = _run(scenario, tmp_path)
-    offers = defaultdict(list)
+    threads = defaultdict(list)
     for message in sim.bus.messages.values():
-        if message.envelope and message.envelope.get("type") == "offer":
-            offers[message.conversation_id].append(message)
-    repeated = {key: rows for key, rows in offers.items() if len(rows) >= 2}
+        if message.envelope and message.envelope.get("type") in {"ask_price", "offer"}:
+            threads[message.conversation_id].append(message)
+    repeated = {key: rows for key, rows in threads.items() if len(rows) >= 2}
     assert repeated
 
     for rows in repeated.values():
@@ -47,20 +48,29 @@ def test_follow_up_offers_carry_only_the_change(scenario: Scenario, tmp_path) ->
         dest = sim.engine.scenario.city(first.envelope["to"]).name
         head = _human(first.text)
         assert cargo_id in head and f"{origin} → {dest}" in head
-        assert f"{_money(first.envelope['rate_rub'])} ₽" in head
+        if first.envelope["type"] == "ask_price":
+            assert "какая ставка" in head
+            assert ASK_FIELDS <= set(first.envelope)
+            assert "rate_rub" not in first.envelope
+        else:
+            assert f"{_money(first.envelope['rate_rub'])} ₽" in head
+            assert OFFER_FIELDS <= set(first.envelope)
 
         previous = first
         for message in later:
             text = _human(message.text)
+            assert message.envelope["type"] == "offer"
             assert cargo_id not in text
             assert origin not in text and dest not in text
             assert f"{_money(message.envelope['rate_rub'])} ₽" in text
-            if message.envelope["rate_rub"] != previous.envelope["rate_rub"]:
+            if previous.envelope.get("type") == "ask_price" or "rate_rub" not in previous.envelope:
+                assert text.startswith("Моя ставка ")
+            elif message.envelope["rate_rub"] != previous.envelope["rate_rub"]:
                 assert f"было {_money(previous.envelope['rate_rub'])} ₽" in text
+            assert OFFER_FIELDS <= set(message.envelope)
             previous = message
 
         for message in rows:
-            assert ENVELOPE_FIELDS <= set(message.envelope)
             assert message.envelope["cargo_id"] == cargo_id
             assert parse(message.text) == message.envelope
 
@@ -68,14 +78,14 @@ def test_follow_up_offers_carry_only_the_change(scenario: Scenario, tmp_path) ->
 def test_replies_have_no_offer_ids(scenario: Scenario, tmp_path) -> None:
     sim = _run(scenario, tmp_path)
     seen = set()
-    kinds = {"ready", "decline", "propose_deal", "deal_confirm", "scheduled", "release"}
+    kinds = {"ask_price", "quote", "ready", "decline", "propose_deal", "deal_confirm", "scheduled", "release"}
     for message in sim.bus.messages.values():
         if message.envelope and message.envelope.get("type") in kinds:
             text = _human(message.text)
             assert message.envelope["offer_id"] not in text
             assert parse(message.text) == message.envelope
             seen.add(message.envelope["type"])
-    assert {"ready", "decline", "propose_deal", "deal_confirm", "scheduled"} <= seen
+    assert {"ask_price", "quote", "ready", "decline", "propose_deal", "deal_confirm", "scheduled"} <= seen
 
 
 def test_booking_dialog_texts(scenario: Scenario, tmp_path) -> None:

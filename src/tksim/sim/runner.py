@@ -408,6 +408,9 @@ class WorldSim:
     def _read_inbox(self, carrier_id: str) -> bool:
         return self.carrier._read_inbox(carrier_id)
 
+    def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
+        return self.carrier._on_ask_price(carrier_id, envelope, conversation_id)
+
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
         return self.carrier._on_offer(carrier_id, envelope, conversation_id)
 
@@ -494,6 +497,11 @@ class WorldSim:
 
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         return self.forwarder._send_round(forwarder_id, cargo, negotiation)
+
+    def _send_ask_price(
+        self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation
+    ) -> None:
+        return self.forwarder._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
 
     def _send_offer(
         self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float
@@ -915,7 +923,7 @@ class WorldSim:
         """В конец дня все открытые диалоги закрываются, живые опросы снимаются."""
         self.day_ends.append(at)
         for offer in self.offers.values():
-            if offer.state not in {"sent", "ready", "proposed", "agreed"}:
+            if offer.state not in {"sent", "quoted", "ready", "proposed", "agreed"}:
                 continue
             self._stop_stall(offer)
             offer.state = "released"
