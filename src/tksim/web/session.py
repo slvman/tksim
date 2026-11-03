@@ -183,12 +183,7 @@ class LiveSession:
 
     def company(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
-            events = [item for item in self.journal if not item["companies"] or company_id in item["companies"]]
-            return build_company(
-                self.sim,
-                company_id,
-                events=list(reversed(events[-self.system.company_events_limit :])),
-            )
+            return build_company(self.sim, company_id)
 
     def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict[str, Any]]:
         with self._lock:
