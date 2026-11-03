@@ -156,44 +156,39 @@ function companyRowsScenario() {
   run("const renderSigs = new Map();");
   run("const entityHref = (kind, id) => `/?${kind}=${encodeURIComponent(id)}`;");
   run("const samePageEntityClick = () => true;");
-  sandbox.filterType = { value: "" };
   sandbox.payload = {
-    events: [
-      { id: 1, sim_at: "10:00", type: "cargo", title: "Груз C-1" },
-      { id: 2, sim_at: "09:50", type: "deal", title: "Сделка D-1" },
+    dialogs: [
+      { id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1", status: "закрыт", delivery: "доставлено" },
+      { id: "K-2", sim_at: "09:50", forwarder_id: "Эксп2", carrier_id: "ТК1", cargo_id: "C-2", status: "открыт", delivery: "в работе" },
     ],
-    dialogs: [{ id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1", status: "закрыт", delivery: "доставлено" }],
   };
-  for (const name of ["unchanged", "replaceRows", "rowButton", "rowLink", "renderJournal", "renderDialogs"]) run(grab(name));
-  run("renderJournal(); renderDialogs();");
-  const items = sandbox.journalEl.children;
-  const dialogLink = sandbox.dialogsEl.children[0].children[0];
+  for (const name of ["unchanged", "replaceRows", "rowButton", "rowLink", "renderDialogs"]) run(grab(name));
+  run("renderDialogs();");
+  const items = sandbox.dialogsEl.children;
+  const dialogLink = items[0].children[0];
   items[1].children[0].keydown("Enter");
-  items[1].children[0].keydown(" ");
   dialogLink.keydown("Enter");
-  const kept = sandbox.journalEl.children[0];
-  run("renderJournal();");
-  const rebuilt = sandbox.journalEl.children[0] !== kept;
-  const target = sandbox.journalEl.children[1].children[0];
+  const kept = sandbox.dialogsEl.children[0];
+  run("renderDialogs();");
+  const rebuilt = sandbox.dialogsEl.children[0] !== kept;
+  const target = sandbox.dialogsEl.children[1].children[0];
   target.focus();
   sandbox.payload = {
-    ...sandbox.payload,
-    events: [{ id: 3, sim_at: "10:05", type: "clock", title: "Новое" }, ...sandbox.payload.events],
+    dialogs: [
+      { id: "K-3", sim_at: "10:05", forwarder_id: "Эксп1", carrier_id: "ТК2", cargo_id: "C-3", status: "закрыт", delivery: "доставлено" },
+      ...sandbox.payload.dialogs,
+    ],
   };
-  run("renderJournal();");
+  run("renderDialogs();");
   const focused = document.activeElement;
-  const focusInList = sandbox.journalEl.contains(focused);
-  sandbox.filterType.value = "deal";
-  run("renderJournal();");
   return {
-    buttons: items.map((li) => li.children.map((child) => [child.tag, child.type])),
-    dialogButtons: [dialogLink.tag, dialogLink.href],
+    dialogButtons: items.map((li) => li.children.map((child) => [child.tag, child.href || child.type])),
     calls,
     dialogText: dialogLink.text,
+    dialogHref: dialogLink.href,
     rebuilt,
-    focusKept: focused !== target && focused.tag === "button" && focused.dataset.key === "2" && focused.textContent.includes("Сделка D-1"),
-    focusInList,
-    filtered: sandbox.journalEl.children.map((li) => li.children[0].textContent),
+    focusKept: focused !== target && focused.tag === "a" && focused.dataset.key === "K-2" && focused.text.includes("Эксп2"),
+    focusInList: sandbox.dialogsEl.contains(focused),
   };
 }
 
@@ -276,8 +271,8 @@ async function connectScenario() {
     if (!online) throw new TypeError("Failed to fetch");
     return { ok: true, json: async () => ({ tag: "state" }) };
   };
-  run("var applyDeepLink = async () => {};");
   run(src.match(/const RECONNECT_MS = \d+;/)[0].replace(/\d+/, "20"));
+  run("var applyDeepLink = async () => {};");
   for (const name of ["setOffline", "api", "openStream", "connect", "postJson"]) run(grab(name));
 
   const log = {};
@@ -352,16 +347,15 @@ def test_journal_and_dialog_rows_are_buttons_that_keep_focus(tmp_path):
     assert result["focusInList"] is True
 
 
-def test_company_journal_and_dialog_rows_are_buttons(tmp_path):
+def test_company_dialog_rows_are_buttons(tmp_path):
     result = _run(tmp_path, "company-rows", "company.js")
-    assert result["buttons"] == [[["button", "button"]], [["button", "button"]]]
-    assert result["dialogButtons"] == ["a", "/?dialog=K-1"]
-    assert result["calls"] == [["event", "Сделка D-1"], ["event", "Сделка D-1"], ["thread", "K-1"]]
+    assert result["dialogButtons"] == [[["a", "/?dialog=K-1"]], [["a", "/?dialog=K-2"]]]
+    assert result["calls"] == [["thread", "K-2"], ["thread", "K-1"]]
+    assert result["dialogHref"] == "/?dialog=K-1"
     assert "Эксп1–ТК1 · C-1" in result["dialogText"]
     assert result["rebuilt"] is False
     assert result["focusKept"] is True
     assert result["focusInList"] is True
-    assert result["filtered"] == ["09:50 Сделка D-1"]
 
 
 def test_company_offline_banner_follows_connection(tmp_path):

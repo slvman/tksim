@@ -115,6 +115,62 @@ function throttle(fn, ms = 1000) {
   return run;
 }
 
+/** Уникальные id в порядке списка, пустые пропускаем. */
+function uniqueIds(values) {
+  const out = [];
+  const seen = new Set();
+  for (const value of values || []) {
+    if (value == null || value === "") continue;
+    const id = String(value);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Prev/next в открытой карточке по тому же списку, что её открыл.
+ * На краях кнопки disabled (без зацикливания). ←/→, если фокус не в поле ввода.
+ */
+function bindEntityPager(root, { getIds, getCurrent, go, dialog }) {
+  const prev = root.querySelector("[data-pager=prev]");
+  const next = root.querySelector("[data-pager=next]");
+  const pos = root.querySelector("[data-pager=pos]");
+  function list() {
+    return uniqueIds(typeof getIds === "function" ? getIds() : []);
+  }
+  function sync() {
+    const ids = list();
+    const current = getCurrent() == null ? "" : String(getCurrent());
+    const index = ids.indexOf(current);
+    const usable = ids.length > 1 && index >= 0;
+    prev.disabled = !usable || index <= 0;
+    next.disabled = !usable || index >= ids.length - 1;
+    if (pos) pos.textContent = index >= 0 && ids.length ? `${index + 1} / ${ids.length}` : "";
+  }
+  function step(delta) {
+    const ids = list();
+    const index = ids.indexOf(getCurrent() == null ? "" : String(getCurrent()));
+    const nextIndex = index + delta;
+    if (index < 0 || nextIndex < 0 || nextIndex >= ids.length) return;
+    go(ids[nextIndex]);
+  }
+  prev.addEventListener("click", () => step(-1));
+  next.addEventListener("click", () => step(1));
+  if (dialog) {
+    dialog.addEventListener("keydown", (event) => {
+      if (!dialog.open) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const tag = (event.target && event.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (event.target && event.target.isContentEditable)) return;
+      event.preventDefault();
+      step(event.key === "ArrowLeft" ? -1 : 1);
+    });
+  }
+  return { sync, step };
+}
+
 /** Query-параметры адресных ссылок: груз, диалог, рейс (id рейса = cargo_id плана). */
 const ENTITY_PARAMS = ["cargo", "dialog", "trip"];
 
@@ -180,4 +236,11 @@ function samePageEntityClick(event) {
     event.shiftKey ||
     event.altKey
   );
+}
+
+/** opts: function getIds (pager) или { kind, syncUrl, getIds }. */
+function normalizeEntityOpen(opts) {
+  if (typeof opts === "function") return { getIds: opts };
+  if (opts && typeof opts === "object") return opts;
+  return {};
 }

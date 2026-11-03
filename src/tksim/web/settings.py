@@ -19,7 +19,6 @@ JOURNAL_QUERY_LIMIT = 80
 JOURNAL_LIMIT = 100
 JOURNAL_LIMIT_MAX = 500
 JOURNAL_CAP = 2000
-COMPANY_EVENTS_LIMIT = 200
 SIM_HOUR_SECONDS = 3600
 
 
@@ -52,7 +51,6 @@ class SystemSettings:
     journal_limit_max: int
     journal_limit: int
     journal_cap: int
-    company_events_limit: int
     sim_hour_seconds: int
     start_trucks: str
     daily_agent_model: str
@@ -84,7 +82,6 @@ class SystemSettings:
             journal_limit_max=JOURNAL_LIMIT_MAX,
             journal_limit=JOURNAL_LIMIT,
             journal_cap=JOURNAL_CAP,
-            company_events_limit=COMPANY_EVENTS_LIMIT,
             sim_hour_seconds=SIM_HOUR_SECONDS,
             start_trucks=scenario.policy.start_trucks,
             daily_agent_model=DEFAULT_MODEL,
@@ -193,10 +190,6 @@ class SystemSettings:
                 "Лимит журнала по умолчанию",
             ),
             journal_cap=_positive_int(_need(journal, "journal_cap", "Журнал сессии, строк"), "Журнал сессии, строк"),
-            company_events_limit=_positive_int(
-                _need(journal, "company_events_limit", "Журнал компании, строк"),
-                "Журнал компании, строк",
-            ),
             sim_hour_seconds=_positive_int(
                 _need(data, "sim_hour_seconds", "Час диалогов, секунды"),
                 "Час диалогов, секунды",
@@ -240,7 +233,6 @@ class SystemSettings:
                 "journal_limit_max": self.journal_limit_max,
                 "journal_limit": self.journal_limit,
                 "journal_cap": self.journal_cap,
-                "company_events_limit": self.company_events_limit,
             },
             "sim_hour_seconds": self.sim_hour_seconds,
             "agent": {"model": self.daily_agent_model},
