@@ -128,9 +128,9 @@ function renderAll() {
       else if (trip.status === "delivered") note = "доставлен";
       button.className = `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`;
       const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
-      button.textContent = note
-        ? `${trip.truck_id} ${route} · ${trip.cargo_id} · ${note}`
-        : `${trip.truck_id} ${route} · ${trip.cargo_id}`;
+      const pair = pairPhrase(trip);
+      const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
+      button.textContent = `${trip.truck_id} ${route} · ${tail}`;
       button.addEventListener("click", () => openCargo(trip.cargo_id));
       item.append(button);
       return item;
@@ -198,7 +198,8 @@ function renderAll() {
         deal.profit_rub == null
           ? ""
           : ` · выручка ${money(deal.revenue_rub)} / ${costName} ${money(deal.cost_rub)} / прибыль ${money(deal.profit_rub)} ₽ (${status})`;
-      item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${deal.cargo_id}${profit}`;
+      const pair = pairPhrase(deal);
+      item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${deal.cargo_id}${pair ? ` · ${pair}` : ""}${profit}`;
       return item;
     }),
   );
@@ -458,7 +459,7 @@ async function loadCargo(cargoId) {
   for (const bit of [
     `создан ${when(card.created_at)}`,
     `погрузка ${when(card.load_from)}–${when(card.load_to)}`,
-    card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}` : "сделки нет",
+    card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}${pairPhrase(card.deal) ? ` · ${pairPhrase(card.deal)}` : ""}` : "сделки нет",
     ...(card.deal && card.deal.money
       ? card.deal.money.map((row) => {
           const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
@@ -467,7 +468,7 @@ async function loadCargo(cargoId) {
         })
       : []),
     pollsBlock(card, pollsOpen),
-    card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}` : null,
+    card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}${pairPhrase(card.trip) ? ` · ${pairPhrase(card.trip)}` : ""}` : null,
   ]) {
     if (!bit) continue;
     const item = document.createElement("li");

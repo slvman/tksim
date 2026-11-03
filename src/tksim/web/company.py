@@ -68,6 +68,8 @@ def build_company(sim: WorldSim, company_id: str, *, events: list[dict[str, Any]
                 "profit_rub": None if mine is None else mine["profit_rub"],
                 "cost_kind": None if mine is None else mine["cost_kind"],
                 "recognized": False if mine is None else mine["recognized"],
+                "pair_cargo_id": deal.pair_cargo_id,
+                "pair_deal_id": deal.pair_deal_id,
             }
         )
     offers = [

@@ -20,9 +20,7 @@ from tksim.web.pulse import DialogPulse
 def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if plan.origin_city != cargo.origin and plan.depart_at < plan.arrive_pickup:
-        rows.append(
-            _segment("move", plan.depart_at, plan.arrive_pickup, plan.origin_city, cargo.origin, empty=True)
-        )
+        rows.append(_segment("move", plan.depart_at, plan.arrive_pickup, plan.origin_city, cargo.origin, empty=True))
     if plan.arrive_pickup < plan.load_end:
         rows.append(_segment("hold", plan.arrive_pickup, plan.load_end, cargo.origin, cargo.origin, empty=False))
     if plan.load_end < plan.arrive_dest:
@@ -40,11 +38,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
     for company in scenario.companies:
         own_trucks = [truck for truck in sim.engine.trucks.values() if truck.company_id == company.company_id]
         visible = [cargo for cargo in sim.cargos.values() if company.company_id in cargo.visibility]
-        deals = [
-            deal
-            for deal in sim.deals.values()
-            if company.company_id in {deal.customer_id, deal.carrier_id}
-        ]
+        deals = [deal for deal in sim.deals.values() if company.company_id in {deal.customer_id, deal.carrier_id}]
         running = {"assigned", "loading", "in_transit"}
         open_cargos = sum(
             1 for cargo in visible if cargo.state in {"new", "searching"} and cargo.cargo_id not in sim.deals
@@ -160,6 +154,8 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
                 "price_rub": deal.customer_price_rub,
                 "rate_rub": deal.carrier_rate_rub,
                 "money": sim.deal_money(deal.cargo_id),
+                "pair_cargo_id": deal.pair_cargo_id,
+                "pair_deal_id": deal.pair_deal_id,
             }
             for deal in sim.deals.values()
         ],
@@ -194,6 +190,7 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
             bucket = active
         else:
             continue
+        deal = sim.deals.get(cargo_id)
         bucket.append(
             {
                 "truck_id": plan.truck_id,
@@ -206,6 +203,8 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
                 "depart_at": plan.depart_at.isoformat(),
                 "arrive_at": plan.arrive_dest.isoformat(),
                 "unload_end": plan.unload_end.isoformat(),
+                "pair_cargo_id": None if deal is None else deal.pair_cargo_id,
+                "pair_deal_id": None if deal is None else deal.pair_deal_id,
             }
         )
     active.sort(key=lambda row: row["arrive_at"])

@@ -689,7 +689,7 @@ function tripExceptionNote(trip) {
 function renderTrips() {
   if (!tripList || !state) return;
   const rows = state.trips || [];
-  if (unchanged("trips", rows.map((t) => [t.truck_id, t.origin, t.dest, t.cargo_id, t.status, t.empty]))) return;
+  if (unchanged("trips", rows.map((t) => [t.truck_id, t.origin, t.dest, t.cargo_id, t.status, t.empty, t.pair_cargo_id, t.pair_deal_id]))) return;
   tripList.replaceChildren(
     ...rows.map((trip) => {
       const item = document.createElement("li");
@@ -698,9 +698,9 @@ function renderTrips() {
       const note = tripExceptionNote(trip);
       button.className = `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`;
       const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
-      button.textContent = note
-        ? `${trip.truck_id} ${route} · ${trip.cargo_id} · ${note}`
-        : `${trip.truck_id} ${route} · ${trip.cargo_id}`;
+      const pair = pairPhrase(trip);
+      const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
+      button.textContent = `${trip.truck_id} ${route} · ${tail}`;
       button.addEventListener("click", () => openCargo(trip.cargo_id));
       item.append(button);
       return item;
@@ -1009,7 +1009,7 @@ function cargoLines(card, polls) {
     `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
     polls,
     card.ready.length ? `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ")}.` : null,
-    card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}.` : null,
+    card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}${pairPhrase(card.deal) ? `. ${pairPhrase(card.deal)}` : ""}.` : null,
     ...(card.deal && card.deal.money && card.deal.money.length
       ? card.deal.money.map((row) => {
           const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
@@ -1017,7 +1017,7 @@ function cargoLines(card, polls) {
           return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark}).`;
         })
       : []),
-    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}.` : null,
+    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}${pairPhrase(card.trip) ? `. ${pairPhrase(card.trip)}` : ""}.` : null,
     card.close_reason ? `Снят: ${label(card.close_reason)}.` : `Сейчас: ${label(card.state)}.`,
   ].filter(Boolean);
 }

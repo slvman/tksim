@@ -45,6 +45,11 @@ const label = (v) => String(v);
 const money = (v) => String(v);
 const when = (v) => String(v);
 const cityText = (v) => v;
+const pairPhrase = (row) => {
+  if (!row || !row.pair_cargo_id) return "";
+  const deal = row.pair_deal_id ? `, сделка ${row.pair_deal_id}` : "";
+  return `в круг с ${row.pair_cargo_id}${deal}`;
+};
 const out = {};
 eval([pick("cargoLines"), pick("groupRounds"), pick("roundSummary")].join("\n") + `
 out.lines = (card) => cargoLines(card, "polls");

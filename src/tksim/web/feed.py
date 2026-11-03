@@ -10,7 +10,7 @@ from tksim.bus.local import BusMessage
 from tksim.cargo.model import Cargo
 from tksim.labels import label
 from tksim.sim.planner import TripPlan
-from tksim.sim.runner import LIVE_STATES, WorldSim, _money, _when
+from tksim.sim.runner import LIVE_STATES, Deal, WorldSim, _money, _when
 from tksim.world.clock import MSK
 
 
@@ -156,6 +156,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
             "price_rub": deal.customer_price_rub,
             "rate_rub": deal.carrier_rate_rub,
             "money": sim.deal_money(cargo_id),
+            **_pair_fields(deal),
         },
         "trip": None
         if plan is None
@@ -167,13 +168,23 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
             "unload_end": plan.unload_end.isoformat(),
             "deadhead_km": plan.deadhead_km,
             "loaded_km": plan.loaded_km,
+            **_pair_fields(deal),
         },
         "dialogs": list_dialogs(sim, company=None, cargo=cargo_id, with_deal=False),
         "events": _card_events(sim, cargo, plan, events),
     }
 
 
-def _card_events(sim: WorldSim, cargo: Cargo, plan: TripPlan | None, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _pair_fields(deal: Deal | None) -> dict[str, Any]:
+    """Связка «в круг»: другой груз и его сделка. Пусто, если рейс взят сам по себе."""
+    if deal is None or not deal.pair_cargo_id:
+        return {"pair_cargo_id": None, "pair_deal_id": None}
+    return {"pair_cargo_id": deal.pair_cargo_id, "pair_deal_id": deal.pair_deal_id}
+
+
+def _card_events(
+    sim: WorldSim, cargo: Cargo, plan: TripPlan | None, events: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """Всё по грузу по времени. Переписка — по сообщениям шины: в общем журнале она схлопнута до строки на диалог."""
     messages = _cargo_messages(sim, cargo.cargo_id)
     first_message = messages[0]["sim_at"] if messages else None
@@ -203,7 +214,9 @@ def _card_rank(row: dict[str, Any]) -> int:
     return 1 if row["type"] == "message" else 2
 
 
-def _card_moment(sim: WorldSim, row: dict[str, Any], cargo: Cargo, plan: TripPlan | None, first_message: str | None) -> str:
+def _card_moment(
+    sim: WorldSim, row: dict[str, Any], cargo: Cargo, plan: TripPlan | None, first_message: str | None
+) -> str:
     """Журнал ловит смену состояния груза в конце тика; в карточке — момент из груза и плана рейса."""
     state = row["detail"].get("state") if row["type"] == "cargo" else None
     exact: datetime | None = {
@@ -241,6 +254,15 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
         if kind == "offer" and message.conversation_id not in offered:
             short = f"Ставка {_money(envelope['rate_rub'])} ₽."
             offered.add(message.conversation_id)
+        elif kind == "round_ask":
+            short = "Ещё в силе? Какая ставка?"
+        elif kind == "round_answer":
+            rate = envelope.get("rate_rub")
+            short = (
+                f"В силе, ставка {_money(float(rate))} ₽."
+                if envelope.get("valid") and rate is not None
+                else "Уже не предлагаю."
+            )
         offer = sim.offers.get(envelope.get("offer_id") or "")
         rows.append(
             {

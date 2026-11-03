@@ -148,6 +148,9 @@ class Flags:
     reposition_empty: bool
 
 
+_LANE_INDEX: dict[tuple[int, int], dict[tuple[str, str], Lane]] = {}
+
+
 @dataclass(frozen=True, slots=True)
 class Scenario:
     path: Path
@@ -177,10 +180,15 @@ class Scenario:
         raise KeyError(sim_code)
 
     def lane(self, origin: str, dest: str) -> Lane:
-        for lane in self.lanes:
-            if lane.origin == origin and lane.dest == dest:
-                return lane
-        raise KeyError((origin, dest))
+        key = (id(self), id(self.lanes))
+        index = _LANE_INDEX.get(key)
+        if index is None:
+            index = {(lane.origin, lane.dest): lane for lane in self.lanes}
+            _LANE_INDEX[key] = index
+        try:
+            return index[(origin, dest)]
+        except KeyError:
+            raise KeyError((origin, dest)) from None
 
     def find_company(self, company_id: str) -> Company:
         for company in self.companies:

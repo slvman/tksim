@@ -501,6 +501,10 @@ class LiveSession:
             "origin": cargo.origin,
             "dest": cargo.dest,
         }
+        if deal.pair_cargo_id:
+            detail["pair_cargo_id"] = deal.pair_cargo_id
+            if deal.pair_deal_id:
+                detail["pair_deal_id"] = deal.pair_deal_id
         if deal.kind == "own_fleet":
             detail.update(carrier_id=deal.carrier_id, truck_id=deal.truck_id, customer_price_rub=price)
             return (
