@@ -37,6 +37,11 @@ const DETAIL_RU = {
   conversation_id: "диалог",
   profit: "прибыль",
   declines: "отказы",
+  sim_date: "дата",
+  unchanged: "без изменений",
+  reason: "причина",
+  reasoning: "обоснование",
+  transitions: "параметры",
 };
 
 function setLabels(labels) {

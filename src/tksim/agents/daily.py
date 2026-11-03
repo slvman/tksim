@@ -1,0 +1,515 @@
+"""Дневной агент ТК1: раз в симулированные сутки подстраивает пять параметров.
+
+Торги, бронирование, часы и себестоимость он не трогает. В 18:00 прогон ждёт ответ
+(настенные часы), затем прыжок на 08:00 идёт как раньше. Новые числа действуют
+с этого утра. Чужие параметры, журналы и себестоимость в запрос не попадают.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Protocol
+
+from tksim.agents.rules import away_tail
+from tksim.ledger import daily_fixed_rub
+from tksim.money import rubles
+from tksim.scenario import TUNING_FIELDS, CarrierTuning, with_company_tuning
+from tksim.sim.planner import idle_since
+from tksim.world.clock import ensure_msk
+
+if TYPE_CHECKING:
+    from tksim.sim.runner import WorldSim
+
+DAILY_COMPANY = "ТК1"
+DEFAULT_MODEL = "gpt-4.1-mini"
+DEFAULT_TIMEOUT_S = 30.0
+API_URL = "https://api.openai.com/v1/chat/completions"
+API_KEY_ENV = "OPENAI_API_KEY"
+
+PARAMETER_LABELS: dict[str, str] = {
+    "home_direction_margin": "маржа направления домой",
+    "idle_margin_discount": "скидка маржи за простой",
+    "chain_surcharge": "надбавка за цепочку не домой",
+    "round_trip_margin_pct": "порог пары «в круг», %",
+    "concession_step": "шаг уступки",
+}
+
+ISOLATION = (
+    "Изоляция: ты видишь только компанию ТК1 — её сделки, маржу, порожние километры, "
+    "простой, парк, деньги, текущие пять параметров и свои диалоги. "
+    "Параметров, журналов и себестоимости других компаний в этих данных нет. "
+    "О других компаниях можно судить только по диалогам ТК1."
+)
+
+_RESPONSE_KEYS = frozenset([*TUNING_FIELDS, "reasoning"])
+
+
+class DailyAgentError(Exception):
+    """Отказ вызова: параметры не меняются, в журнал пишется причина."""
+
+
+class ParameterClient(Protocol):
+    def complete(self, prompt: str) -> str:
+        """Сырой текст ответа модели. Пустая строка и ошибка — отказ."""
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedPatch:
+    tuning: CarrierTuning
+    reasoning: str
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterDay:
+    """Строка журнала одного симулированного дня. Пишется и когда числа не менялись."""
+
+    entry_id: int
+    company_id: str
+    sim_at: datetime
+    sim_date: str
+    before: CarrierTuning
+    after: CarrierTuning
+    reasoning: str
+    unchanged: bool
+    reason: str
+
+    def title(self) -> str:
+        if self.unchanged:
+            return f"Параметры {self.company_id} на {self.sim_date}: без изменений. {self.reason}"
+        return f"Параметры {self.company_id} на {self.sim_date}: {transitions(self.before, self.after)}"
+
+    def detail(self) -> dict[str, Any]:
+        return {
+            "sim_date": self.sim_date,
+            "unchanged": self.unchanged,
+            "reason": self.reason,
+            "reasoning": self.reasoning,
+            "transitions": transitions(self.before, self.after),
+        }
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "id": self.entry_id,
+            "sim_at": ensure_msk(self.sim_at).isoformat(),
+            "sim_date": self.sim_date,
+            "unchanged": self.unchanged,
+            "reason": self.reason,
+            "reasoning": self.reasoning,
+            "changes": [
+                {
+                    "key": key,
+                    "label": PARAMETER_LABELS[key],
+                    "before": float(getattr(self.before, key)),
+                    "after": float(getattr(self.after, key)),
+                }
+                for key in TUNING_FIELDS
+            ],
+        }
+
+    def stored(self) -> dict[str, Any]:
+        payload = self.public()
+        payload["company_id"] = self.company_id
+        payload["title"] = self.title()
+        return payload
+
+
+def format_param(value: float) -> str:
+    if math.isfinite(value) and value == math.trunc(value) and abs(value) < 1e12:
+        return str(int(value))
+    text = f"{value:.4f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",")
+
+
+def transitions(before: CarrierTuning, after: CarrierTuning) -> str:
+    parts = [
+        f"{PARAMETER_LABELS[key]} {format_param(float(getattr(before, key)))} → {format_param(float(getattr(after, key)))}"
+        for key in TUNING_FIELDS
+    ]
+    return "; ".join(parts)
+
+
+def parse_patch(text: str) -> ParsedPatch | str:
+    """Патч либо русская причина отказа. Лишние и недостающие поля — неверная форма."""
+    if not text or not text.strip():
+        return "пустой ответ"
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return "неверная форма ответа"
+    if not isinstance(data, dict) or set(data) != _RESPONSE_KEYS:
+        return "неверная форма ответа"
+    numbers: dict[str, float] = {}
+    for key in TUNING_FIELDS:
+        value = data[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "неверная форма ответа"
+        number = float(value)
+        if not math.isfinite(number):
+            return "неверная форма ответа"
+        numbers[key] = number
+    reasoning = data["reasoning"]
+    if not isinstance(reasoning, str) or not reasoning.strip():
+        return "неверная форма ответа"
+    return ParsedPatch(tuning=CarrierTuning(**numbers), reasoning=reasoning.strip())
+
+
+def company_view(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_COMPANY) -> dict[str, Any]:
+    """Только то, что видит эта компания. Чужие параметры, журналы и себестоимость не входят."""
+    company = sim._company(company_id)
+    closed = ensure_msk(closed_at)
+    now = sim.engine.clock.now
+    deals: list[dict[str, Any]] = []
+    empty_km = 0
+    for plan in sim.plans.values():
+        truck = sim.engine.trucks.get(plan.truck_id)
+        if truck is None or truck.company_id != company_id:
+            continue
+        empty_km += plan.deadhead_km
+    for deal in sorted(sim.deals.values(), key=lambda item: (item.created_at, item.deal_id)):
+        if deal.carrier_id != company_id:
+            continue
+        cargo = sim.cargos.get(deal.cargo_id)
+        if cargo is None:
+            continue
+        stored = sim.plans.get(deal.cargo_id)
+        deadhead = 0 if stored is None else stored.deadhead_km
+        loaded = sim._cost(cargo, company_id)
+        empty = sim._empty_cost(company_id, deadhead)
+        loaded_rub = 0 if loaded is None else loaded
+        empty_rub = 0 if empty is None else empty
+        if deal.kind == "own_fleet":
+            revenue = rubles(deal.customer_price_rub or 0)
+        else:
+            revenue = rubles(deal.carrier_rate_rub or 0)
+        total_cost = loaded_rub + empty_rub
+        margin_pct = None if total_cost <= 0 else round((revenue - total_cost) / total_cost * 100, 2)
+        deals.append(
+            {
+                "deal_id": deal.deal_id,
+                "cargo_id": deal.cargo_id,
+                "kind": deal.kind,
+                "origin": cargo.origin,
+                "dest": cargo.dest,
+                "truck_id": deal.truck_id,
+                "customer_id": deal.customer_id,
+                "revenue_rub": revenue,
+                "loaded_cost_rub": loaded_rub,
+                "empty_cost_rub": empty_rub,
+                "empty_km": deadhead,
+                "margin_pct": margin_pct,
+                "created_at": ensure_msk(deal.created_at).isoformat(),
+                "recognized": cargo.state == "delivered",
+            }
+        )
+    fleet: list[dict[str, Any]] = []
+    idle_total = 0.0
+    for truck in sorted(sim.engine.trucks.values(), key=lambda item: item.truck_id):
+        if truck.company_id != company_id:
+            continue
+        since = idle_since(sim.engine, truck)
+        hours = sim._elapsed(since, now) / 3600
+        idle_total += hours
+        ordered = sorted(truck.bindings, key=lambda binding: (binding.end, binding.cargo_id))
+        fleet.append(
+            {
+                "truck_id": truck.truck_id,
+                "state": truck.state,
+                "city": truck.city,
+                "idle_hours": round(hours, 3),
+                "away_trips": away_tail([binding.dest for binding in ordered], company.home_city),
+            }
+        )
+    dialogs: list[dict[str, Any]] = []
+    for conversation in sorted(sim.bus.conversations.values(), key=lambda item: item.conversation_id):
+        if company_id not in {conversation.forwarder_id, conversation.carrier_id}:
+            continue
+        messages = []
+        for message in sim.bus.messages_in(conversation.conversation_id):
+            messages.append(
+                {
+                    "sender": message.sender,
+                    "text": message.text,
+                    "sim_at": None if message.sim_at is None else ensure_msk(message.sim_at).isoformat(),
+                }
+            )
+        dialogs.append(
+            {
+                "conversation_id": conversation.conversation_id,
+                "cargo_id": conversation.cargo_id,
+                "forwarder_id": conversation.forwarder_id,
+                "carrier_id": conversation.carrier_id,
+                "messages": messages,
+            }
+        )
+    day_revenue = 0
+    day_cost = 0
+    day_profit = 0
+    for entry in sim.ledger:
+        if entry.company_id != company_id or entry.sim_at is None:
+            continue
+        if ensure_msk(entry.sim_at).date() != closed.date():
+            continue
+        day_revenue += entry.revenue_rub
+        day_cost += entry.cost_rub
+        day_profit += entry.profit_rub
+    fixed_day = daily_fixed_rub(company.fixed_cost_rub_per_month, closed.year, closed.month)
+    return {
+        "company_id": company_id,
+        "sim_date": closed.strftime("%d.%m.%Y"),
+        "objective": (
+            "Максимизировать прибыль ТК1: выручка минус себестоимость гружёного пробега "
+            "минус себестоимость порожнего пробега минус дневная доля месячных фиксированных расходов."
+        ),
+        "isolation": ISOLATION,
+        "parameters": company.tuning.as_dict(),
+        "money": {
+            "earned_rub": sim.earned_profit(company_id),
+            "expected_rub": sim.expected_profit(company_id),
+            "day_revenue_rub": day_revenue,
+            "day_cost_rub": day_cost,
+            "day_profit_rub": day_profit,
+            "fixed_day_rub": fixed_day,
+            "fixed_month_rub": company.fixed_cost_rub_per_month,
+            "cost_rub_per_km": company.cost_rub_per_km,
+            "empty_cost_factor": sim.engine.scenario.empty_cost_factor,
+        },
+        "fleet": fleet,
+        "idle_hours_total": round(idle_total, 3),
+        "empty_km": empty_km,
+        "deals": deals,
+        "dialogs": dialogs,
+    }
+
+
+def build_prompt(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_COMPANY) -> str:
+    payload = json.dumps(
+        company_view(sim, closed_at, company_id=company_id),
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return (
+        "Ты настраиваешь только пять параметров компании ТК1, чтобы максимизировать её прибыль: "
+        "выручка минус себестоимость гружёного пробега минус себестоимость порожнего пробега "
+        "минус дневная доля месячных фиксированных расходов.\n"
+        "Ты не назначаешь ставки, не выбираешь машины и не двигаешь рейсы. "
+        "Торги, бронирование, часы и себестоимость считает симуляция.\n"
+        f"{ISOLATION}\n"
+        "Верни JSON ровно с пятью числами и строкой reasoning на русском. "
+        "Все пять чисел обязательны, даже если число не меняется. "
+        "Ограничений min/max нет. reasoning объясняет всю логику целиком.\n"
+        "Числа:\n"
+        "- home_direction_margin — маржа направления домой, пункты;\n"
+        "- idle_margin_discount — скидка маржи за простой, пункты за каждые 3 часа;\n"
+        "- chain_surcharge — надбавка за каждый рейс не домой в хвосте цепочки, пункты;\n"
+        "- round_trip_margin_pct — порог общей маржи пары «в круг», проценты, сравнение строгое;\n"
+        "- concession_step — шаг уступки в торге, пункты маржи, которые ТК снимает со своего порога при чужом запросе.\n"
+        "Формула маржи машины, пункты: направление − скидка простоя + надбавка цепочки, затем зажим в 0…30. "
+        "Направление: домой = home_direction_margin, выезд из дома = 12, мимо дома = 10. "
+        "Скидка простоя = min(8, часы простоя / 3 × idle_margin_discount). "
+        "Надбавка цепочки = min(9, рейсы не домой × chain_surcharge). "
+        "Чужой запрос и встречная ставка берут эту маржу минус concession_step; шаг уступки не зажимается. "
+        "Свой груз и общий лот шаг уступки не используют. "
+        "Пара «в круг» проходит, если общая маржа строго больше round_trip_margin_pct.\n"
+        "Новые числа начнут действовать в 08:00 следующих суток. "
+        "Уже идущие рейсы и открытые диалоги не пересчитываются.\n"
+        f"Данные ТК1:\n{payload}"
+    )
+
+
+class OpenAIParameterClient:
+    """Chat Completions. Ключ только из окружения, в журнал и в репозиторий не пишется."""
+
+    def __init__(self, *, model: str | Callable[[], str], timeout_s: float = DEFAULT_TIMEOUT_S) -> None:
+        self._model = model
+        self.timeout_s = timeout_s
+
+    def complete(self, prompt: str) -> str:
+        key = os.environ.get(API_KEY_ENV, "").strip()
+        if not key:
+            raise DailyAgentError(f"нет ключа {API_KEY_ENV}")
+        model = self._model() if not isinstance(self._model, str) else self._model
+        if not isinstance(model, str) or not model.strip():
+            raise DailyAgentError("не задано имя модели")
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "Отвечай только JSON по схеме. reasoning — по-русски."},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "tk1_daily_parameters",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "home_direction_margin": {"type": "number"},
+                            "idle_margin_discount": {"type": "number"},
+                            "chain_surcharge": {"type": "number"},
+                            "round_trip_margin_pct": {"type": "number"},
+                            "concession_step": {"type": "number"},
+                            "reasoning": {"type": "string"},
+                        },
+                        "required": [*TUNING_FIELDS, "reasoning"],
+                    },
+                },
+            },
+        }
+        request = urllib.request.Request(
+            API_URL,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                raw = response.read().decode("utf-8")
+        except TimeoutError as exc:
+            raise DailyAgentError("таймаут") from exc
+        except urllib.error.HTTPError as exc:
+            raise DailyAgentError(f"ошибка API ({exc.code})") from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise DailyAgentError("таймаут") from exc
+            raise DailyAgentError("ошибка API") from exc
+        return _message_text(raw)
+
+
+def _message_text(raw: str) -> str:
+    if not raw.strip():
+        raise DailyAgentError("пустой ответ")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise DailyAgentError("ошибка API") from exc
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise DailyAgentError("пустой ответ")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise DailyAgentError("пустой ответ")
+    content = message.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        content = "".join(parts)
+    if not isinstance(content, str) or not content.strip():
+        raise DailyAgentError("пустой ответ")
+    return content
+
+
+class DailyParameterAgent:
+    """Один вызов в конец каждых симулированных суток. Компания по умолчанию — только ТК1."""
+
+    def __init__(
+        self,
+        client: ParameterClient,
+        *,
+        company_id: str = DAILY_COMPANY,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+    ) -> None:
+        self._client = client
+        self.company_id = company_id
+        self.timeout_s = timeout_s
+        self._seq = 0
+
+    def propose(self, sim: WorldSim, closed_at: datetime) -> CarrierTuning | None:
+        """Спросить модель, записать строку журнала. Новые числа вернуть, не применяя их.
+
+        ``None`` — параметры не менять. Вызов не длится дольше ``timeout_s``.
+        """
+        try:
+            company = sim._company(self.company_id)
+        except (KeyError, StopIteration):
+            return None
+        before = company.tuning
+        if company.kind != "carrier":
+            self._record(sim, closed_at, before, before, reasoning="дневной агент только у ТК", unchanged=True)
+            return None
+        try:
+            raw = self._complete(build_prompt(sim, closed_at, company_id=self.company_id))
+        except DailyAgentError as exc:
+            self._record(sim, closed_at, before, before, reasoning=str(exc), unchanged=True)
+            return None
+        parsed = parse_patch(raw)
+        if isinstance(parsed, str):
+            self._record(sim, closed_at, before, before, reasoning=parsed, unchanged=True)
+            return None
+        self._record(
+            sim,
+            closed_at,
+            before,
+            parsed.tuning,
+            reasoning=parsed.reasoning,
+            unchanged=False,
+        )
+        return parsed.tuning
+
+    def _complete(self, prompt: str) -> str:
+        box: dict[str, str | BaseException] = {}
+
+        def run() -> None:
+            try:
+                box["value"] = self._client.complete(prompt)
+            except Exception as exc:
+                box["error"] = exc
+
+        worker = threading.Thread(target=run, name="tk1-daily-agent", daemon=True)
+        worker.start()
+        worker.join(self.timeout_s)
+        if worker.is_alive():
+            raise DailyAgentError("таймаут")
+        error = box.get("error")
+        if isinstance(error, DailyAgentError):
+            raise error
+        if isinstance(error, BaseException):
+            raise DailyAgentError("ошибка API") from error
+        value = box.get("value")
+        if not isinstance(value, str) or not value.strip():
+            raise DailyAgentError("пустой ответ")
+        return value
+
+    def _record(
+        self,
+        sim: WorldSim,
+        closed_at: datetime,
+        before: CarrierTuning,
+        after: CarrierTuning,
+        *,
+        reasoning: str,
+        unchanged: bool,
+    ) -> None:
+        self._seq += 1
+        moment = ensure_msk(closed_at)
+        row = ParameterDay(
+            entry_id=self._seq,
+            company_id=self.company_id,
+            sim_at=moment,
+            sim_date=moment.strftime("%d.%m.%Y"),
+            before=before,
+            after=after,
+            reasoning=reasoning,
+            unchanged=unchanged,
+            reason=reasoning if unchanged else "",
+        )
+        sim.parameter_journal.append(row)
+        sim.engine._log("daily_parameters", {"company_id": self.company_id}, row.stored())
+
+
+def apply_tuning(sim: WorldSim, company_id: str, tuning: CarrierTuning) -> None:
+    """Подменить параметры компании в живом сценарии. Уже построенные рейсы не пересчитываются."""
+    scenario = with_company_tuning(sim.engine.scenario, company_id, tuning)
+    sim.engine.scenario = scenario
+    sim.generator.scenario = scenario

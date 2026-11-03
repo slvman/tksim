@@ -126,6 +126,16 @@
       </fieldset>
 
       <fieldset>
+        <legend>Дневной агент ТК1</legend>
+        <div class="settings-grid">
+          <label>Модель
+            <input name="daily-agent-model" type="text" data-key="agent.model" data-type="text" required spellcheck="false">
+          </label>
+        </div>
+        <p class="settings-note">Имя модели OpenAI. Ключ — переменная окружения OPENAI_API_KEY, в файл настроек не пишется. Агент выключен у всех компаний, кроме ТК1. В 18:00 прогон ждёт ответ, новые пять параметров действуют с 08:00 следующего дня.</p>
+      </fieldset>
+
+      <fieldset>
         <legend>Старт машин</legend>
         <div class="settings-grid">
           <label>Где стоят машины

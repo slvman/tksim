@@ -222,8 +222,62 @@ function renderAll() {
     offersEl.append(empty);
   }
 
+  renderParameterJournal();
   renderJournal();
   renderDialogs();
+}
+
+function formatParam(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return String(value);
+  return number.toLocaleString("ru-RU", { maximumFractionDigits: 4 });
+}
+
+function renderParameterJournal() {
+  const block = document.querySelector("#parameter-journal-block");
+  const list = document.querySelector("#parameter-journal");
+  if (!payload.daily_agent) {
+    block.hidden = true;
+    return;
+  }
+  block.hidden = false;
+  const rows = payload.parameter_journal || [];
+  if (!rows.length) {
+    const empty = document.createElement("li");
+    empty.className = "param-day";
+    empty.textContent = "Пока нет дней";
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(
+    ...rows.map((row) => {
+      const item = document.createElement("li");
+      item.className = "param-day";
+      const date = document.createElement("div");
+      date.className = "param-date";
+      date.textContent = row.sim_date;
+      item.append(date);
+      if (row.unchanged) {
+        const note = document.createElement("p");
+        note.className = "param-note";
+        note.textContent = `без изменений. ${row.reason || row.reasoning || ""}`;
+        item.append(note);
+      }
+      const changes = document.createElement("ul");
+      changes.className = "param-changes";
+      for (const change of row.changes || []) {
+        const line = document.createElement("li");
+        line.textContent = `${change.label}: ${formatParam(change.before)} → ${formatParam(change.after)}`;
+        changes.append(line);
+      }
+      item.append(changes);
+      const reasoning = document.createElement("p");
+      reasoning.className = "param-note";
+      reasoning.textContent = row.reasoning || "";
+      item.append(reasoning);
+      return item;
+    }),
+  );
 }
 
 const renderSigs = new Map();

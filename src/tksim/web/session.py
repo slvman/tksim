@@ -9,6 +9,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from tksim.agents.daily import DailyParameterAgent, OpenAIParameterClient
 from tksim.labels import label, truck_title
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
@@ -70,7 +71,14 @@ class LiveSession:
         self.pulse.day_end = scenario.day_end
         self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
         provider = open_default_provider()
-        self.sim = WorldSim(self.engine, provider, seed=self.seed)
+        self.sim = WorldSim(
+            self.engine,
+            provider,
+            seed=self.seed,
+            daily_agent=DailyParameterAgent(
+                OpenAIParameterClient(model=lambda: self.system.daily_agent_model),
+            ),
+        )
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict[str, Any]] = []
         self._seq = 0
@@ -86,6 +94,7 @@ class LiveSession:
         self._delivered_rows: dict[str, dict[str, Any]] = {}
         self._truck_state: dict[str, str] = {}
         self._bus_seen: set[str] = set()
+        self._parameter_seen: set[int] = set()
         self.error: str | None = None
         self.pulse.reset()
         self._remember()
@@ -174,11 +183,7 @@ class LiveSession:
 
     def company(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
-            events = [
-                item
-                for item in self.journal
-                if not item["companies"] or company_id in item["companies"]
-            ]
+            events = [item for item in self.journal if not item["companies"] or company_id in item["companies"]]
             return build_company(
                 self.sim,
                 company_id,
@@ -293,10 +298,7 @@ class LiveSession:
         except KeyError:
             return None
         patch = patch_from_company(self.engine.scenario, company_id)
-        desired = {
-            f"{company_id}-{index}"
-            for index in range(1, company.fleet_size + 1)
-        }
+        desired = {f"{company_id}-{index}" for index in range(1, company.fleet_size + 1)}
         pending = sorted(
             truck.truck_id
             for truck in self.engine.trucks.values()
@@ -307,13 +309,9 @@ class LiveSession:
             "name": company.name,
             "kind": company.kind,
             "companies": [
-                {"id": item.company_id, "name": item.name, "kind": item.kind}
-                for item in self.engine.scenario.companies
+                {"id": item.company_id, "name": item.name, "kind": item.kind} for item in self.engine.scenario.companies
             ],
-            "cities": [
-                {"code": city.sim_code, "name": city.name}
-                for city in self.engine.scenario.cities
-            ],
+            "cities": [{"code": city.sim_code, "name": city.name} for city in self.engine.scenario.cities],
             "fleet_pending": pending,
             **patch.to_dict(),
         }
@@ -397,6 +395,17 @@ class LiveSession:
         for moment in self.sim.day_ends:
             self._append("clock", [], "Конец дня: диалоги прерваны", {"day_end": True}, sim_at=moment)
         self.sim.day_ends.clear()
+        for row in self.sim.parameter_journal:
+            if row.entry_id in self._parameter_seen:
+                continue
+            self._parameter_seen.add(row.entry_id)
+            self._append(
+                "parameters",
+                [row.company_id],
+                row.title(),
+                row.detail(),
+                sim_at=row.sim_at,
+            )
         self._index_dialog_offers()
         for offer in self.sim.offers.values():
             if self._offer_state.get(offer.offer_id) == offer.state:
@@ -494,7 +503,10 @@ class LiveSession:
         }
         if deal.kind == "own_fleet":
             detail.update(carrier_id=deal.carrier_id, truck_id=deal.truck_id, customer_price_rub=price)
-            return f"Сделка {deal.deal_id}: {deal.carrier_id} своим парком, {deal.cargo_id} {route}, {_money(price)} ₽", detail
+            return (
+                f"Сделка {deal.deal_id}: {deal.carrier_id} своим парком, {deal.cargo_id} {route}, {_money(price)} ₽",
+                detail,
+            )
         rate = rubles(deal.carrier_rate_rub if deal.carrier_rate_rub is not None else price)
         detail.update(
             forwarder_id=deal.customer_id,
@@ -505,7 +517,10 @@ class LiveSession:
             margin_rub=price - rate,
             margin_pct=round((price - rate) / price * 100, 1) if price else None,
         )
-        return f"Сделка {deal.deal_id}: {deal.customer_id} → {deal.carrier_id}, {deal.cargo_id} {route}, {_money(rate)} ₽", detail
+        return (
+            f"Сделка {deal.deal_id}: {deal.customer_id} → {deal.carrier_id}, {deal.cargo_id} {route}, {_money(rate)} ₽",
+            detail,
+        )
 
     def _write_offer(self, offer: Any, sim_at: datetime | None = None) -> None:
         reason = f" ({label(offer.reason)})" if offer.reason else ""
