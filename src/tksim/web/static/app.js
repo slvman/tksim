@@ -43,6 +43,9 @@ let openEventId = null;
 let openCargoKind = "cargo";
 /** Не очищать URL при программном close перед сменой карточки. */
 let suppressLinkClear = false;
+/** Id последнего запрошенного груза/диалога: устаревший ответ SSE/листалки не перетирает DOM. */
+let cargoFetchWant = null;
+let threadFetchWant = null;
 /** Списки, из которых открыли карточку: getter актуального порядка (SSE обновляет содержимое). */
 let cargoBrowseIds = () => [];
 let threadBrowseIds = () => [];
@@ -1057,37 +1060,54 @@ function renderChat(list, conversationId, messages, me) {
 }
 
 async function loadThread(conversationId) {
-  const response = await api(`/api/dialogs/${encodeURIComponent(conversationId)}`);
+  const want = String(conversationId);
+  threadFetchWant = want;
+  const response = await api(`/api/dialogs/${encodeURIComponent(want)}`);
+  if (threadFetchWant !== want) return undefined;
   if (!response || !response.ok) return false;
   const payload = await response.json();
+  if (threadFetchWant !== want) return undefined;
   const head = payload.conversation;
-  openThreadId = conversationId;
+  openThreadId = want;
   document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
   document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
   document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
-  bindShare(document.querySelector("#thread-share"), "dialog", conversationId);
+  bindShare(document.querySelector("#thread-share"), "dialog", want);
   const me = [head.forwarder_id, head.carrier_id].includes(dialogCompany.value) ? dialogCompany.value : head.forwarder_id;
-  renderChat(document.querySelector("#thread-messages"), conversationId, payload.messages, me);
+  renderChat(document.querySelector("#thread-messages"), want, payload.messages, me);
   threadPager.sync();
   return true;
 }
 
-async function openThread(conversationId, opts) {
-  const { syncUrl = true, getIds } = normalizeEntityOpen(opts);
-  if (typeof getIds === "function") threadBrowseIds = getIds;
-  else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [String(conversationId)];
-  const ok = await loadThread(conversationId);
-  if (!ok) {
-    openThreadId = null;
-    if (syncUrl) showMissing("dialog", conversationId);
-    return;
-  }
+function showThreadChrome(conversationId, syncUrl) {
   suppressLinkClear = true;
   if (cargoDialog.open) cargoDialog.close();
   if (dialog.open) dialog.close();
   suppressLinkClear = false;
   if (!threadDialog.open) threadDialog.showModal();
   if (syncUrl) setEntityLink("dialog", conversationId);
+}
+
+async function openThread(conversationId, opts) {
+  const { syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  const target = String(conversationId);
+  if (typeof getIds === "function") threadBrowseIds = getIds;
+  else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [target];
+  // Раньше await: SSE/pager смотрят на целевой id; threadFetchWant гасит in-flight DOM.
+  openThreadId = target;
+  threadFetchWant = target;
+  const ok = await loadThread(target);
+  if (ok === undefined) {
+    if (threadFetchWant === target) showThreadChrome(target, syncUrl);
+    return;
+  }
+  if (!ok) {
+    if (threadFetchWant !== target) return;
+    openThreadId = null;
+    if (syncUrl) showMissing("dialog", target);
+    return;
+  }
+  showThreadChrome(target, syncUrl);
 }
 
 function pollsBlock(card, open) {
@@ -1195,17 +1215,21 @@ function roundBlock(group, open, getRows) {
 }
 
 async function loadCargo(cargoId) {
-  const response = await api(`/api/cargos/${encodeURIComponent(cargoId)}`);
+  const want = String(cargoId);
+  cargoFetchWant = want;
+  const pollsOpen = cargoDialog.open && String(openCargoId) === want && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
+  const response = await api(`/api/cargos/${encodeURIComponent(want)}`);
+  if (cargoFetchWant !== want) return undefined;
   if (!response || !response.ok) return null;
   const card = await response.json();
-  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
-  openCargoId = cargoId;
-  if (roundChoice.cargoId !== cargoId) roundChoice = { cargoId, open: new Map() };
+  if (cargoFetchWant !== want) return undefined;
+  openCargoId = want;
+  if (roundChoice.cargoId !== want) roundChoice = { cargoId: want, open: new Map() };
   const title = document.querySelector("#cargo-title");
   title.textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
-  title.href = entityHref(openCargoKind, cargoId);
+  title.href = entityHref(openCargoKind, want);
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
-  bindShare(document.querySelector("#cargo-share"), openCargoKind, cargoId);
+  bindShare(document.querySelector("#cargo-share"), openCargoKind, want);
   const life = document.querySelector("#cargo-life");
   life.replaceChildren(...cargoLines(card, pollsBlock(card, pollsOpen)).map((line) => {
     const item = document.createElement("li");
@@ -1226,29 +1250,43 @@ async function loadCargo(cargoId) {
   return card;
 }
 
-async function openCargo(cargoId, opts) {
-  const { kind = "cargo", syncUrl = true, getIds } = normalizeEntityOpen(opts);
-  openCargoKind = kind;
-  if (typeof getIds === "function") cargoBrowseIds = getIds;
-  else if (!cargoDialog.open || openCargoId == null) cargoBrowseIds = () => [String(cargoId)];
-  const card = await loadCargo(cargoId);
-  if (!card) {
-    openCargoId = null;
-    if (syncUrl) showMissing(kind, cargoId);
-    return;
-  }
-  if (kind === "trip" && !card.trip) {
-    openCargoId = null;
-    if (cargoDialog.open) cargoDialog.close();
-    if (syncUrl) showMissing("trip", cargoId);
-    return;
-  }
+function showCargoChrome(kind, cargoId, syncUrl) {
   suppressLinkClear = true;
   if (threadDialog.open) threadDialog.close();
   if (dialog.open) dialog.close();
   suppressLinkClear = false;
   if (!cargoDialog.open) cargoDialog.showModal();
   if (syncUrl) setEntityLink(kind, cargoId);
+}
+
+async function openCargo(cargoId, opts) {
+  const { kind = "cargo", syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  const target = String(cargoId);
+  openCargoKind = kind;
+  if (typeof getIds === "function") cargoBrowseIds = getIds;
+  else if (!cargoDialog.open || openCargoId == null) cargoBrowseIds = () => [target];
+  // Раньше await: SSE не тянет предыдущий id; cargoFetchWant гасит in-flight DOM.
+  openCargoId = target;
+  cargoFetchWant = target;
+  const card = await loadCargo(target);
+  if (card === undefined) {
+    if (cargoFetchWant === target) showCargoChrome(kind, target, syncUrl);
+    return;
+  }
+  if (!card) {
+    if (cargoFetchWant !== target) return;
+    openCargoId = null;
+    if (syncUrl) showMissing(kind, target);
+    return;
+  }
+  if (kind === "trip" && !card.trip) {
+    if (cargoFetchWant !== target) return;
+    openCargoId = null;
+    if (cargoDialog.open) cargoDialog.close();
+    if (syncUrl) showMissing("trip", target);
+    return;
+  }
+  showCargoChrome(kind, target, syncUrl);
 }
 
 async function openTrip(cargoId, opts) {
@@ -1372,7 +1410,7 @@ dialogCargo.addEventListener("change", () => dialogsSoon(true));
 const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
   getIds: () => cargoBrowseIds(),
   getCurrent: () => openCargoId,
-  go: (id) => openCargo(id),
+  go: (id) => openCargo(id, { kind: openCargoKind }),
   dialog: cargoDialog,
 });
 const threadPager = bindEntityPager(document.querySelector("#thread-pager"), {

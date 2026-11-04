@@ -466,7 +466,7 @@ def test_cargo_card_polls_collapsed(tmp_path):
             assert "block.open = open;" in block
             assert f"`{caption}${{card.dialogs.length}}`" in block
             assert "pollsBlock(card, pollsOpen)" in js
-            assert "cargoDialog.open && openCargoId === cargoId" in js
+            assert "cargoDialog.open && String(openCargoId) === want" in js
             assert "Предложения: ${card.offers" not in js
         css = client.get("/static/app.css").text
         assert ".cargo-polls summary" in css

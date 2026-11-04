@@ -164,8 +164,17 @@ function bindEntityPager(root, { getIds, getCurrent, go, dialog }) {
     if (index < 0 || nextIndex < 0 || nextIndex >= ids.length) return;
     go(ids[nextIndex]);
   }
-  prev.addEventListener("click", () => step(-1));
-  next.addEventListener("click", () => step(1));
+  // stopPropagation: рядом в шапке <a href> deep-link — клик не должен всплывать к ним.
+  prev.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    step(-1);
+  });
+  next.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    step(1);
+  });
   if (dialog) {
     dialog.addEventListener("keydown", (event) => {
       if (!dialog.open) return;

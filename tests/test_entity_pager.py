@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.web.app import create_app
+
+STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
 
 
 def test_entity_pager_markup_and_wiring(tmp_path):
@@ -26,10 +34,16 @@ def test_entity_pager_markup_and_wiring(tmp_path):
         assert 'event.key !== "ArrowLeft"' in fmt
         assert "prev.disabled = !usable || index <= 0" in fmt
         assert "next.disabled = !usable || index >= ids.length - 1" in fmt
+        assert "event.stopPropagation()" in fmt
+        assert "event.preventDefault()" in fmt
 
         css = client.get("/static/app.css").text
         assert ".entity-pager" in css
         assert ".sheet-head" in css
+        assert "min-width: 44px" in css
+        assert "min-height: 44px" in css
+        assert "font-size: 28px" in css
+        assert ".chat-head .entity-pager button" in css
 
         for name in ("app.js", "company.js"):
             js = client.get(f"/static/{name}").text
@@ -37,6 +51,8 @@ def test_entity_pager_markup_and_wiring(tmp_path):
             assert "bindEntityPager(document.querySelector(\"#thread-pager\")" in js
             assert "bindEntityPager(document.querySelector(\"#event-pager\")" in js
             assert "cargoBrowseIds" in js and "threadBrowseIds" in js and "eventBrowseRows" in js
+            assert "cargoFetchWant" in js and "threadFetchWant" in js
+            assert "go: (id) => openCargo(id, { kind: openCargoKind })" in js
             # SSE по-прежнему обновляет открытую карточку через load*, не через open* с новым списком.
             assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
             assert "cargoPager.sync()" in js
@@ -66,33 +82,6 @@ def test_entity_pager_markup_and_wiring(tmp_path):
 def test_bind_entity_pager_logic_unit():
     """Логика краёв: disabled, без wrap, шаг меняет current через go."""
 
-    class Btn:
-        def __init__(self):
-            self.disabled = False
-            self._listeners = []
-
-        def addEventListener(self, _name, fn):
-            self._listeners.append(fn)
-
-        def click(self):
-            for fn in self._listeners:
-                fn()
-
-    class Pos:
-        def __init__(self):
-            self.textContent = ""
-
-    class Root:
-        def __init__(self):
-            self.prev = Btn()
-            self.next = Btn()
-            self.pos = Pos()
-
-        def querySelector(self, sel):
-            return {"[data-pager=prev]": self.prev, "[data-pager=next]": self.next, "[data-pager=pos]": self.pos}[sel]
-
-    # Минимальный прогон helper через exec общего фрагмента слишком тяжёл;
-    # проверяем контракт uniqueIds + ожидаемые границы на чистом Python-эквиваленте.
     def unique_ids(values):
         out, seen = [], set()
         for value in values or []:
@@ -142,3 +131,96 @@ def test_bind_entity_pager_logic_unit():
     step(1)
     assert visited == ["C-2", "C-3"]
     assert current == "C-3"
+
+
+@needs_node
+def test_bind_entity_pager_click_and_stale_fetch_want(tmp_path):
+    """Клики prev/next меняют current; устаревший fetchWant не должен применяться."""
+
+    script = tmp_path / "pager_click.js"
+    script.write_text(
+        r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const pick = (name) => {
+  const head = src.search(new RegExp(`function ${name}\\(`));
+  if (head < 0) throw new Error("нет " + name);
+  // Тело после списка аргументов (в т.ч. деструктуризации `{ getIds, ... }`).
+  const body = src.indexOf(") {", head);
+  if (body < 0) throw new Error("нет тела " + name);
+  let i = body + 2;
+  let depth = 0;
+  for (; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return src.slice(head, i + 1);
+    }
+  }
+  throw new Error("нет конца " + name);
+};
+eval(pick("uniqueIds") + "\n" + pick("bindEntityPager"));
+
+class Btn {
+  constructor() { this.disabled = false; this._l = []; }
+  addEventListener(_n, fn) { this._l.push(fn); }
+  click() {
+    const event = { preventDefault() {}, stopPropagation() { this.stopped = true; }, stopped: false };
+    for (const fn of this._l) fn(event);
+    return event;
+  }
+}
+class Root {
+  constructor() {
+    this.prev = new Btn();
+    this.next = new Btn();
+    this.pos = { textContent: "" };
+  }
+  querySelector(sel) {
+    return { "[data-pager=prev]": this.prev, "[data-pager=next]": this.next, "[data-pager=pos]": this.pos }[sel];
+  }
+}
+
+const ids = ["C-1", "C-2", "C-3"];
+let cur = "C-1";
+let kind = "trip";
+const root = new Root();
+const pager = bindEntityPager(root, {
+  getIds: () => ids,
+  getCurrent: () => cur,
+  go: (id) => { cur = id; kind = "trip"; pager.sync(); },
+});
+pager.sync();
+const nextEv = root.next.click();
+if (!nextEv.stopped) throw new Error("expected stopPropagation");
+if (cur !== "C-2" || root.pos.textContent !== "2 / 3") throw new Error("next failed: " + cur + " " + root.pos.textContent);
+root.prev.click();
+if (cur !== "C-1") throw new Error("prev failed: " + cur);
+
+let cargoFetchWant = "C-1";
+let applied = [];
+function applyIfCurrent(want, id) {
+  if (cargoFetchWant !== want) return false;
+  applied.push(id);
+  return true;
+}
+cargoFetchWant = "C-2";
+if (applyIfCurrent("C-1", "C-1") !== false) throw new Error("stale apply");
+if (applyIfCurrent("C-2", "C-2") !== true) throw new Error("fresh apply");
+if (JSON.stringify(applied) !== JSON.stringify(["C-2"])) throw new Error("applied=" + applied);
+
+console.log(JSON.stringify({ cur, kind, pos: root.pos.textContent, applied }));
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["node", str(script), str(STATIC / "format.js")],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["cur"] == "C-1"
+    assert payload["kind"] == "trip"
+    assert payload["applied"] == ["C-2"]

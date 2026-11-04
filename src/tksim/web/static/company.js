@@ -26,6 +26,9 @@ let openEventId = null;
 let openCargoKind = "cargo";
 let suppressLinkClear = false;
 let deepLinkDone = false;
+/** Id последнего запрошенного груза/диалога: устаревший ответ SSE/листалки не перетирает DOM. */
+let cargoFetchWant = null;
+let threadFetchWant = null;
 let cargoBrowseIds = () => [];
 let threadBrowseIds = () => [];
 let eventBrowseRows = () => [];
@@ -506,31 +509,41 @@ function renderChat(list, conversationId, messages, me) {
   if (stick) list.scrollTop = list.scrollHeight;
 }
 
-async function openThread(id, opts) {
-  const { syncUrl = true, getIds } = normalizeEntityOpen(opts);
-  if (typeof getIds === "function") threadBrowseIds = getIds;
-  else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [String(id)];
-  const response = await api(`/api/dialogs/${encodeURIComponent(id)}`);
-  if (!response || !response.ok) {
-    openThreadId = null;
-    if (syncUrl) showMissing("dialog", id);
-    return;
-  }
-  const detail = await response.json();
-  const head = detail.conversation;
-  openThreadId = id;
-  document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
-  document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
-  document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
-  bindShare(document.querySelector("#thread-share"), "dialog", id);
+function showThreadChrome(id, syncUrl) {
   suppressLinkClear = true;
   if (cargoDialog.open) cargoDialog.close();
   if (dialog.open) dialog.close();
   suppressLinkClear = false;
   if (!threadDialog.open) threadDialog.showModal();
-  renderChat(document.querySelector("#thread-messages"), id, detail.messages, companyId);
-  threadPager.sync();
   if (syncUrl) setEntityLink("dialog", id);
+}
+
+async function openThread(id, opts) {
+  const { syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  const target = String(id);
+  if (typeof getIds === "function") threadBrowseIds = getIds;
+  else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [target];
+  openThreadId = target;
+  threadFetchWant = target;
+  const response = await api(`/api/dialogs/${encodeURIComponent(target)}`);
+  if (threadFetchWant !== target) return;
+  if (!response || !response.ok) {
+    if (threadFetchWant !== target) return;
+    openThreadId = null;
+    if (syncUrl) showMissing("dialog", target);
+    return;
+  }
+  const detail = await response.json();
+  if (threadFetchWant !== target) return;
+  const head = detail.conversation;
+  openThreadId = target;
+  document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
+  document.querySelector("#thread-meta").textContent = `${head.cargo_id} · ${head.status}`;
+  document.querySelector("#thread-cargo").onclick = () => openCargo(head.cargo_id);
+  bindShare(document.querySelector("#thread-share"), "dialog", target);
+  showThreadChrome(target, syncUrl);
+  renderChat(document.querySelector("#thread-messages"), target, detail.messages, companyId);
+  threadPager.sync();
 }
 
 function pollsBlock(card, open) {
@@ -563,16 +576,20 @@ function pollsBlock(card, open) {
 }
 
 async function loadCargo(cargoId) {
-  const pollsOpen = cargoDialog.open && openCargoId === cargoId && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
-  const response = await api(`/api/cargos/${encodeURIComponent(cargoId)}`);
+  const want = String(cargoId);
+  cargoFetchWant = want;
+  const pollsOpen = cargoDialog.open && String(openCargoId) === want && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
+  const response = await api(`/api/cargos/${encodeURIComponent(want)}`);
+  if (cargoFetchWant !== want) return undefined;
   if (!response || !response.ok) return null;
   const card = await response.json();
-  openCargoId = cargoId;
+  if (cargoFetchWant !== want) return undefined;
+  openCargoId = want;
   const title = document.querySelector("#cargo-title");
   title.textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
-  title.href = entityHref(openCargoKind, cargoId);
+  title.href = entityHref(openCargoKind, want);
   document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · видимость ${card.visibility.join(", ")}`;
-  bindShare(document.querySelector("#cargo-share"), openCargoKind, cargoId);
+  bindShare(document.querySelector("#cargo-share"), openCargoKind, want);
   const life = document.querySelector("#cargo-life");
   life.replaceChildren();
   for (const bit of [
@@ -613,29 +630,42 @@ async function loadCargo(cargoId) {
   return card;
 }
 
-async function openCargo(cargoId, opts) {
-  const { kind = "cargo", syncUrl = true, getIds } = normalizeEntityOpen(opts);
-  openCargoKind = kind;
-  if (typeof getIds === "function") cargoBrowseIds = getIds;
-  else if (!cargoDialog.open || openCargoId == null) cargoBrowseIds = () => [String(cargoId)];
-  const card = await loadCargo(cargoId);
-  if (!card) {
-    openCargoId = null;
-    if (syncUrl) showMissing(kind, cargoId);
-    return;
-  }
-  if (kind === "trip" && !card.trip) {
-    openCargoId = null;
-    if (cargoDialog.open) cargoDialog.close();
-    if (syncUrl) showMissing("trip", cargoId);
-    return;
-  }
+function showCargoChrome(kind, cargoId, syncUrl) {
   suppressLinkClear = true;
   if (threadDialog.open) threadDialog.close();
   if (dialog.open) dialog.close();
   suppressLinkClear = false;
   if (!cargoDialog.open) cargoDialog.showModal();
   if (syncUrl) setEntityLink(kind, cargoId);
+}
+
+async function openCargo(cargoId, opts) {
+  const { kind = "cargo", syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  const target = String(cargoId);
+  openCargoKind = kind;
+  if (typeof getIds === "function") cargoBrowseIds = getIds;
+  else if (!cargoDialog.open || openCargoId == null) cargoBrowseIds = () => [target];
+  openCargoId = target;
+  cargoFetchWant = target;
+  const card = await loadCargo(target);
+  if (card === undefined) {
+    if (cargoFetchWant === target) showCargoChrome(kind, target, syncUrl);
+    return;
+  }
+  if (!card) {
+    if (cargoFetchWant !== target) return;
+    openCargoId = null;
+    if (syncUrl) showMissing(kind, target);
+    return;
+  }
+  if (kind === "trip" && !card.trip) {
+    if (cargoFetchWant !== target) return;
+    openCargoId = null;
+    if (cargoDialog.open) cargoDialog.close();
+    if (syncUrl) showMissing("trip", target);
+    return;
+  }
+  showCargoChrome(kind, target, syncUrl);
 }
 
 async function openTrip(cargoId, opts) {
@@ -665,7 +695,7 @@ async function applyDeepLink() {
 const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
   getIds: () => cargoBrowseIds(),
   getCurrent: () => openCargoId,
-  go: (id) => openCargo(id),
+  go: (id) => openCargo(id, { kind: openCargoKind }),
   dialog: cargoDialog,
 });
 const threadPager = bindEntityPager(document.querySelector("#thread-pager"), {
