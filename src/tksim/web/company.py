@@ -11,6 +11,9 @@ from tksim.sim.runner import WorldSim
 from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
 
+# Полный список предложений за длинный прогон — тысячи DOM-узлов и пустая страница.
+COMPANY_OFFERS_LIMIT = 200
+
 
 def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
     scenario = sim.engine.scenario
@@ -72,24 +75,7 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
                 "pair_deal_id": deal.pair_deal_id,
             }
         )
-    offers = [
-        {
-            "id": offer.offer_id,
-            "cargo_id": offer.cargo_id,
-            "forwarder_id": offer.forwarder_id,
-            "carrier_id": offer.carrier_id,
-            "state": offer.state,
-            "state_label": label(offer.state),
-            "reason": offer.reason,
-            "reason_label": label(offer.reason),
-            "rate_rub": offer.rate_rub,
-            "truck_id": offer.truck_id,
-            "round": offer.round,
-            "conversation_id": offer.conversation_id,
-        }
-        for offer in sim.offers.values()
-        if company_id in {offer.forwarder_id, offer.carrier_id}
-    ]
+    offers = _company_offers(sim, company_id)
     ratings = _company_ratings(sim, company_id)
     earned = head["earned_rub"]
     expected = head["expected_rub"]
@@ -122,6 +108,35 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],
     }
+
+
+def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
+    """Предложения компании для страницы: свежие сверху, не больше COMPANY_OFFERS_LIMIT."""
+    offers = [
+        offer
+        for offer in sim.offers.values()
+        if company_id in {offer.forwarder_id, offer.carrier_id}
+    ]
+    offers.sort(key=lambda offer: offer.offer_id, reverse=True)
+    if len(offers) > COMPANY_OFFERS_LIMIT:
+        offers = offers[:COMPANY_OFFERS_LIMIT]
+    return [
+        {
+            "id": offer.offer_id,
+            "cargo_id": offer.cargo_id,
+            "forwarder_id": offer.forwarder_id,
+            "carrier_id": offer.carrier_id,
+            "state": offer.state,
+            "state_label": label(offer.state),
+            "reason": offer.reason,
+            "reason_label": label(offer.reason),
+            "rate_rub": offer.rate_rub,
+            "truck_id": offer.truck_id,
+            "round": offer.round,
+            "conversation_id": offer.conversation_id,
+        }
+        for offer in offers
+    ]
 
 
 def _company_ratings(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:

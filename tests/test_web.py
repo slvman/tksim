@@ -466,7 +466,7 @@ def test_cargo_card_polls_collapsed(tmp_path):
             assert "block.open = open;" in block
             assert f"`{caption}${{card.dialogs.length}}`" in block
             assert "pollsBlock(card, pollsOpen)" in js
-            assert "cargoDialog.open && openCargoId === cargoId" in js
+            assert "cargoDialog.open && String(openCargoId) === want" in js
             assert "Предложения: ${card.offers" not in js
         css = client.get("/static/app.css").text
         assert ".cargo-polls summary" in css
@@ -501,7 +501,7 @@ def test_company_page_and_api(tmp_path):
         assert detail["money"]["history"][0]["profit_rub"] == -20_000
         assert detail["money"]["history"][0]["cost_kind"] == "fixed_day"
         assert detail["money"]["history"][0]["title"] == "фиксированные расходы, 02.11.2026"
-        assert len(detail["trucks"]) == 5
+        assert len(detail["trucks"]) == detail["company"]["counts"]["trucks"]
         codes = {city.sim_code for city in client.app.state.session.engine.scenario.cities}
         assert all(truck["city"] in codes for truck in detail["trucks"])
         assert "events" not in detail and "dialogs" in detail and "offers" in detail
@@ -516,6 +516,31 @@ def test_company_page_and_api(tmp_path):
         assert "events" not in later
         assert "earned_rub" in later["company"]
         assert "money" in later
+
+
+def test_company_api_caps_offers_for_page(tmp_path):
+    from tksim.sim.runner import Offer
+    from tksim.web.company import COMPANY_OFFERS_LIMIT
+
+    app = create_app(db_path=tmp_path / "offers-cap.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        assert "slice(0, 200)" in client.get("/static/company.js").text
+        session = client.app.state.session
+        for index in range(COMPANY_OFFERS_LIMIT + 25):
+            offer = Offer(
+                offer_id=f"O-C-OVERFLOW-{index:04d}",
+                cargo_id=f"C-OVERFLOW-{index:04d}",
+                forwarder_id="Эксп1",
+                carrier_id="ТК2",
+                round=1,
+                rate_rub=100_000.0,
+                state="declined",
+                reason="low_rate",
+            )
+            session.sim.offers[offer.offer_id] = offer
+        capped = client.get("/api/companies/ТК2").json()
+        assert len(capped["offers"]) == COMPANY_OFFERS_LIMIT
+        assert capped["offers"][0]["id"] == f"O-C-OVERFLOW-{COMPANY_OFFERS_LIMIT + 24:04d}"
 
 
 def test_step_advances_to_next_event_and_pauses(tmp_path):

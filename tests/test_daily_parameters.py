@@ -495,7 +495,7 @@ def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
 ) -> None:
     calls: list[tuple[dict[str, object], float]] = []
 
-    def fake_urlopen(request: urllib.request.Request, timeout: float = 0) -> _HTTP:
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 0, **_kwargs: object) -> _HTTP:
         assert request.data is not None
         body = json.loads(request.data.decode("utf-8"))
         calls.append((body, timeout))
@@ -542,7 +542,7 @@ def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
 def test_openai_client_retries_once_on_429_not_on_400(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
 
-    def fake_urlopen(request: urllib.request.Request, timeout: float = 0) -> _HTTP:
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 0, **_kwargs: object) -> _HTTP:
         del request, timeout
         calls.append(len(calls) + 1)
         if len(calls) == 1:
@@ -557,7 +557,7 @@ def test_openai_client_retries_once_on_429_not_on_400(monkeypatch: pytest.Monkey
 
     calls.clear()
 
-    def once(request: urllib.request.Request, timeout: float = 0) -> _HTTP:
+    def once(request: urllib.request.Request, timeout: float = 0, **_kwargs: object) -> _HTTP:
         del request, timeout
         calls.append(1)
         raise _http_error(400)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import ssl
 import threading
 import urllib.error
 import urllib.request
@@ -17,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
+
+import certifi
 
 from tksim.agents.rules import away_tail
 from tksim.ledger import daily_fixed_rub
@@ -603,9 +606,11 @@ class OpenAIParameterClient:
         )
         attempts = 1 + max(0, cfg.retries)
         last: DailyAgentError | None = None
+        # Системный store Python на macOS часто без корней CA; certifi уже в зависимостях.
+        context = ssl.create_default_context(cafile=certifi.where())
         for attempt in range(attempts):
             try:
-                with urllib.request.urlopen(request, timeout=cfg.timeout_s) as response:
+                with urllib.request.urlopen(request, timeout=cfg.timeout_s, context=context) as response:
                     return _message_text(response.read().decode("utf-8"))
             except TimeoutError as exc:
                 raise DailyAgentError("таймаут") from exc
@@ -622,6 +627,9 @@ class OpenAIParameterClient:
             except urllib.error.URLError as exc:
                 if isinstance(exc.reason, TimeoutError):
                     raise DailyAgentError("таймаут") from exc
+                reason = str(exc.reason)
+                if "CERTIFICATE_VERIFY_FAILED" in reason:
+                    raise DailyAgentError("ошибка SSL") from exc
                 raise DailyAgentError("ошибка API") from exc
         assert last is not None
         raise last
