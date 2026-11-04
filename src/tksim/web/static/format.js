@@ -138,6 +138,14 @@ function uniqueIds(values) {
 }
 
 /**
+ * Ответ груза/диалога уже не про открытую карточку: листалка ушла вперёд,
+ * пока запрос был в пути. Такой ответ нельзя ни красить, ни писать в токен.
+ */
+function entityFetchStale(openId, wantId, dialogOpen) {
+  return Boolean(dialogOpen) && openId != null && String(openId) !== String(wantId);
+}
+
+/**
  * Prev/next в открытой карточке по тому же списку, что её открыл.
  * На краях кнопки disabled (без зацикливания). ←/→, если фокус не в поле ввода.
  */
@@ -164,17 +172,17 @@ function bindEntityPager(root, { getIds, getCurrent, go, dialog }) {
     if (index < 0 || nextIndex < 0 || nextIndex >= ids.length) return;
     go(ids[nextIndex]);
   }
-  // stopPropagation: рядом в шапке <a href> deep-link — клик не должен всплывать к ним.
-  prev.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    step(-1);
-  });
-  next.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    step(1);
-  });
+  // preventDefault + stopPropagation: deep-link <a> в шапке не должен забирать клик
+  // (всплытие и переход по старому href, из‑за которого карточка «отскакивает»).
+  function onPagerClick(delta) {
+    return (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      step(delta);
+    };
+  }
+  prev.addEventListener("click", onPagerClick(-1));
+  next.addEventListener("click", onPagerClick(1));
   if (dialog) {
     dialog.addEventListener("keydown", (event) => {
       if (!dialog.open) return;

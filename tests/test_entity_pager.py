@@ -31,6 +31,7 @@ def test_entity_pager_markup_and_wiring(tmp_path):
         fmt = client.get("/static/format.js").text
         assert "function bindEntityPager(" in fmt
         assert "function uniqueIds(" in fmt
+        assert "function entityFetchStale(" in fmt
         assert 'event.key !== "ArrowLeft"' in fmt
         assert "prev.disabled = !usable || index <= 0" in fmt
         assert "next.disabled = !usable || index >= ids.length - 1" in fmt
@@ -42,8 +43,32 @@ def test_entity_pager_markup_and_wiring(tmp_path):
         assert ".sheet-head" in css
         assert "min-width: 44px" in css
         assert "min-height: 44px" in css
+        assert "width: 44px" in css
+        assert "height: 44px" in css
         assert "font-size: 28px" in css
         assert ".chat-head .entity-pager button" in css
+        assert ".entity-pager button svg" in css
+        assert "width: 28px" in css
+        assert "height: 28px" in css
+        # Посещённая ссылка: :visited + литерал, не только :any-link и var().
+        assert "a.entity-title:link" in css
+        assert "a.entity-title:visited" in css
+        assert "a.share-link:link" in css
+        assert "a.share-link:visited" in css
+        assert "dialog a:visited" in css
+        assert "#f0b429" in css
+        assert "-webkit-text-fill-color: #f0b429" in css
+        assert "z-index: 3" in css
+        assert ".sheet-who { flex: 1; min-width: 0; overflow: hidden; }" in css
+
+        for page in (client.get("/").text, client.get("/company/ТК1").text):
+            assert page.count('width="28"') >= 6
+            assert page.count('height="28"') >= 6
+            assert "stroke-width" in page
+            assert "‹" not in page and "›" not in page
+            assert "/static/app.css?v=553a" in page
+        assert client.get("/").headers["cache-control"] == "no-cache"
+        assert client.get("/static/app.css?v=553a").headers["cache-control"] == "no-cache"
 
         for name in ("app.js", "company.js"):
             js = client.get(f"/static/{name}").text
@@ -52,6 +77,9 @@ def test_entity_pager_markup_and_wiring(tmp_path):
             assert "bindEntityPager(document.querySelector(\"#event-pager\")" in js
             assert "cargoBrowseIds" in js and "threadBrowseIds" in js and "eventBrowseRows" in js
             assert "cargoFetchWant" in js and "threadFetchWant" in js
+            assert "cargoGen" in js and "threadGen" in js
+            assert "entityFetchStale(openCargoId, want, cargoDialog.open)" in js
+            assert "if (gen !== cargoGen) return;" in js
             assert "go: (id) => openCargo(id, { kind: openCargoKind })" in js
             # SSE по-прежнему обновляет открытую карточку через load*, не через open* с новым списком.
             assert "const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));" in js
@@ -160,7 +188,11 @@ const pick = (name) => {
   }
   throw new Error("нет конца " + name);
 };
-eval(pick("uniqueIds") + "\n" + pick("bindEntityPager"));
+eval(pick("uniqueIds") + "\n" + pick("entityFetchStale") + "\n" + pick("bindEntityPager"));
+if (entityFetchStale("C-2", "C-1", true) !== true) throw new Error("stale open");
+if (entityFetchStale("C-2", "C-2", true) !== false) throw new Error("same id");
+if (entityFetchStale("C-2", "C-1", false) !== false) throw new Error("closed dialog");
+if (entityFetchStale(null, "C-1", true) !== false) throw new Error("no open id");
 
 class Btn {
   constructor() { this.disabled = false; this._l = []; }
