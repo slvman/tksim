@@ -34,6 +34,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 8px 10px;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   display: flex;
@@ -58,6 +59,7 @@
   margin: 0;
   padding: 0;
   overflow: auto;
+  min-width: 0;
   min-height: 0;
   flex: 1;
 }
@@ -65,15 +67,21 @@
 .company-board li {
   padding: 4px 0;
   border-top: 1px solid var(--line);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
-#trip-list .linkish,
-#cargo-list .linkish {
-  display: block;
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* app.css режет #trip-list одной строкой с многоточием. Здесь строка читается целиком. */
+.company-page #trip-list .linkish,
+.company-page #cargos .linkish,
+.company-board .linkish {
+  width: auto;
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .trip-to_pickup, .trip-loading, .trip-ex,
@@ -101,6 +109,8 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
   flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 8px;
+  min-width: 0;
+  max-width: 100%;
   font-variant-numeric: tabular-nums;
 }
 .money-summary span {
