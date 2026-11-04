@@ -410,57 +410,74 @@ details { color: var(--muted); }
 .linkish, #cargo-list button, #trip-list button, #cargo-list a.linkish, #trip-list a.linkish, #cargo-events button {
   background: transparent;
   border: 0;
-  color: var(--link);
+  color: #f0b429;
   padding: 0;
   text-align: left;
   cursor: pointer;
   text-decoration: none;
 }
-/* :any-link бьёт UA :link/:visited (синий/фиолетовый ≈1.5:1 на --panel). */
-a.linkish:any-link {
-  color: var(--link);
-  text-decoration: none;
-}
-a.linkish:hover,
-a.linkish:focus-visible {
-  color: var(--link-hover);
-}
 a.row-btn { text-decoration: none; }
-/* Заголовок карточки — цвет текста; hover/focus — акцент. */
-a.entity-title:any-link {
-  color: var(--text);
+/*
+  UA Safari/WebKit: `a:any-link { color: -webkit-link; text-decoration: underline }`.
+  У посещённой ссылки :any-link и color: var() не красят — остаётся фиолетовый с подчёркиванием.
+  Явные :link и :visited плюс литерал #f0b429 (--link / --amber), не переменная.
+*/
+a.linkish:link,
+a.linkish:visited,
+a.entity-title:link,
+a.entity-title:visited,
+a.share-link:link,
+a.share-link:visited,
+dialog a:link,
+dialog a:visited {
+  color: #f0b429;
+  -webkit-text-fill-color: #f0b429;
   text-decoration: none;
 }
-a.entity-title:hover,
-a.entity-title:focus-visible {
-  color: var(--link-hover);
+a.entity-title,
+a.share-link {
+  color: #f0b429;
+  -webkit-text-fill-color: #f0b429;
+  text-decoration: none;
 }
-/* «Скопировать ссылку» / «ссылка» — тот же акцент, не muted. */
-a.share-link:any-link {
+a.share-link,
+a.share-link:link,
+a.share-link:visited {
   display: inline-block;
   margin: 0 12px 0 0;
-  color: var(--link);
   font-size: 13px;
-  text-decoration: none;
 }
+a.linkish:hover,
+a.linkish:focus-visible,
+a.entity-title:hover,
+a.entity-title:focus-visible,
 a.share-link:hover,
-a.share-link:focus-visible {
-  color: var(--link-hover);
-}
-/* Любые прочие <a> внутри карточек сущностей (груз / диалог / событие). */
-dialog a:any-link {
-  color: var(--link);
-}
+a.share-link:focus-visible,
 dialog a:hover,
 dialog a:focus-visible {
-  color: var(--link-hover);
+  color: #ffd056;
+  -webkit-text-fill-color: #ffd056;
 }
-dialog a.entity-title:any-link {
-  color: var(--text);
-}
-dialog a.entity-title:hover,
-dialog a.entity-title:focus-visible {
-  color: var(--link-hover);
+/* Статусы строк списка выше общего янтарного :visited (оба класса на одной <a>). */
+a.linkish.trip-unloading:link,
+a.linkish.trip-unloading:visited,
+a.linkish.cargo-in_transit:link,
+a.linkish.cargo-in_transit:visited { color: #9ec5e8; -webkit-text-fill-color: #9ec5e8; }
+a.linkish.trip-delivered:link,
+a.linkish.trip-delivered:visited,
+a.linkish.cargo-delivered:link,
+a.linkish.cargo-delivered:visited { color: #8ea0b3; -webkit-text-fill-color: #8ea0b3; }
+a.linkish.cargo-searching:link,
+a.linkish.cargo-searching:visited,
+a.linkish.cargo-new:link,
+a.linkish.cargo-new:visited { color: #e7eef4; -webkit-text-fill-color: #e7eef4; }
+a.linkish.cargo-expired:link,
+a.linkish.cargo-expired:visited { color: #e45756; -webkit-text-fill-color: #e45756; }
+a.nav-link:link,
+a.nav-link:visited {
+  color: #e7eef4;
+  -webkit-text-fill-color: #e7eef4;
+  text-decoration: none;
 }
 #cargo-life { margin: 0 0 12px; padding-left: 18px; }
 #cargo-life li { margin: 4px 0; }
@@ -477,7 +494,16 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
   gap: 8px;
   margin: 0 0 10px;
 }
-.sheet-who { flex: 1; min-width: 0; }
+.sheet-who { flex: 1; min-width: 0; overflow: hidden; }
+.sheet-who h2,
+.chat-who h2 { min-width: 0; overflow: hidden; }
+a.entity-title {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sheet-head h2 { margin: 0 0 4px; }
 .sheet-head #event-time,
 .sheet-head #cargo-state { margin: 0; }
@@ -485,17 +511,34 @@ dialog h2 { margin: 0 0 4px; font-size: 16px; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 0 auto;
   flex-shrink: 0;
   margin-top: 0;
+  position: relative;
+  z-index: 3;
 }
 .entity-pager button {
   box-sizing: border-box;
+  width: 44px;
+  height: 44px;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 44px;
   font-size: 28px;
   line-height: 1;
   font-weight: 600;
+}
+.entity-pager button svg {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  display: block;
+  pointer-events: none;
 }
 .entity-pager button:disabled {
   opacity: 0.35;
@@ -550,16 +593,19 @@ dialog.chat[open] { display: flex; flex-direction: column; max-height: 82vh; }
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
 }
-.chat-who { flex: 1; min-width: 0; }
+.chat-who { flex: 1; min-width: 0; overflow: hidden; }
 .chat-head h2 { margin: 0; font-size: 15px; }
 .chat-head p { margin: 1px 0 0; font-size: 11px; color: var(--muted); }
 .chat-head button { font-size: 12px; padding: 3px 9px; }
+.sheet-head .entity-pager button,
 .chat-head .entity-pager button {
-  font-size: 28px;
-  font-weight: 600;
+  width: 44px;
+  height: 44px;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 0;
+  font-size: 28px;
+  font-weight: 600;
 }
 .chat-log {
   list-style: none;
@@ -611,7 +657,7 @@ a.nav-link {
   text-decoration: none;
   white-space: nowrap;
 }
-a.nav-link:hover { color: var(--amber); }
+a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 
 body.settings-page { overflow: hidden; }
 .settings-scroll {

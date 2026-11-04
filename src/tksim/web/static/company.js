@@ -29,6 +29,9 @@ let deepLinkDone = false;
 /** Id последнего запрошенного груза/диалога: устаревший ответ SSE/листалки не перетирает DOM. */
 let cargoFetchWant = null;
 let threadFetchWant = null;
+/** Поколение листалки: поздний ответ со старым id не откатывает карточку. */
+let cargoGen = 0;
+let threadGen = 0;
 let cargoBrowseIds = () => [];
 let threadBrowseIds = () => [];
 let eventBrowseRows = () => [];
@@ -670,22 +673,24 @@ function showThreadChrome(id, syncUrl) {
 }
 
 async function openThread(id, opts) {
-  const { syncUrl = true, getIds } = normalizeEntityOpen(opts);
+  const { syncUrl = true, getIds, refresh = false } = normalizeEntityOpen(opts);
   const target = String(id);
   if (typeof getIds === "function") threadBrowseIds = getIds;
   else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [target];
+  if (refresh && entityFetchStale(openThreadId, target, threadDialog.open)) return;
+  const gen = refresh ? threadGen : ++threadGen;
   openThreadId = target;
   threadFetchWant = target;
   const response = await api(`/api/dialogs/${encodeURIComponent(target)}`);
-  if (threadFetchWant !== target) return;
+  if (gen !== threadGen || threadFetchWant !== target || entityFetchStale(openThreadId, target, threadDialog.open)) return;
   if (!response || !response.ok) {
-    if (threadFetchWant !== target) return;
+    if (gen !== threadGen || threadFetchWant !== target) return;
     openThreadId = null;
     if (syncUrl) showMissing("dialog", target);
     return;
   }
   const detail = await response.json();
-  if (threadFetchWant !== target) return;
+  if (gen !== threadGen || threadFetchWant !== target || entityFetchStale(openThreadId, target, threadDialog.open)) return;
   const head = detail.conversation;
   openThreadId = target;
   document.querySelector("#thread-title").textContent = `${head.forwarder_id} ↔ ${head.carrier_id}`;
@@ -728,13 +733,15 @@ function pollsBlock(card, open) {
 
 async function loadCargo(cargoId) {
   const want = String(cargoId);
+  if (entityFetchStale(openCargoId, want, cargoDialog.open)) return undefined;
+  const stamp = cargoGen;
   cargoFetchWant = want;
   const pollsOpen = cargoDialog.open && String(openCargoId) === want && Boolean(document.querySelector("#cargo-life .cargo-polls[open]"));
   const response = await api(`/api/cargos/${encodeURIComponent(want)}`);
-  if (cargoFetchWant !== want) return undefined;
+  if (stamp !== cargoGen || cargoFetchWant !== want || entityFetchStale(openCargoId, want, cargoDialog.open)) return undefined;
   if (!response || !response.ok) return null;
   const card = await response.json();
-  if (cargoFetchWant !== want) return undefined;
+  if (stamp !== cargoGen || cargoFetchWant !== want || entityFetchStale(openCargoId, want, cargoDialog.open)) return undefined;
   openCargoId = want;
   const title = document.querySelector("#cargo-title");
   title.textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
@@ -796,9 +803,11 @@ async function openCargo(cargoId, opts) {
   openCargoKind = kind;
   if (typeof getIds === "function") cargoBrowseIds = getIds;
   else if (!cargoDialog.open || openCargoId == null) cargoBrowseIds = () => [target];
+  const gen = ++cargoGen;
   openCargoId = target;
   cargoFetchWant = target;
   const card = await loadCargo(target);
+  if (gen !== cargoGen) return;
   if (card === undefined) {
     if (cargoFetchWant === target) showCargoChrome(kind, target, syncUrl);
     return;
@@ -898,7 +907,7 @@ window.addEventListener("popstate", () => {
 });
 
 const refreshSoon = throttle(refresh);
-const threadSoon = throttle(() => openThreadId && threadDialog.open && openThread(openThreadId, { syncUrl: false }));
+const threadSoon = throttle(() => openThreadId && threadDialog.open && openThread(openThreadId, { syncUrl: false, refresh: true }));
 const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
 
 function attachStream() {

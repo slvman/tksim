@@ -61,6 +61,22 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan)
     app.state.session = session
+
+    @app.middleware("http")
+    async def revalidate_pages(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        # HTML и статика без долгого heuristic-cache: иначе после выкладки остаётся старый app.css
+        # (фиолетовые :visited и мелкие шевроны), пока браузер сам не протухнет копию.
+        if (
+            path == "/"
+            or path.startswith("/static/")
+            or path.startswith("/company/")
+            or path.startswith("/settings")
+        ):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.get("/")

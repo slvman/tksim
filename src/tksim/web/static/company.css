@@ -9,11 +9,14 @@
   height: 12px;
   border-radius: 50%;
 }
-.company-page .brand {
-  color: var(--text);
+.company-page .brand,
+.company-page a.brand:link,
+.company-page a.brand:visited {
+  color: #e7eef4;
+  -webkit-text-fill-color: #e7eef4;
   text-decoration: none;
 }
-.company-page .brand:hover { color: var(--amber); }
+.company-page .brand:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 
 .company-board {
   display: grid;
