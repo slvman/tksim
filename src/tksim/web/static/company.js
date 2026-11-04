@@ -242,15 +242,17 @@ function renderAll() {
     ratingsEl.append(empty);
   }
 
+  // На длинном прогоне API раньше отдавал тысячи declined — DOM зависал, карточки казались пустыми.
+  const offers = (payload.offers || []).slice(0, 200);
   offersEl.replaceChildren(
-    ...payload.offers.map((offer) => {
+    ...offers.map((offer) => {
       const item = document.createElement("li");
       const reason = offer.reason ? ` · ${offer.reason_label || label(offer.reason)}` : "";
       item.textContent = `${offer.id} · ${offer.state_label || label(offer.state)}${reason} · ${money(offer.rate_rub)} ₽ · ${offer.cargo_id}`;
       return item;
     }),
   );
-  if (!payload.offers.length) {
+  if (!offers.length) {
     const empty = document.createElement("li");
     empty.textContent = "Нет предложений";
     offersEl.append(empty);
