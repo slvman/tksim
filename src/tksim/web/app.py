@@ -250,8 +250,10 @@ async def _loop(session: LiveSession) -> None:
         if session.error:
             continue
         try:
-            session.tick(tick)
-            if not session.subscribers or time.monotonic() - published < FRAME_SECONDS:
+            # Тик не на цикле событий: пока модель отвечает, SSE успевает отдать кадр «считает».
+            await asyncio.to_thread(session.tick, tick)
+            announced = session.take_daily_announced()
+            if not session.subscribers or (not announced and time.monotonic() - published < FRAME_SECONDS):
                 continue
             payload = session.snapshot()
         except Exception as exc:

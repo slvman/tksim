@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tksim.agents.daily import DAILY_COMPANY
+from tksim.agents.daily import DAILY_COMPANY, parameter_chart
 from tksim.labels import label
 from tksim.ledger import fixed_day_label
 from tksim.sim.runner import WorldSim
@@ -103,7 +103,11 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
         "trips": _company_trips(sim, snap["trips"], company_id),
         "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
         "daily_agent": company_id == DAILY_COMPANY,
+        "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
         "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
+        "parameter_chart": parameter_chart([row for row in sim.parameter_journal if row.company_id == company_id])
+        if company_id == DAILY_COMPANY
+        else {"dates": [], "series": []},
         "labels": snap.get("labels", {}),
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],

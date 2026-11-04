@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from itertools import islice
 from pathlib import Path
@@ -39,6 +41,24 @@ from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import TruckRuntime, WorldEngine
 
 
+class _Hold:
+    """Замок снимка, который дневной вызов отпускает на время сети. Мир при этом остаётся занят."""
+
+    def __init__(self, session: LiveSession) -> None:
+        self._session = session
+        self.held = False
+
+    def acquire_lock(self) -> None:
+        if not self.held:
+            self._session._lock.acquire()
+            self.held = True
+
+    def release_lock(self) -> None:
+        if self.held:
+            self._session._lock.release()
+            self.held = False
+
+
 class LiveSession:
     def __init__(
         self,
@@ -56,6 +76,9 @@ class LiveSession:
             Path(company_settings_path) if company_settings_path is not None else default_company_settings_path()
         )
         self._lock = threading.Lock()
+        self._world = threading.Lock()
+        self._hold_box: _Hold | None = None
+        self._daily_announced = False
         self.subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
         self.system = SystemSettings.from_scenario(load_scenario())
@@ -81,6 +104,7 @@ class LiveSession:
                 history_days=lambda: self.system.daily_agent_history_days,
             ),
         )
+        self.sim.during_daily_call = self._during_daily_call
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict[str, Any]] = []
         self._seq = 0
@@ -101,12 +125,56 @@ class LiveSession:
         self.pulse.reset()
         self._remember()
 
-    def close(self) -> None:
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        """Правка мира. Ждёт, если прямо сейчас идёт сетевой вызов дневного агента."""
+        self._world.acquire()
+        try:
+            with self._lock:
+                yield
+        finally:
+            self._world.release()
+
+    @contextmanager
+    def _hold(self) -> Iterator[_Hold]:
+        """Тик и шаг: мир занят, замок снимка можно отпустить на время ответа модели."""
+        self._world.acquire()
+        hold = _Hold(self)
+        hold.acquire_lock()
+        self._hold_box = hold
+        try:
+            yield hold
+        finally:
+            self._hold_box = None
+            hold.release_lock()
+            self._world.release()
+
+    def _during_daily_call(self, run: Callable[[], str]) -> str:
+        """Отпустить снимок, отдать кадр «модель считает», дождаться сети, снова занять замок."""
+        hold = self._hold_box
+        if hold is None:
+            return run()
+        hold.release_lock()
+        try:
+            self._daily_announced = True
+            self.publish(self.snapshot())
+            return run()
+        finally:
+            hold.acquire_lock()
+
+    def take_daily_announced(self) -> bool:
+        """Тик уже показал кадр ожидания: следующий кадр после ответа не откладывать."""
         with self._lock:
+            announced = self._daily_announced
+            self._daily_announced = False
+            return announced
+
+    def close(self) -> None:
+        with self._exclusive():
             self.engine.close()
 
     def tick(self, real_seconds: float) -> None:
-        with self._lock:
+        with self._hold():
             if self.error:
                 return
             self.sim.tick(real_seconds, on_event=self._capture)
@@ -114,7 +182,7 @@ class LiveSession:
             self._index_cargo_rows()
 
     def step(self) -> bool:
-        with self._lock:
+        with self._hold():
             if self.error:
                 return False
             was_paused = self.engine.clock.paused
@@ -127,7 +195,7 @@ class LiveSession:
             return moved
 
     def reset(self) -> None:
-        with self._lock:
+        with self._exclusive():
             self.engine.close()
             for suffix in ("", "-wal", "-shm", "-journal"):
                 Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
@@ -146,7 +214,7 @@ class LiveSession:
 
     def fail(self, exc: Exception) -> dict[str, Any]:
         """Мир после исключения может быть несогласован: стоит на паузе до сброса, кадр несёт текст ошибки."""
-        with self._lock:
+        with self._exclusive():
             self.error = f"{type(exc).__name__}: {exc}"
             self.engine.clock.pause()
         try:
@@ -218,16 +286,16 @@ class LiveSession:
                 continue
 
     def set_speed(self, accel: int) -> None:
-        with self._lock:
+        with self._exclusive():
             self.engine.set_accel(accel)
 
     def pause(self) -> None:
-        with self._lock:
+        with self._exclusive():
             self.engine.pause()
             self._append("clock", [], "Пауза", {"paused": True})
 
     def resume(self) -> None:
-        with self._lock:
+        with self._exclusive():
             if self.error:
                 return
             self.engine.resume()
@@ -239,7 +307,7 @@ class LiveSession:
 
     def update_system(self, payload: Any) -> dict[str, Any]:
         """Проверить, применить к живому миру и записать оверлей. При ошибке файл не трогаем."""
-        with self._lock:
+        with self._exclusive():
             settings = SystemSettings.parse(
                 payload,
                 company_count=len(self.engine.scenario.companies),
@@ -272,7 +340,7 @@ class LiveSession:
 
     def update_company(self, company_id: str, payload: Any) -> dict[str, Any]:
         """Проверить, применить к живому миру и дописать оверлей этой компании."""
-        with self._lock:
+        with self._exclusive():
             try:
                 company = self.engine.scenario.find_company(company_id)
             except KeyError as exc:

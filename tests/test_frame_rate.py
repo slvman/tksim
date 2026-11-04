@@ -1,6 +1,7 @@
 """Цикл тиков шлёт кадр SSE не чаще раза в секунду и не строит снимок без подписчиков."""
 
 import asyncio
+import time
 
 from tksim.web.app import FRAME_SECONDS, _loop, create_app
 
@@ -10,7 +11,8 @@ def _count_calls(monkeypatch, session, name: str) -> list[float]:
     real = getattr(session, name)
 
     def counted(*args, **kwargs):
-        calls.append(asyncio.get_running_loop().time())
+        # Тик идёт в рабочем потоке, чтобы кадр дневного вызова ушёл, пока модель отвечает.
+        calls.append(time.monotonic())
         return real(*args, **kwargs)
 
     monkeypatch.setattr(session, name, counted)

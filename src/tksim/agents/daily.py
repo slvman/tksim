@@ -102,6 +102,33 @@ class ParsedPatch:
 
 
 @dataclass(frozen=True, slots=True)
+class DayFacts:
+    """Короткий день, который модель видела в запросе: прибыль, сделки, порожние км, простой."""
+
+    profit_rub: int
+    deals: int
+    empty_km: int
+    idle_hours: float
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "profit_rub": self.profit_rub,
+            "deals": self.deals,
+            "empty_km": self.empty_km,
+            "idle_hours": self.idle_hours,
+        }
+
+
+def parameter_outcome(unchanged: bool, reason: str) -> tuple[str, str]:
+    """Исход дня: применено, «без изменений» или ошибка API."""
+    if not unchanged:
+        return "applied", "применено"
+    if reason.startswith("ошибка API") or reason.startswith("нет ключа"):
+        return "api_error", "ошибка API"
+    return "unchanged", "без изменений"
+
+
+@dataclass(frozen=True, slots=True)
 class ParameterDay:
     """Строка журнала одного симулированного дня. Пишется и когда числа не менялись."""
 
@@ -114,6 +141,7 @@ class ParameterDay:
     reasoning: str
     unchanged: bool
     reason: str
+    seen: DayFacts
 
     def title(self) -> str:
         if self.unchanged:
@@ -121,15 +149,20 @@ class ParameterDay:
         return f"Параметры {self.company_id} на {self.sim_date}: {transitions(self.before, self.after)}"
 
     def detail(self) -> dict[str, Any]:
+        outcome, outcome_label = parameter_outcome(self.unchanged, self.reason)
         return {
             "sim_date": self.sim_date,
             "unchanged": self.unchanged,
             "reason": self.reason,
             "reasoning": self.reasoning,
             "transitions": transitions(self.before, self.after),
+            "outcome": outcome,
+            "outcome_label": outcome_label,
+            "seen": self.seen.public(),
         }
 
     def public(self) -> dict[str, Any]:
+        outcome, outcome_label = parameter_outcome(self.unchanged, self.reason)
         return {
             "id": self.entry_id,
             "sim_at": ensure_msk(self.sim_at).isoformat(),
@@ -137,6 +170,9 @@ class ParameterDay:
             "unchanged": self.unchanged,
             "reason": self.reason,
             "reasoning": self.reasoning,
+            "outcome": outcome,
+            "outcome_label": outcome_label,
+            "seen": self.seen.public(),
             "changes": [
                 {
                     "key": key,
@@ -352,6 +388,43 @@ def daily_history(
             continue
         decisions.append(_decision_payload(row))
     return history, decisions
+
+
+def day_facts(sim: WorldSim, closed_at: datetime, company_id: str = DAILY_COMPANY) -> DayFacts:
+    """Факты закрываемого дня из той же истории, что уходит в запрос модели."""
+    days, _decisions = daily_history(sim, closed_at, company_id=company_id, history_days=1)
+    if not days:
+        return DayFacts(profit_rub=0, deals=0, empty_km=0, idle_hours=0.0)
+    day = days[-1]
+    return DayFacts(
+        profit_rub=int(day["profit_rub"]),
+        deals=int(day["deals"]),
+        empty_km=int(day["empty_km"]),
+        idle_hours=float(day["idle_hours"]),
+    )
+
+
+def parameter_chart(rows: list[ParameterDay]) -> dict[str, Any]:
+    """Ряды для графика: значение после решения, ровный день и отметка ошибки API."""
+    series: list[dict[str, Any]] = []
+    for key in TUNING_FIELDS:
+        points: list[dict[str, Any]] = []
+        for row in rows:
+            before = float(getattr(row.before, key))
+            after = float(getattr(row.after, key))
+            outcome, _label = parameter_outcome(row.unchanged, row.reason)
+            points.append(
+                {
+                    "sim_date": row.sim_date,
+                    "before": before,
+                    "value": after,
+                    "flat": before == after,
+                    "error": outcome == "api_error",
+                    "outcome": outcome,
+                }
+            )
+        series.append({"key": key, "label": PARAMETER_LABELS[key], "points": points})
+    return {"dates": [row.sim_date for row in rows], "series": series}
 
 
 def company_view(
@@ -660,6 +733,14 @@ def _message_text(raw: str) -> str:
     return content
 
 
+def _during_daily_call(sim: WorldSim, run: Callable[[], str]) -> str:
+    """Сеть снаружи замка сессии, если страница повесила крюк. Иначе вызов как есть."""
+    hook = sim.during_daily_call
+    if hook is None:
+        return run()
+    return hook(run)
+
+
 class DailyParameterAgent:
     """Один вызов в конец каждых симулированных суток. Компания по умолчанию — только ТК1."""
 
@@ -695,24 +776,34 @@ class DailyParameterAgent:
         except (KeyError, StopIteration):
             return None
         before = company.tuning
+        facts = day_facts(sim, closed_at, self.company_id)
         if company.kind != "carrier":
-            self._record(sim, closed_at, before, before, reasoning="дневной агент только у ТК", unchanged=True)
-            return None
-        try:
-            raw = self._complete(
-                build_prompt(
-                    sim,
-                    closed_at,
-                    company_id=self.company_id,
-                    history_days=self.history_days,
-                )
+            self._record(
+                sim, closed_at, before, before, reasoning="дневной агент только у ТК", unchanged=True, seen=facts
             )
-        except DailyAgentError as exc:
-            self._record(sim, closed_at, before, before, reasoning=str(exc), unchanged=True)
             return None
+        prompt = build_prompt(
+            sim,
+            closed_at,
+            company_id=self.company_id,
+            history_days=self.history_days,
+        )
+        # Флаг жив только на время сети: снимок в этот момент показывает 18:00 и «модель считает».
+        sim.daily_call = {
+            "company_id": self.company_id,
+            "sim_date": ensure_msk(closed_at).strftime("%d.%m.%Y"),
+        }
+        try:
+            try:
+                raw = _during_daily_call(sim, lambda: self._complete(prompt))
+            except DailyAgentError as exc:
+                self._record(sim, closed_at, before, before, reasoning=str(exc), unchanged=True, seen=facts)
+                return None
+        finally:
+            sim.daily_call = None
         parsed = parse_patch(raw)
         if isinstance(parsed, str):
-            self._record(sim, closed_at, before, before, reasoning=parsed, unchanged=True)
+            self._record(sim, closed_at, before, before, reasoning=parsed, unchanged=True, seen=facts)
             return None
         self._record(
             sim,
@@ -721,6 +812,7 @@ class DailyParameterAgent:
             parsed.tuning,
             reasoning=parsed.reasoning,
             unchanged=False,
+            seen=facts,
         )
         return parsed.tuning
 
@@ -757,6 +849,7 @@ class DailyParameterAgent:
         *,
         reasoning: str,
         unchanged: bool,
+        seen: DayFacts,
     ) -> None:
         self._seq += 1
         moment = ensure_msk(closed_at)
@@ -770,6 +863,7 @@ class DailyParameterAgent:
             reasoning=reasoning,
             unchanged=unchanged,
             reason=reasoning if unchanged else "",
+            seen=seen,
         )
         sim.parameter_journal.append(row)
         sim.engine._log("daily_parameters", {"company_id": self.company_id}, row.stored())
