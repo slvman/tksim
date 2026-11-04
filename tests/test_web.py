@@ -541,6 +541,99 @@ def test_company_api_caps_offers_for_page(tmp_path):
         capped = client.get("/api/companies/ТК2").json()
         assert len(capped["offers"]) == COMPANY_OFFERS_LIMIT
         assert capped["offers"][0]["id"] == f"O-C-OVERFLOW-{COMPANY_OFFERS_LIMIT + 24:04d}"
+        js = client.get("/static/company.js").text
+        assert "/api/stream?lite=1" in js
+        assert "paintList(" in js
+        assert client.get("/static/company.js").headers["cache-control"] == "no-cache"
+        page = client.get("/company/ТК2")
+        assert page.headers["cache-control"] == "no-cache"
+        assert ".panel[hidden]" in client.get("/static/company.css").text
+
+
+def test_company_page_caps_cargos_deals_and_history(tmp_path):
+    from tksim.cargo.ladder import Ladder
+    from tksim.cargo.model import Cargo
+    from tksim.ledger import LedgerEntry
+    from tksim.sim.types import Deal
+    from tksim.web.company import COMPANY_OFFERS_LIMIT
+
+    app = create_app(db_path=tmp_path / "lists-cap.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        now = session.engine.clock.now
+        live_id = f"C-LIVE-{COMPANY_OFFERS_LIMIT + 5:04d}"
+        for index in range(COMPANY_OFFERS_LIMIT + 30):
+            cargo_id = live_id if index == COMPANY_OFFERS_LIMIT + 5 else f"C-OLD-{index:04d}"
+            state = "assigned" if cargo_id == live_id else "delivered"
+            session.sim.cargos[cargo_id] = Cargo(
+                cargo_id=cargo_id,
+                owner_company_id="Эксп1",
+                visibility=("Эксп1", "ТК2"),
+                shared=True,
+                channel="private",
+                origin="msk",
+                dest="kzn",
+                origin_city_id=3611,
+                dest_city_id=80,
+                weight_t=20.0,
+                body_type="tent",
+                load_from=now,
+                load_to=now + timedelta(days=1),
+                created_at=now,
+                price_rub=10_000.0,
+                source="average_prices",
+                vat_basis="without_vat",
+                demo=True,
+                ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_000, ceiling_rub=14_000),
+                state=state,
+            )
+            deal_id = f"D-OVERFLOW-{index:04d}"
+            session.sim.deals[deal_id] = Deal(
+                deal_id=deal_id,
+                cargo_id=cargo_id,
+                kind="carriage",
+                customer_id="Эксп1",
+                carrier_id="ТК2",
+                truck_id="ТК2-1",
+                offer_id=None,
+                customer_price_rub=10_000,
+                carrier_rate_rub=8_000,
+                vat_basis="without_vat",
+                created_at=now,
+            )
+            session.sim.ledger.append(
+                LedgerEntry(
+                    entry_id=f"L-{index:04d}",
+                    company_id="ТК2",
+                    deal_id=deal_id,
+                    cargo_id=cargo_id,
+                    role="carrier",
+                    revenue_rub=8_000,
+                    cost_rub=7_000,
+                    profit_rub=1_000,
+                    cost_kind="run_cost",
+                    recognized=True,
+                    sim_at=now + timedelta(minutes=index),
+                )
+            )
+        detail = client.get("/api/companies/ТК2").json()
+        assert len(detail["cargos"]) == COMPANY_OFFERS_LIMIT
+        assert detail["cargos"][0]["id"] == live_id
+        assert all(row["state"] != "delivered" or row["id"] == live_id for row in detail["cargos"][:1])
+        assert len(detail["deals"]) == COMPANY_OFFERS_LIMIT
+        assert detail["deals"][0]["id"] == f"D-OVERFLOW-{COMPANY_OFFERS_LIMIT + 29:04d}"
+        assert len(detail["money"]["history"]) == COMPANY_OFFERS_LIMIT
+        assert detail["money"]["history"][-1]["cargo_id"] == f"C-OLD-{COMPANY_OFFERS_LIMIT + 29:04d}"
+        with client.stream("GET", "/api/stream", params={"lite": 1}) as response:
+            assert response.status_code == 200
+            chunk = ""
+            for piece in response.iter_text():
+                chunk += piece
+                if "\n\n" in chunk:
+                    break
+        assert '"lite": true' in chunk
+        assert "companies" not in chunk
+        assert "offers" not in chunk
 
 
 def test_step_advances_to_next_event_and_pauses(tmp_path):

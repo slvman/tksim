@@ -74,8 +74,13 @@ async function refresh() {
     headEl.textContent = "Компания не найдена";
     return;
   }
-  payload = await response.json();
-  cityByCode = new Map(payload.cities.map((city) => [city.code, city]));
+  try {
+    payload = await response.json();
+  } catch (error) {
+    console.error(error);
+    return;
+  }
+  cityByCode = new Map((payload.cities || []).map((city) => [city.code, city]));
   renderAll();
   if (!deepLinkDone) {
     deepLinkDone = true;
@@ -83,7 +88,64 @@ async function refresh() {
   }
 }
 
+/** Список панели. Повтор того же снимка не трогает DOM: SSE каждую секунду иначе не даёт отрисоваться. */
+function paintList(key, list, rows, renderItem, emptyText) {
+  const data = rows || [];
+  let sig;
+  try {
+    sig = JSON.stringify(data);
+  } catch (error) {
+    console.error(error);
+    sig = "";
+  }
+  if (renderSigs.get(key) === sig) return;
+  try {
+    const items = data.map(renderItem);
+    list.replaceChildren(...items);
+    if (!items.length && emptyText) {
+      const empty = document.createElement("li");
+      empty.textContent = emptyText;
+      list.append(empty);
+    }
+    renderSigs.set(key, sig);
+  } catch (error) {
+    console.error(error);
+    renderSigs.delete(key);
+  }
+}
+
 function renderAll() {
+  try {
+    renderHead();
+  } catch (error) {
+    console.error(error);
+  }
+  paintList("trucks", trucksEl, payload.trucks, renderTruck, "Нет машин");
+  paintList("trips", tripListEl, payload.trips, renderTrip, "Нет рейсов");
+  paintList("cargos", cargosEl, payload.cargos, renderCargo, "Нет грузов");
+  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+  try {
+    renderMoney();
+  } catch (error) {
+    console.error(error);
+  }
+  paintList("deals", dealsEl, payload.deals, renderDeal, "Нет сделок");
+  paintList("ratings", ratingsEl, payload.ratings, renderRating, "Пока нет оценок контрагентов");
+  // На длинном прогоне API раньше отдавал тысячи declined — DOM зависал, карточки казались пустыми.
+  paintList("offers", offersEl, (payload.offers || []).slice(0, 200), renderOffer, "Нет предложений");
+  try {
+    renderParameterJournal();
+  } catch (error) {
+    console.error(error);
+  }
+  try {
+    renderDialogs();
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function renderHead() {
   if (payload.labels) setLabels(payload.labels);
   const company = payload.company;
   document.title = `tksim · ${company.name}`;
@@ -116,69 +178,48 @@ function renderAll() {
   clockEl.textContent = `${when(clock.sim_now)} · ×${clock.accel}${clock.paused ? " · пауза" : ""}`;
   clockEl.dateTime = clock.sim_now;
   renderDailyCall();
+}
 
-  trucksEl.replaceChildren(
-    ...payload.trucks.map((truck) => {
-      const item = document.createElement("li");
-      const moving = (truck.segments || []).find((segment) => segment.kind === "move");
-      const place = moving
-        ? `${cityName(moving.origin)}→${cityName(moving.dest)}${moving.empty ? " · порожний" : ""}`
-        : cityName(truck.city);
-      item.textContent = `${truck.id} · ${truck.state_label || label(truck.state)} · ${place}${truck.cargo_id ? ` · ${truck.cargo_id}` : ""}`;
-      return item;
-    }),
+function renderTruck(truck) {
+  const item = document.createElement("li");
+  const moving = (truck.segments || []).find((segment) => segment.kind === "move");
+  const place = moving
+    ? `${cityName(moving.origin)}→${cityName(moving.dest)}${moving.empty ? " · порожний" : ""}`
+    : cityName(truck.city);
+  item.textContent = `${truck.id} · ${truck.state_label || label(truck.state)} · ${place}${truck.cargo_id ? ` · ${truck.cargo_id}` : ""}`;
+  return item;
+}
+
+function renderTrip(trip) {
+  let note = "";
+  if (trip.empty || trip.status === "to_pickup") note = "порожний";
+  else if (trip.status === "loading") note = "ожидание";
+  else if (trip.status === "unloading") note = "выгрузка";
+  else if (trip.status === "delivered") note = "доставлен";
+  const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
+  const pair = pairPhrase(trip);
+  const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
+  return entityListLink(
+    "trip",
+    trip.cargo_id,
+    `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`,
+    `${trip.truck_id} ${route} · ${tail}`,
+    () => openTrip(trip.cargo_id, { getIds: companyTripCargoIds }),
   );
-  if (!payload.trucks.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет машин";
-    trucksEl.append(empty);
-  }
+}
 
-  const trips = payload.trips || [];
-  tripListEl.replaceChildren(
-    ...trips.map((trip) => {
-      let note = "";
-      if (trip.empty || trip.status === "to_pickup") note = "порожний";
-      else if (trip.status === "loading") note = "ожидание";
-      else if (trip.status === "unloading") note = "выгрузка";
-      else if (trip.status === "delivered") note = "доставлен";
-      const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
-      const pair = pairPhrase(trip);
-      const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
-      return entityListLink(
-        "trip",
-        trip.cargo_id,
-        `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`,
-        `${trip.truck_id} ${route} · ${tail}`,
-        () => openTrip(trip.cargo_id, { getIds: companyTripCargoIds }),
-      );
-    }),
+function renderCargo(cargo) {
+  const stateKey = cargo.state || "new";
+  return entityListLink(
+    "cargo",
+    cargo.id,
+    `linkish cargo-row cargo-${stateKey}`,
+    `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`,
+    () => openCargo(cargo.id, { getIds: companyCargoIds }),
   );
-  if (!trips.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет рейсов";
-    tripListEl.append(empty);
-  }
+}
 
-  cargosEl.replaceChildren(
-    ...payload.cargos.map((cargo) => {
-      const stateKey = cargo.state || "new";
-      return entityListLink(
-        "cargo",
-        cargo.id,
-        `linkish cargo-row cargo-${stateKey}`,
-        `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`,
-        () => openCargo(cargo.id, { getIds: companyCargoIds }),
-      );
-    }),
-  );
-  if (!payload.cargos.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет грузов";
-    cargosEl.append(empty);
-  }
-  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
-
+function renderMoney() {
   const moneyInfo = payload.money || { earned_rub: 0, expected_rub: 0, total_rub: 0, history: [] };
   moneySummaryEl.replaceChildren();
   for (const [name, value] of [
@@ -193,77 +234,45 @@ function renderAll() {
     item.append(strong, ` ${name}`);
     moneySummaryEl.append(item);
   }
-  moneyHistoryEl.replaceChildren(
-    ...(moneyInfo.history || []).map((row) => {
-      const item = document.createElement("li");
-      const title = row.cost_kind === "fixed_day" ? row.title || "фиксированные расходы" : row.cargo_id;
-      item.textContent = `${when(row.sim_at)} ${title}: ${money(row.profit_rub)} ₽ → накопл. ${money(row.cumulative_rub)} ₽`;
-      return item;
-    }),
-  );
-  if (!(moneyInfo.history || []).length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Пока нет признанной прибыли";
-    moneyHistoryEl.append(empty);
-  }
+  paintList("money-history", moneyHistoryEl, moneyInfo.history, renderMoneyRow, "Пока нет признанной прибыли");
+}
 
-  dealsEl.replaceChildren(
-    ...payload.deals.map((deal) => {
-      const item = document.createElement("li");
-      const status = label(deal.status);
-      const costName = deal.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
-      const profit =
-        deal.profit_rub == null
-          ? ""
-          : ` · выручка ${money(deal.revenue_rub)} / ${costName} ${money(deal.cost_rub)} / прибыль ${money(deal.profit_rub)} ₽ (${status})`;
-      const pair = pairPhrase(deal);
-      item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${deal.cargo_id}${pair ? ` · ${pair}` : ""}${profit}`;
-      return item;
-    }),
-  );
-  if (!payload.deals.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет сделок";
-    dealsEl.append(empty);
-  }
+function renderMoneyRow(row) {
+  const item = document.createElement("li");
+  const title = row.cost_kind === "fixed_day" ? row.title || "фиксированные расходы" : row.cargo_id;
+  item.textContent = `${when(row.sim_at)} ${title}: ${money(row.profit_rub)} ₽ → накопл. ${money(row.cumulative_rub)} ₽`;
+  return item;
+}
 
-  const ratings = payload.ratings || [];
-  ratingsEl.replaceChildren(
-    ...ratings.map((row) => {
-      const item = document.createElement("li");
-      const score = Number(row.score).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
-      item.textContent =
-        `${row.company_id}: рейтинг ${score}` +
-        ` · запросов ${row.requests}` +
-        ` · готов ${row.accepted}` +
-        ` · отмен ${row.cancels}`;
-      return item;
-    }),
-  );
-  if (!ratings.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Пока нет оценок контрагентов";
-    ratingsEl.append(empty);
-  }
+function renderDeal(deal) {
+  const item = document.createElement("li");
+  const status = label(deal.status);
+  const costName = deal.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+  const profit =
+    deal.profit_rub == null
+      ? ""
+      : ` · выручка ${money(deal.revenue_rub)} / ${costName} ${money(deal.cost_rub)} / прибыль ${money(deal.profit_rub)} ₽ (${status})`;
+  const pair = pairPhrase(deal);
+  item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${deal.cargo_id}${pair ? ` · ${pair}` : ""}${profit}`;
+  return item;
+}
 
-  // На длинном прогоне API раньше отдавал тысячи declined — DOM зависал, карточки казались пустыми.
-  const offers = (payload.offers || []).slice(0, 200);
-  offersEl.replaceChildren(
-    ...offers.map((offer) => {
-      const item = document.createElement("li");
-      const reason = offer.reason ? ` · ${offer.reason_label || label(offer.reason)}` : "";
-      item.textContent = `${offer.id} · ${offer.state_label || label(offer.state)}${reason} · ${money(offer.rate_rub)} ₽ · ${offer.cargo_id}`;
-      return item;
-    }),
-  );
-  if (!offers.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет предложений";
-    offersEl.append(empty);
-  }
+function renderRating(row) {
+  const item = document.createElement("li");
+  const score = Number(row.score).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+  item.textContent =
+    `${row.company_id}: рейтинг ${score}` +
+    ` · запросов ${row.requests}` +
+    ` · готов ${row.accepted}` +
+    ` · отмен ${row.cancels}`;
+  return item;
+}
 
-  renderParameterJournal();
-  renderDialogs();
+function renderOffer(offer) {
+  const item = document.createElement("li");
+  const reason = offer.reason ? ` · ${offer.reason_label || label(offer.reason)}` : "";
+  item.textContent = `${offer.id} · ${offer.state_label || label(offer.state)}${reason} · ${money(offer.rate_rub)} ₽ · ${offer.cargo_id}`;
+  return item;
 }
 
 function formatParam(value) {
@@ -911,7 +920,8 @@ const threadSoon = throttle(() => openThreadId && threadDialog.open && openThrea
 const cargoSoon = throttle(() => openCargoId && cargoDialog.open && loadCargo(openCargoId));
 
 function attachStream() {
-  stream = new EventSource("/api/stream");
+  // Полный снимок мира на этом сокете разбирается в главном потоке и снова замораживает панели.
+  stream = new EventSource("/api/stream?lite=1");
   const source = stream;
   stream.onopen = () => setOffline(false);
   stream.onmessage = () => {
