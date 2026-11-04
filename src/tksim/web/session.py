@@ -76,7 +76,9 @@ class LiveSession:
             provider,
             seed=self.seed,
             daily_agent=DailyParameterAgent(
-                OpenAIParameterClient(model=lambda: self.system.daily_agent_model),
+                OpenAIParameterClient(config=lambda: self.system.daily_call()),
+                timeout_s=lambda: self.system.daily_call().wait_s(),
+                history_days=lambda: self.system.daily_agent_history_days,
             ),
         )
         self.tick_seconds = scenario.tick_seconds

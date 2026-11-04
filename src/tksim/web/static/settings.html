@@ -128,8 +128,23 @@
           <label>Модель
             <input name="daily-agent-model" type="text" data-key="agent.model" data-type="text" required spellcheck="false">
           </label>
+          <label>Температура
+            <input name="daily-agent-temperature" type="number" min="0" max="2" step="0.1" data-key="agent.temperature" data-type="float" required>
+          </label>
+          <label>Таймаут, секунды
+            <input name="daily-agent-timeout" type="number" min="1" step="1" data-key="agent.timeout_s" data-type="float" required>
+          </label>
+          <label>max_tokens
+            <input name="daily-agent-max-tokens" type="number" min="1" step="1" data-key="agent.max_tokens" data-type="int" required>
+          </label>
+          <label>Повтор при 429/5xx
+            <input name="daily-agent-retries" type="number" min="0" max="1" step="1" data-key="agent.retries" data-type="int" required>
+          </label>
+          <label>История, дней
+            <input name="daily-agent-history-days" type="number" min="1" max="90" step="1" data-key="agent.history_days" data-type="int" required>
+          </label>
         </div>
-        <p class="settings-note">Имя модели OpenAI. Ключ — переменная окружения OPENAI_API_KEY, в файл настроек не пишется. Агент выключен у всех компаний, кроме ТК1. В 18:00 прогон ждёт ответ, новые пять параметров действуют с 08:00 следующего дня.</p>
+        <p class="settings-note">Вызов Chat Completions: json_schema из пяти чисел и русского reasoning, без потока, tools, vision, seed и top_p. Один повтор только на 429 и 5xx, не на неверный JSON. Ключ — переменная окружения OPENAI_API_KEY, в файл настроек не пишется. Агент выключен у всех компаний, кроме ТК1. В 18:00 прогон ждёт ответ, новые пять параметров действуют с 08:00 следующего дня. В запрос входят история дней и прошлые решения этой же компании.</p>
       </fieldset>
 
       <fieldset>
