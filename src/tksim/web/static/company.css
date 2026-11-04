@@ -40,6 +40,11 @@
   flex-direction: column;
 }
 
+/* display:flex выше перебивает UA [hidden]: пустая «Дневные параметры» оставалась карточкой. */
+.company-board .panel[hidden] {
+  display: none !important;
+}
+
 .company-board .panel.wide {
   grid-column: 1 / -1;
   min-height: 0;

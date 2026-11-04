@@ -244,7 +244,7 @@ async function companyConnectScenario() {
   source.onerror();
   log.offlineOnClosed = offlineEl.hidden === false;
   await sleep(80);
-  log.reopened = FakeSource.instances.length === before + 1 && FakeSource.instances.at(-1).url === "/api/stream";
+  log.reopened = FakeSource.instances.length === before + 1 && FakeSource.instances.at(-1).url === "/api/stream?lite=1";
   return log;
 }
 

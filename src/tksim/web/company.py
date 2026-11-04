@@ -11,8 +11,9 @@ from tksim.sim.runner import WorldSim
 from tksim.web.feed import list_dialogs
 from tksim.web.snapshot import _active_segments, build_snapshot
 
-# Полный список предложений за длинный прогон — тысячи DOM-узлов и пустая страница.
+# Полный список за длинный прогон — тысячи DOM-узлов, страница рисует только заголовки.
 COMPANY_OFFERS_LIMIT = 200
+_TERMINAL_CARGO = frozenset({"delivered", "expired"})
 
 
 def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
@@ -40,7 +41,9 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
                 "segments": _active_segments(sim, truck.truck_id, now),
             }
         )
-    cargos = [row for row in snap["cargos"] if company_id in row["visibility"] or row["owner"] == company_id]
+    cargos = _company_cargos(
+        [row for row in snap["cargos"] if company_id in row["visibility"] or row["owner"] == company_id]
+    )
     deals = []
     for deal in sim.deals.values():
         if company_id not in {deal.customer_id, deal.carrier_id}:
@@ -75,6 +78,8 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
                 "pair_deal_id": deal.pair_deal_id,
             }
         )
+    deals.sort(key=lambda row: str(row["id"]), reverse=True)
+    deals = _limit_rows(deals)
     offers = _company_offers(sim, company_id)
     ratings = _company_ratings(sim, company_id)
     earned = head["earned_rub"]
@@ -98,10 +103,10 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
             "expected_rub": expected,
             "total_rub": earned + expected,
             "fixed_cost_rub_per_month": company.fixed_cost_rub_per_month,
-            "history": history,
+            "history": _limit_tail(history),
         },
         "trips": _company_trips(sim, snap["trips"], company_id),
-        "dialogs": list_dialogs(sim, company=company_id, cargo=None, with_deal=True),
+        "dialogs": _limit_rows(list_dialogs(sim, company=company_id, cargo=None, with_deal=True)),
         "daily_agent": company_id == DAILY_COMPANY,
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
         "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
@@ -112,6 +117,28 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],
     }
+
+
+def _limit_rows(rows: list[Any], *, limit: int = COMPANY_OFFERS_LIMIT) -> list[Any]:
+    if len(rows) <= limit:
+        return rows
+    return rows[:limit]
+
+
+def _limit_tail(rows: list[Any], *, limit: int = COMPANY_OFFERS_LIMIT) -> list[Any]:
+    """Хвост хронологического списка: на странице нужны последние записи, не первые."""
+    if len(rows) <= limit:
+        return rows
+    return rows[-limit:]
+
+
+def _company_cargos(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Сначала живые грузы (свежий id сверху), затем закрытые. Не больше лимита страницы."""
+    active = [row for row in rows if row.get("state") not in _TERMINAL_CARGO]
+    done = [row for row in rows if row.get("state") in _TERMINAL_CARGO]
+    active.sort(key=lambda row: row.get("id") or "", reverse=True)
+    done.sort(key=lambda row: row.get("id") or "", reverse=True)
+    return _limit_rows(active + done)
 
 
 def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:

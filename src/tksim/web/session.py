@@ -251,6 +251,10 @@ class LiveSession:
                 self._cargo_rows.setdefault(cargo_id, []).append(item)
         self._indexed_seq = self._seq
 
+    def has_company(self, company_id: str) -> bool:
+        with self._lock:
+            return any(item.company_id == company_id for item in self.engine.scenario.companies)
+
     def company(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
             return build_company(self.sim, company_id)

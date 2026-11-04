@@ -9,7 +9,7 @@ import math
 import tempfile
 import time
 import traceback
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -63,11 +63,13 @@ def create_app(
     app.state.session = session
 
     @app.middleware("http")
-    async def revalidate_pages(request: Request, call_next):
+    async def revalidate_pages(
+        request: Request, call_next: Callable[[Request], Awaitable[Any]]
+    ) -> Any:
         response = await call_next(request)
         path = request.url.path
-        # HTML и статика без долгого heuristic-cache: иначе после выкладки остаётся старый app.css
-        # (фиолетовые :visited и мелкие шевроны), пока браузер сам не протухнет копию.
+        # HTML и статика без долгого heuristic-cache: иначе после выкладки остаётся старый company.js
+        # и панели компании рисуют только заголовки.
         if (
             path == "/"
             or path.startswith("/static/")
@@ -99,9 +101,10 @@ def create_app(
 
     @app.get("/company/{company_id}")
     def company_page(company_id: str) -> FileResponse:
-        if session.company(company_id) is None:
+        # Не собирать весь снимок только ради 404: этот же снимок потом просит страница.
+        if not session.has_company(company_id):
             raise HTTPException(status_code=404, detail="company not found")
-        return FileResponse(STATIC / "company.html")
+        return FileResponse(STATIC / "company.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -194,19 +197,33 @@ def create_app(
         return payload
 
     @app.get("/api/stream")
-    async def stream(request: Request) -> StreamingResponse:
+    async def stream(request: Request, lite: int = 0) -> StreamingResponse:
         queue = session.subscribe()
+
+        def pack(payload: dict[str, Any]) -> str:
+            # Страница компании только ждёт «мир изменился» и сама берёт /api/companies.
+            # Полный снимок в SSE она всё равно разбирает в главном потоке и не успевает нарисовать строки.
+            if not lite:
+                return _frame(payload)
+            clock = payload.get("clock") if isinstance(payload, dict) else None
+            return _frame(
+                {
+                    "lite": True,
+                    "sim_now": clock.get("sim_now") if isinstance(clock, dict) else None,
+                    "error": payload.get("error") if isinstance(payload, dict) else None,
+                }
+            )
 
         async def frames() -> AsyncIterator[str]:
             try:
-                yield _frame(session.snapshot())
+                yield pack(session.snapshot())
                 while not await request.is_disconnected():
                     try:
                         payload = await asyncio.wait_for(queue.get(), timeout=15)
                     except TimeoutError:
                         yield ": keepalive\n\n"
                         continue
-                    yield _frame(payload)
+                    yield pack(payload)
             finally:
                 session.unsubscribe(queue)
 
