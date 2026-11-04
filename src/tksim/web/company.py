@@ -112,7 +112,15 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
 
 def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
     """Предложения компании для страницы: свежие сверху, не больше COMPANY_OFFERS_LIMIT."""
-    rows = [
+    offers = [
+        offer
+        for offer in sim.offers.values()
+        if company_id in {offer.forwarder_id, offer.carrier_id}
+    ]
+    offers.sort(key=lambda offer: offer.offer_id, reverse=True)
+    if len(offers) > COMPANY_OFFERS_LIMIT:
+        offers = offers[:COMPANY_OFFERS_LIMIT]
+    return [
         {
             "id": offer.offer_id,
             "cargo_id": offer.cargo_id,
@@ -127,13 +135,8 @@ def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
             "round": offer.round,
             "conversation_id": offer.conversation_id,
         }
-        for offer in sim.offers.values()
-        if company_id in {offer.forwarder_id, offer.carrier_id}
+        for offer in offers
     ]
-    rows.sort(key=lambda row: row["id"], reverse=True)
-    if len(rows) > COMPANY_OFFERS_LIMIT:
-        rows = rows[:COMPANY_OFFERS_LIMIT]
-    return rows
 
 
 def _company_ratings(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
