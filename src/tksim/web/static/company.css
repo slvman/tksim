@@ -73,14 +73,17 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.trip-to_pickup, .trip-loading, .trip-ex { color: var(--amber); }
-.trip-unloading { color: #9ec5e8; }
-.trip-delivered { color: var(--muted); }
-.cargo-searching, .cargo-new { color: var(--text); }
-.cargo-assigned, .cargo-loading { color: var(--amber); }
-.cargo-in_transit { color: #9ec5e8; }
-.cargo-delivered { color: var(--muted); }
-.cargo-expired { color: var(--danger); }
+.trip-to_pickup, .trip-loading, .trip-ex,
+a.trip-to_pickup:any-link, a.trip-loading:any-link, a.trip-ex:any-link { color: var(--amber); }
+.trip-unloading, a.trip-unloading:any-link { color: #9ec5e8; }
+.trip-delivered, a.trip-delivered:any-link { color: var(--muted); }
+.cargo-searching, .cargo-new,
+a.cargo-searching:any-link, a.cargo-new:any-link { color: var(--text); }
+.cargo-assigned, .cargo-loading,
+a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
+.cargo-in_transit, a.cargo-in_transit:any-link { color: #9ec5e8; }
+.cargo-delivered, a.cargo-delivered:any-link { color: var(--muted); }
+.cargo-expired, a.cargo-expired:any-link { color: var(--danger); }
 
 .counts-inline {
   display: flex;

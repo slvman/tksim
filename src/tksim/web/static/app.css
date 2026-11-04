@@ -6,6 +6,9 @@
   --text: #e7eef4;
   --muted: #8ea0b3;
   --amber: #f0b429;
+  /* Акцент ссылок на панелях (~8:1 к --panel); ярче на hover. */
+  --link: var(--amber);
+  --link-hover: #ffd056;
   --map: #d5e3ee;
   --danger: #e45756;
 }
@@ -194,14 +197,17 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.trip-to_pickup, .trip-loading, .trip-ex { color: var(--amber); }
-.trip-unloading { color: #9ec5e8; }
-.trip-delivered { color: var(--muted); }
-.cargo-searching, .cargo-new { color: var(--text); }
-.cargo-assigned, .cargo-loading { color: var(--amber); }
-.cargo-in_transit { color: #9ec5e8; }
-.cargo-delivered { color: var(--muted); }
-.cargo-expired { color: var(--danger); }
+.trip-to_pickup, .trip-loading, .trip-ex,
+a.trip-to_pickup:any-link, a.trip-loading:any-link, a.trip-ex:any-link { color: var(--amber); }
+.trip-unloading, a.trip-unloading:any-link { color: #9ec5e8; }
+.trip-delivered, a.trip-delivered:any-link { color: var(--muted); }
+.cargo-searching, .cargo-new,
+a.cargo-searching:any-link, a.cargo-new:any-link { color: var(--text); }
+.cargo-assigned, .cargo-loading,
+a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
+.cargo-in_transit, a.cargo-in_transit:any-link { color: #9ec5e8; }
+.cargo-delivered, a.cargo-delivered:any-link { color: var(--muted); }
+.cargo-expired, a.cargo-expired:any-link { color: var(--danger); }
 
 #companies {
   display: grid;
@@ -379,23 +385,57 @@ details { color: var(--muted); }
 .linkish, #cargo-list button, #trip-list button, #cargo-list a.linkish, #trip-list a.linkish, #cargo-events button {
   background: transparent;
   border: 0;
-  color: var(--amber);
+  color: var(--link);
   padding: 0;
   text-align: left;
   cursor: pointer;
   text-decoration: none;
 }
-a.row-btn { text-decoration: none; }
-a.entity-title {
-  color: inherit;
+/* :any-link бьёт UA :link/:visited (синий/фиолетовый ≈1.5:1 на --panel). */
+a.linkish:any-link {
+  color: var(--link);
   text-decoration: none;
 }
-a.entity-title:hover, a.share-link:hover { color: var(--amber); }
-.share-link {
+a.linkish:hover,
+a.linkish:focus-visible {
+  color: var(--link-hover);
+}
+a.row-btn { text-decoration: none; }
+/* Заголовок карточки — цвет текста; hover/focus — акцент. */
+a.entity-title:any-link {
+  color: var(--text);
+  text-decoration: none;
+}
+a.entity-title:hover,
+a.entity-title:focus-visible {
+  color: var(--link-hover);
+}
+/* «Скопировать ссылку» / «ссылка» — тот же акцент, не muted. */
+a.share-link:any-link {
   display: inline-block;
   margin: 0 12px 0 0;
-  color: var(--muted);
+  color: var(--link);
   font-size: 13px;
+  text-decoration: none;
+}
+a.share-link:hover,
+a.share-link:focus-visible {
+  color: var(--link-hover);
+}
+/* Любые прочие <a> внутри карточек сущностей (груз / диалог / событие). */
+dialog a:any-link {
+  color: var(--link);
+}
+dialog a:hover,
+dialog a:focus-visible {
+  color: var(--link-hover);
+}
+dialog a.entity-title:any-link {
+  color: var(--text);
+}
+dialog a.entity-title:hover,
+dialog a.entity-title:focus-visible {
+  color: var(--link-hover);
 }
 #cargo-life { margin: 0 0 12px; padding-left: 18px; }
 #cargo-life li { margin: 4px 0; }
