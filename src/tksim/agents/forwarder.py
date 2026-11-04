@@ -644,6 +644,11 @@ class ForwarderAgent:
         )
 
     def _send_release(self, offer: Offer) -> None:
+        """Снимает запрос. «Снимаю.» — только если экспедитор уже назвал ставку.
+
+        Запрос цены (``ask_price`` в ``sent`` или ``quoted``) ставки экспедитора не содержит.
+        Диалог закрывается молча, как при новом раунде и в конце дня.
+        """
         prior = offer.state
         self.world._stop_stall(offer)
         offer.state = "released"
@@ -654,6 +659,10 @@ class ForwarderAgent:
                 other=offer.carrier_id,
                 cargo_id=offer.cargo_id,
             )
+        if offer.ask_price and prior in {"sent", "quoted"}:
+            if offer.conversation_id:
+                self.world.bus.close(offer.conversation_id)
+            return
         self._post_forwarder(offer, "release", {}, "Снимаю.")
 
     def _post_forwarder(self, offer: Offer, kind: str, fields: dict[str, Any], text: str) -> None:
