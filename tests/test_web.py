@@ -518,6 +518,31 @@ def test_company_page_and_api(tmp_path):
         assert "money" in later
 
 
+def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
+    """Строка карточки компании читается целиком: перенос, без обрезки по краю."""
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        page = client.get("/company/ТК1")
+        assert page.status_code == 200
+        assert "/static/company.css?v=c4w1" in page.text
+        css = client.get("/static/company.css").text
+        start = css.index(".company-page #trip-list .linkish")
+        block = css[start : css.index("}", start) + 1]
+        assert "white-space: normal" in block
+        assert "overflow-wrap: anywhere" in block
+        assert "overflow: visible" in block
+        assert "text-overflow: ellipsis" not in block
+        assert "white-space: nowrap" not in block
+        assert "min-width: 0" in css
+        # Дашборд по-прежнему одна строка с многоточием; страница компании это перекрывает.
+        dashboard = client.get("/static/app.css").text
+        dash = dashboard[dashboard.index("#trip-list .linkish") : dashboard.index("#trip-list .linkish") + 280]
+        assert "text-overflow: ellipsis" in dash
+        assert "white-space: nowrap" in dash
+        # Короткий список предложений, не полный журнал отказов.
+        assert "slice(0, 200)" in client.get("/static/company.js").text
+
+
 def test_company_api_caps_offers_for_page(tmp_path):
     from tksim.sim.runner import Offer
     from tksim.web.company import COMPANY_OFFERS_LIMIT
