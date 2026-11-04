@@ -16,6 +16,10 @@
     <div id="company-head" class="company-head">—</div>
     <time id="clock">—</time>
     <div id="offline" class="offline" role="status" hidden>Сервер недоступен — пробую подключиться снова…</div>
+    <div id="daily-call" class="daily-call" role="status" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="daily-call-text">Модель анализирует день…</span>
+    </div>
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
   <main class="company-board">
@@ -50,6 +54,11 @@
     </section>
     <section class="panel wide" id="parameter-journal-block" hidden>
       <h2>Дневные параметры</h2>
+      <div class="daily-call" role="status" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="daily-call-text">Модель анализирует день…</span>
+      </div>
+      <div id="parameter-chart" class="param-chart" hidden></div>
       <ol id="parameter-journal"></ol>
     </section>
     <section class="panel wide">

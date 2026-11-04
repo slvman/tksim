@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,8 @@ from tksim.agents.daily import (
     apply_tuning,
     build_prompt,
     company_view,
+    day_facts,
+    parameter_chart,
     parse_patch,
 )
 from tksim.rates.provider import GapRateProvider
@@ -459,11 +462,22 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert client.post("/api/settings", json=blank).status_code == 422
         company = client.get("/company/ТК1")
         assert 'id="parameter-journal"' in company.text
+        assert 'id="parameter-chart"' in company.text
+        assert 'id="daily-call"' in company.text
         assert "Дневные параметры" in company.text
+        assert "Модель анализирует день" in company.text
         script = client.get("/static/company.js").text
         assert "parameter_journal" in script
+        assert "parameter_chart" in script
         assert "без изменений" in script
+        assert "применено" in script
+        assert "ошибка API" in script
+        assert "Видела:" in script
         assert "→" in script
+        assert 'id="daily-call"' in client.get("/").text
+        dashboard = client.get("/static/app.js").text
+        assert "daily_call" in dashboard
+        assert "Модель анализирует день" in dashboard
         body["agent"]["retries"] = 2
         assert client.post("/api/settings", json=body).status_code == 422
 
@@ -642,3 +656,114 @@ def test_history_and_decisions_are_tk1_only(scenario: Scenario, tmp_path: Path) 
         assert later["decisions"][0]["changes"][0]["before"] == later["decisions"][0]["changes"][0]["after"]
     finally:
         engine2.close()
+
+
+THIRD_MORNING = datetime(2026, 11, 5, 8, 0, tzinfo=MSK)
+FOURTH_CLOSE = datetime(2026, 11, 4, 18, 0, tzinfo=MSK)
+
+
+class _MixedDays:
+    def __init__(self) -> None:
+        self.n = 0
+
+    def complete(self, prompt: str) -> str:
+        del prompt
+        self.n += 1
+        if self.n == 1:
+            return _json(reasoning="Первый день поднимаю маржу.")
+        if self.n == 2:
+            return ""
+        raise DailyAgentError("ошибка API (503)")
+
+
+def test_chart_payload_keeps_flat_days_and_marks_api_errors(scenario: Scenario, tmp_path: Path) -> None:
+    engine, sim = _world(scenario, tmp_path, _MixedDays())
+    try:
+        sim.run_until(THIRD_MORNING)
+        page = build_company(sim, "ТК1")
+        assert page is not None
+        rows = page["parameter_journal"]
+        assert [row["sim_date"] for row in rows] == ["02.11.2026", "03.11.2026", "04.11.2026"]
+        assert [row["outcome"] for row in rows] == ["applied", "unchanged", "api_error"]
+        assert [row["outcome_label"] for row in rows] == ["применено", "без изменений", "ошибка API"]
+        assert rows[1]["reason"] == "пустой ответ"
+        assert rows[2]["reason"] == "ошибка API (503)"
+        assert rows[0]["seen"] == day_facts(sim, CLOSE, "ТК1").public()
+        assert rows[1]["seen"] == day_facts(sim, NEXT_CLOSE, "ТК1").public()
+        assert rows[2]["seen"] == day_facts(sim, FOURTH_CLOSE, "ТК1").public()
+        for row in rows:
+            assert set(row["seen"]) == {"profit_rub", "deals", "empty_km", "idle_hours"}
+        home = [next(change for change in row["changes"] if change["key"] == "home_direction_margin") for row in rows]
+        assert home[0]["before"] == 4 and home[0]["after"] == 6
+        assert home[1]["before"] == home[1]["after"] == 6
+        assert home[2]["before"] == home[2]["after"] == 6
+        chart = page["parameter_chart"]
+        assert chart == parameter_chart(list(sim.parameter_journal))
+        assert chart["dates"] == ["02.11.2026", "03.11.2026", "04.11.2026"]
+        assert [item["key"] for item in chart["series"]] == [
+            "home_direction_margin",
+            "idle_margin_discount",
+            "chain_surcharge",
+            "round_trip_margin_pct",
+            "concession_step",
+        ]
+        series = chart["series"][0]
+        assert series["label"] == "маржа направления домой"
+        assert [point["flat"] for point in series["points"]] == [False, True, True]
+        assert [point["error"] for point in series["points"]] == [False, False, True]
+        assert [point["outcome"] for point in series["points"]] == ["applied", "unchanged", "api_error"]
+        assert [point["value"] for point in series["points"]] == [6, 6, 6]
+        other = build_company(sim, "ТК2")
+        assert other is not None and other["parameter_chart"] == {"dates": [], "series": []}
+        assert other["daily_call"] is None
+    finally:
+        engine.close()
+
+
+class _Hold:
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def complete(self, prompt: str) -> str:
+        del prompt
+        self.started.set()
+        assert self.release.wait(30)
+        return _json()
+
+
+def test_snapshot_shows_the_daily_call_while_the_model_works(tmp_path: Path) -> None:
+    hold = _Hold()
+    session = LiveSession(tmp_path / "live.sqlite", seed=4)
+    session.sim.daily_agent = DailyParameterAgent(hold, timeout_s=60)
+    idle = session.snapshot()
+    assert idle["daily_call"] is None
+    worker = threading.Thread(target=lambda: session.tick(600), name="daily-call-test")
+    worker.start()
+    try:
+        assert hold.started.wait(30)
+        snap = session.snapshot()
+        assert snap["daily_call"] == {"company_id": "ТК1", "sim_date": "02.11.2026"}
+        assert snap["clock"]["sim_now"].startswith("2026-11-02T18:00:00")
+        assert snap["clock"]["paused"] is False
+        page = session.company("ТК1")
+        assert page is not None
+        assert page["daily_call"] == snap["daily_call"]
+        assert page["clock"]["sim_now"].startswith("2026-11-02T18:00:00")
+        assert session._daily_announced is True
+        hold.release.set()
+        worker.join(40)
+        assert not worker.is_alive()
+        done = session.snapshot()
+        assert done["daily_call"] is None
+        assert done["clock"]["sim_now"].startswith("2026-11-03T08:00:00")
+        assert session.take_daily_announced() is True
+        finished = session.company("ТК1")
+        assert finished is not None
+        assert finished["daily_call"] is None
+        assert finished["parameter_journal"][0]["outcome"] == "applied"
+        assert finished["parameter_journal"][0]["sim_date"] == "02.11.2026"
+    finally:
+        hold.release.set()
+        worker.join(5)
+        session.close()

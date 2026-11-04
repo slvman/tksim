@@ -112,6 +112,7 @@ function renderAll() {
   const clock = payload.clock;
   clockEl.textContent = `${when(clock.sim_now)} · ×${clock.accel}${clock.paused ? " · пауза" : ""}`;
   clockEl.dateTime = clock.sim_now;
+  renderDailyCall();
 
   trucksEl.replaceChildren(
     ...payload.trucks.map((truck) => {
@@ -268,15 +269,148 @@ function formatParam(value) {
   return number.toLocaleString("ru-RU", { maximumFractionDigits: 4 });
 }
 
+function renderDailyCall() {
+  const call = payload && payload.daily_call;
+  for (const box of document.querySelectorAll(".daily-call")) {
+    box.hidden = !call;
+    const text = box.querySelector(".daily-call-text");
+    if (!call || !text) continue;
+    const date = call.sim_date ? ` ${call.sim_date}` : "";
+    text.textContent = `Модель анализирует день${date}…`;
+  }
+}
+
+function outcomeOf(row) {
+  if (row.outcome) return row.outcome;
+  if (!row.unchanged) return "applied";
+  const reason = row.reason || "";
+  if (reason.startsWith("ошибка API") || reason.startsWith("нет ключа")) return "api_error";
+  return "unchanged";
+}
+
+function outcomeLabel(row) {
+  if (row.outcome_label) return row.outcome_label;
+  const outcome = outcomeOf(row);
+  if (outcome === "applied") return "применено";
+  if (outcome === "api_error") return "ошибка API";
+  return "без изменений";
+}
+
+function seenText(seen) {
+  const facts = seen || {};
+  const idle = Number(facts.idle_hours);
+  const idleText = Number.isFinite(idle) ? idle.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) : "—";
+  return `Видела: прибыль ${money(facts.profit_rub)} ₽, сделки ${facts.deals ?? "—"}, порожние ${facts.empty_km ?? "—"} км, простой ${idleText} ч`;
+}
+
+const PARAM_COLORS = ["#f0b429", "#7dcea0", "#85c1e9", "#f5b7b1", "#d2b4de"];
+const SVG_NS = "http://www.w3.org/2000/svg";
+const openParamDays = new Set();
+
+function renderParameterChart() {
+  const host = document.querySelector("#parameter-chart");
+  if (!host) return;
+  const chart = payload.parameter_chart || { dates: [], series: [] };
+  const dates = chart.dates || [];
+  const series = chart.series || [];
+  if (!dates.length || !series.length) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const width = 240;
+  const height = 36;
+  const pad = 5;
+  const table = document.createElement("table");
+  table.className = "param-sparks";
+  const caption = document.createElement("caption");
+  caption.textContent = "Пять параметров по дням. Ровная линия — число не менялось. Красная точка — ошибка API.";
+  table.append(caption);
+  series.forEach((item, index) => {
+    const row = document.createElement("tr");
+    const labelCell = document.createElement("th");
+    labelCell.scope = "row";
+    labelCell.textContent = item.label;
+    row.append(labelCell);
+    const spark = document.createElement("td");
+    spark.append(sparkline(item.points || [], PARAM_COLORS[index % PARAM_COLORS.length], width, height, pad));
+    row.append(spark);
+    table.append(row);
+  });
+  const axis = document.createElement("tr");
+  const axisLabel = document.createElement("th");
+  axisLabel.scope = "row";
+  axisLabel.textContent = "Дата";
+  axis.append(axisLabel);
+  const axisCell = document.createElement("td");
+  const datesRow = document.createElement("div");
+  datesRow.className = "param-dates";
+  for (const date of dates) {
+    const mark = document.createElement("span");
+    mark.textContent = String(date).slice(0, 5);
+    mark.title = date;
+    datesRow.append(mark);
+  }
+  axisCell.append(datesRow);
+  axis.append(axisCell);
+  table.append(axis);
+  host.replaceChildren(table);
+}
+
+function sparkline(points, color, width, height, pad) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("role", "img");
+  const values = points.map((point) => Number(point.value));
+  let min = Math.min(...values);
+  let max = Math.max(...values);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    min = 0;
+    max = 1;
+  }
+  if (min === max) {
+    min -= 1;
+    max += 1;
+  }
+  const xAt = (index) => {
+    if (points.length <= 1) return width / 2;
+    return pad + (index * (width - pad * 2)) / (points.length - 1);
+  };
+  const yAt = (value) => pad + ((max - value) * (height - pad * 2)) / (max - min);
+  const path = document.createElementNS(SVG_NS, "path");
+  const drawn = points.length === 1
+    ? [`M${pad},${yAt(Number(points[0].value)).toFixed(1)}`, `L${width - pad},${yAt(Number(points[0].value)).toFixed(1)}`]
+    : points.map((point, index) => `${index ? "L" : "M"}${xAt(index).toFixed(1)},${yAt(Number(point.value)).toFixed(1)}`);
+  path.setAttribute("d", drawn.join(" "));
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", color);
+  path.setAttribute("stroke-width", "1.6");
+  svg.append(path);
+  for (const [index, point] of points.entries()) {
+    if (!point.error) continue;
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", xAt(index).toFixed(1));
+    dot.setAttribute("cy", yAt(Number(point.value)).toFixed(1));
+    dot.setAttribute("r", "3.2");
+    dot.setAttribute("fill", "#e45756");
+    svg.append(dot);
+  }
+  return svg;
+}
+
 function renderParameterJournal() {
   const block = document.querySelector("#parameter-journal-block");
   const list = document.querySelector("#parameter-journal");
+  renderDailyCall();
   if (!payload.daily_agent) {
     block.hidden = true;
     return;
   }
   block.hidden = false;
   const rows = payload.parameter_journal || [];
+  if (unchanged("parameter-journal", rows)) return;
+  renderParameterChart();
   if (!rows.length) {
     const empty = document.createElement("li");
     empty.className = "param-day";
@@ -284,20 +418,40 @@ function renderParameterJournal() {
     list.replaceChildren(empty);
     return;
   }
+  const previous = new Set([...list.querySelectorAll("details")].map((node) => node.dataset.date));
+  if (previous.size) {
+    openParamDays.clear();
+    for (const node of list.querySelectorAll("details")) {
+      if (node.open) openParamDays.add(node.dataset.date || "");
+    }
+  }
+  const newest = rows[rows.length - 1].sim_date;
+  if (!previous.has(newest)) openParamDays.add(newest);
   list.replaceChildren(
     ...rows.map((row) => {
       const item = document.createElement("li");
       item.className = "param-day";
-      const date = document.createElement("div");
+      const details = document.createElement("details");
+      details.dataset.date = row.sim_date;
+      details.open = openParamDays.has(row.sim_date);
+      const summary = document.createElement("summary");
+      const date = document.createElement("span");
       date.className = "param-date";
       date.textContent = row.sim_date;
-      item.append(date);
-      if (row.unchanged) {
-        const note = document.createElement("p");
-        note.className = "param-note";
-        note.textContent = `без изменений. ${row.reason || row.reasoning || ""}`;
-        item.append(note);
-      }
+      const outcome = document.createElement("span");
+      const kind = outcomeOf(row);
+      outcome.className = `param-outcome is-${kind}`;
+      outcome.textContent = outcomeLabel(row);
+      summary.append(date, outcome);
+      details.append(summary);
+      const seen = document.createElement("p");
+      seen.className = "param-note";
+      seen.textContent = seenText(row.seen);
+      details.append(seen);
+      const note = document.createElement("p");
+      note.className = "param-note";
+      note.textContent = kind === "applied" ? (row.reasoning || "") : (row.reason || row.reasoning || "");
+      details.append(note);
       const changes = document.createElement("ul");
       changes.className = "param-changes";
       for (const change of row.changes || []) {
@@ -305,11 +459,8 @@ function renderParameterJournal() {
         line.textContent = `${change.label}: ${formatParam(change.before)} → ${formatParam(change.after)}`;
         changes.append(line);
       }
-      item.append(changes);
-      const reasoning = document.createElement("p");
-      reasoning.className = "param-note";
-      reasoning.textContent = row.reasoning || "";
-      item.append(reasoning);
+      details.append(changes);
+      item.append(details);
       return item;
     }),
   );

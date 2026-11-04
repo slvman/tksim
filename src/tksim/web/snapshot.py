@@ -162,6 +162,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         "free_by_city": free,
         "open_cargos_by_city": open_by_city,
         "trips": _trip_rows(sim, now),
+        "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
     }
 
 

@@ -176,8 +176,20 @@ function movementElapsed(startMs, endMs) {
 function simNowMs() {
   if (!state) return Date.now();
   const anchor = Date.parse(state.clock.sim_now);
-  if (state.clock.paused) return anchor;
+  // Пока модель отвечает, часы симуляции стоят на 18:00, браузер их не дорисовывает.
+  if (state.clock.paused || state.daily_call) return anchor;
   return addWorkMs(anchor, (performance.now() - anchorPerf) * state.clock.accel);
+}
+
+function renderDailyCall() {
+  const call = state && state.daily_call;
+  for (const box of document.querySelectorAll(".daily-call")) {
+    box.hidden = !call;
+    const text = box.querySelector(".daily-call-text");
+    if (!call || !text) continue;
+    const date = call.sim_date ? ` ${call.sim_date}` : "";
+    text.textContent = `Модель анализирует день${date}…`;
+  }
 }
 
 function cityOf(code) {
@@ -784,6 +796,7 @@ function renderClock() {
   const pause = state.clock.paused ? " · пауза" : "";
   clockEl.textContent = `${when(simNowMs())} · ×${state.clock.accel}${pause}`;
   clockEl.dateTime = state.clock.sim_now;
+  renderDailyCall();
 }
 
 function isMoving(truck, nowMs) {

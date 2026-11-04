@@ -93,6 +93,9 @@ class WorldSim:
         self.price_raises: list[PriceRaise] = []
         self.daily_agent = daily_agent
         self.parameter_journal: list[ParameterDay] = []
+        # Пока дневной агент ждёт сеть: {company_id, sim_date}. Снимок отдаёт это в браузер.
+        self.daily_call: dict[str, str] | None = None
+        self.during_daily_call: Callable[[Callable[[], str]], str] | None = None
         self.ledger: list[LedgerEntry] = []
         self._ledger_seq = 0
         self._fixed_days: set[tuple[str, int, int, int]] = set()
