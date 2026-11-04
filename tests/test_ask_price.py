@@ -76,6 +76,31 @@ def test_ask_price_then_accept_carrier_quote_and_close_deal(engine: WorldEngine)
     engine.audit()
 
 
+def test_release_after_deal_does_not_withdraw_a_price_request(engine: WorldEngine) -> None:
+    """Груз ушёл другому: «Снимаю» только там, где уже была ставка экспедитора.
+
+    Диалог из запроса цены и ответа ТК закрывается без реплики снятия.
+    """
+    sim, cargo = _sim(engine, price=12_500, carriers=("ТК1", "ТК2"))
+    sim._forwarders()
+    sim._carriers()
+    quoted = [
+        offer
+        for offer in sim.offers.values()
+        if offer.cargo_id == cargo.cargo_id and offer.ask_price and offer.state == "quoted"
+    ]
+    assert {offer.carrier_id for offer in quoted} == {"ТК1", "ТК2"}
+
+    sim._release_others(cargo.cargo_id, keep=None)
+
+    for offer in quoted:
+        assert offer.state == "released"
+        dialog = _dialog(sim, offer.conversation_id or "")
+        assert [row[0] for row in dialog] == ["ask_price", "quote"]
+        assert all("Снимаю" not in row[2] for row in dialog)
+        assert sim.bus.conversations[offer.conversation_id or ""].open is False
+
+
 def test_ask_price_then_forwarder_sends_its_maximum_when_quote_is_too_high(engine: WorldEngine) -> None:
     """Ставка ТК выше потолка — экспедитор шлёт свой максимум (пол маржи), дальше прежние правила."""
     sim, cargo = _sim(engine, price=10_000)
