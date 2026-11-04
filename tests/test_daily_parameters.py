@@ -2,20 +2,38 @@
 
 from __future__ import annotations
 
+import io
 import json
 import time
+import urllib.error
+import urllib.request
 from dataclasses import replace
 from datetime import datetime, timedelta
+from email.message import Message
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from test_phase1_sim import _cargo
 from tksim.agents.daily import (
+    _OMITTED_REQUEST_KEYS,
+    API_KEY_ENV,
+    API_URL,
     DAILY_COMPANY,
+    DEFAULT_HISTORY_DAYS,
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_MODEL,
+    DEFAULT_RETRIES,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT_S,
+    HISTORY_HINT,
     ISOLATION,
+    SYSTEM_PROMPT,
     DailyAgentError,
+    DailyCallConfig,
     DailyParameterAgent,
+    OpenAIParameterClient,
     apply_tuning,
     build_prompt,
     company_view,
@@ -87,7 +105,7 @@ def _world(
     tmp_path: Path,
     client: Script | Sleeper | Boom,
     *,
-    timeout_s: float = 30.0,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> tuple[WorldEngine, WorldSim]:
     engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "day.sqlite", run_id="day")
     sim = WorldSim(
@@ -261,6 +279,8 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         "sim_date",
         "objective",
         "isolation",
+        "history",
+        "decisions",
         "parameters",
         "money",
         "fleet",
@@ -269,6 +289,19 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         "deals",
         "dialogs",
     }
+    assert view["history"]
+    day_keys = {
+        "sim_date",
+        "profit_rub",
+        "revenue_rub",
+        "loaded_km",
+        "empty_km",
+        "idle_hours",
+        "deals",
+        "parameters",
+    }
+    assert all(set(day) == day_keys for day in view["history"])
+    dumped_history = json.dumps({"history": view["history"], "decisions": view["decisions"]}, ensure_ascii=False)
     assert view["company_id"] == "ТК1"
     assert view["isolation"] == ISOLATION
     assert SECRET not in dumped
@@ -279,6 +312,11 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
     assert OWN_TEXT in dumped
     prompt = build_prompt(sim, engine.clock.now)
     assert ISOLATION in prompt
+    assert HISTORY_HINT in prompt
+    assert SECRET not in dumped_history
+    assert "654321" not in dumped_history
+    assert "19.75" not in dumped_history
+    assert "ТК2" not in dumped_history
     assert SECRET not in prompt
     assert "654321" not in prompt
     assert "19.75" not in prompt
@@ -288,6 +326,9 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         assert len(script.prompts) == 1
         sent = script.prompts[0]
         assert ISOLATION in sent
+        assert HISTORY_HINT in sent
+        assert '"history"' in sent
+        assert '"decisions"' in sent
         assert SECRET not in sent
         assert "654321" not in sent
         assert "19.75" not in sent
@@ -381,9 +422,21 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         page = client.get("/settings")
         assert page.status_code == 200
         assert 'data-key="agent.model"' in page.text
+        assert 'data-key="agent.temperature"' in page.text
+        assert 'data-key="agent.timeout_s"' in page.text
+        assert 'data-key="agent.max_tokens"' in page.text
+        assert 'data-key="agent.retries"' in page.text
+        assert 'data-key="agent.history_days"' in page.text
         assert "OPENAI_API_KEY" in page.text
         body = client.get("/api/settings").json()
-        assert body["agent"] == {"model": "gpt-4.1-mini"}
+        assert body["agent"] == {
+            "model": DEFAULT_MODEL,
+            "temperature": DEFAULT_TEMPERATURE,
+            "timeout_s": DEFAULT_TIMEOUT_S,
+            "max_tokens": DEFAULT_MAX_TOKENS,
+            "retries": DEFAULT_RETRIES,
+            "history_days": DEFAULT_HISTORY_DAYS,
+        }
         body["agent"]["model"] = "gpt-test-model"
         saved = client.post("/api/settings", json=body)
         assert saved.status_code == 200
@@ -393,7 +446,14 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         del bare["agent"]
         fallback = client.post("/api/settings", json=bare)
         assert fallback.status_code == 200
-        assert fallback.json()["agent"]["model"] == "gpt-4.1-mini"
+        assert fallback.json()["agent"] == {
+            "model": DEFAULT_MODEL,
+            "temperature": DEFAULT_TEMPERATURE,
+            "timeout_s": DEFAULT_TIMEOUT_S,
+            "max_tokens": DEFAULT_MAX_TOKENS,
+            "retries": DEFAULT_RETRIES,
+            "history_days": DEFAULT_HISTORY_DAYS,
+        }
         blank = json.loads(json.dumps(fallback.json()))
         blank["agent"]["model"] = " "
         assert client.post("/api/settings", json=blank).status_code == 422
@@ -404,3 +464,181 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert "parameter_journal" in script
         assert "без изменений" in script
         assert "→" in script
+        body["agent"]["retries"] = 2
+        assert client.post("/api/settings", json=body).status_code == 422
+
+
+def _openai_message(content: str) -> str:
+    return json.dumps({"choices": [{"message": {"content": content}}]})
+
+
+class _HTTP:
+    def __init__(self, text: str) -> None:
+        self._raw = text.encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _HTTP:
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(API_URL, code, "err", Message(), io.BytesIO(b""))
+
+
+def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[dict[str, object], float]] = []
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 0) -> _HTTP:
+        assert request.data is not None
+        body = json.loads(request.data.decode("utf-8"))
+        calls.append((body, timeout))
+        return _HTTP(_openai_message("не json"))
+
+    monkeypatch.setenv(API_KEY_ENV, "sk-test")
+    monkeypatch.setattr("tksim.agents.daily.urllib.request.urlopen", fake_urlopen)
+    client = OpenAIParameterClient(config=DailyCallConfig())
+    assert client.config() == DailyCallConfig(
+        model=DEFAULT_MODEL,
+        temperature=DEFAULT_TEMPERATURE,
+        timeout_s=DEFAULT_TIMEOUT_S,
+        max_tokens=DEFAULT_MAX_TOKENS,
+        retries=DEFAULT_RETRIES,
+        history_days=DEFAULT_HISTORY_DAYS,
+    )
+    text = client.complete("промпт")
+    assert text == "не json"
+    assert len(calls) == 1
+    body, timeout = calls[0]
+    assert timeout == DEFAULT_TIMEOUT_S
+    assert body["model"] == DEFAULT_MODEL
+    assert body["temperature"] == DEFAULT_TEMPERATURE
+    assert body["max_tokens"] == DEFAULT_MAX_TOKENS
+    assert body["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert body["messages"][1]["content"] == "промпт"
+    schema = body["response_format"]
+    assert schema["type"] == "json_schema"
+    assert schema["json_schema"]["strict"] is True
+    assert schema["json_schema"]["schema"]["required"] == [
+        "home_direction_margin",
+        "idle_margin_discount",
+        "chain_surcharge",
+        "round_trip_margin_pct",
+        "concession_step",
+        "reasoning",
+    ]
+    for key in _OMITTED_REQUEST_KEYS:
+        assert key not in body
+    parsed = parse_patch(text)
+    assert parsed == "неверная форма ответа"
+
+
+def test_openai_client_retries_once_on_429_not_on_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 0) -> _HTTP:
+        del request, timeout
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise _http_error(429)
+        return _HTTP(_openai_message(_json()))
+
+    monkeypatch.setenv(API_KEY_ENV, "sk-test")
+    monkeypatch.setattr("tksim.agents.daily.urllib.request.urlopen", fake_urlopen)
+    client = OpenAIParameterClient(config=DailyCallConfig())
+    assert json.loads(client.complete("п"))["home_direction_margin"] == 6
+    assert calls == [1, 2]
+
+    calls.clear()
+
+    def once(request: urllib.request.Request, timeout: float = 0) -> _HTTP:
+        del request, timeout
+        calls.append(1)
+        raise _http_error(400)
+
+    monkeypatch.setattr("tksim.agents.daily.urllib.request.urlopen", once)
+    try:
+        client.complete("п")
+    except DailyAgentError as exc:
+        assert "400" in str(exc)
+    else:
+        raise AssertionError("400 must fail")
+    assert calls == [1]
+
+
+def test_live_session_wires_call_settings_into_the_client(tmp_path: Path) -> None:
+    session = LiveSession(tmp_path / "live.sqlite", seed=4)
+    try:
+        assert session.sim.daily_agent is not None
+        client = session.sim.daily_agent._client
+        assert isinstance(client, OpenAIParameterClient)
+        assert client.config() == session.system.daily_call() == DailyCallConfig()
+        assert session.sim.daily_agent.timeout_s == DailyCallConfig().wait_s()
+        assert session.sim.daily_agent.history_days == DEFAULT_HISTORY_DAYS
+    finally:
+        session.close()
+
+
+def test_history_and_decisions_are_tk1_only(scenario: Scenario, tmp_path: Path) -> None:
+    script = Script(
+        [
+            _json(reasoning="Первый день, поднимаю маржу домой."),
+            _json(home_direction_margin=7, reasoning="Второй день чуть выше."),
+        ]
+    )
+    engine, sim = _world(scenario, tmp_path, script)
+    now = engine.clock.now
+    cargo = _cargo(
+        now,
+        cargo_id="C-HIST",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        load_to=now + timedelta(days=4),
+    )
+    sim.add_cargo(cargo)
+    truck = next(item for item in engine.trucks.values() if item.company_id == "ТК1")
+    plan = plan_trip(engine, truck, cargo)
+    assert plan is not None
+    assert sim._commit(plan, kind="own_fleet", customer="ТК1", rate=None, offer_id=None)
+    try:
+        sim.run_until(SECOND)
+        first = json.loads(script.prompts[0].split("Данные ТК1:\n", 1)[1])
+        second = json.loads(script.prompts[1].split("Данные ТК1:\n", 1)[1])
+        assert [day["sim_date"] for day in first["history"]] == ["02.11.2026"]
+        assert first["decisions"] == []
+        assert first["history"][0]["parameters"]["home_direction_margin"] == 4
+        assert first["history"][0]["deals"] >= 1
+        assert [day["sim_date"] for day in second["history"]] == ["02.11.2026", "03.11.2026"]
+        assert [row["sim_date"] for row in second["decisions"]] == ["02.11.2026"]
+        change = next(item for item in second["decisions"][0]["changes"] if item["key"] == "home_direction_margin")
+        assert change["before"] == 4
+        assert change["after"] == 6
+        assert "Первый день" in second["decisions"][0]["reasoning"]
+        assert second["history"][1]["parameters"]["home_direction_margin"] == 6
+        dumped = json.dumps(second, ensure_ascii=False)
+        assert "ТК2" not in dumped
+        assert "ТК3" not in dumped
+        assert "Эксп2" not in dumped
+        short = company_view(sim, NEXT_CLOSE, history_days=1)
+        assert [day["sim_date"] for day in short["history"]] == ["03.11.2026"]
+        assert all(row["sim_date"] == "03.11.2026" for row in short["decisions"])
+    finally:
+        engine.close()
+    other = tmp_path / "other"
+    other.mkdir()
+    empty = Script(["не json", _json(reasoning="После отказа.")])
+    engine2, sim2 = _world(scenario, other, empty)
+    try:
+        sim2.run_until(SECOND)
+        later = json.loads(empty.prompts[1].split("Данные ТК1:\n", 1)[1])
+        assert later["decisions"][0]["unchanged"] is True
+        assert later["decisions"][0]["label"] == "без изменений"
+        assert later["decisions"][0]["changes"][0]["before"] == later["decisions"][0]["changes"][0]["after"]
+    finally:
+        engine2.close()

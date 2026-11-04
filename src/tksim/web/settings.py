@@ -7,12 +7,21 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, replace
 from datetime import time
 from pathlib import Path
 from typing import Any, cast
 
-from tksim.agents.daily import DEFAULT_MODEL
+from tksim.agents.daily import (
+    DEFAULT_HISTORY_DAYS,
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_MODEL,
+    DEFAULT_RETRIES,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT_S,
+    DailyCallConfig,
+)
 from tksim.scenario import START_TRUCKS, Policy, Scenario, scenario_path
 
 JOURNAL_QUERY_LIMIT = 80
@@ -54,6 +63,11 @@ class SystemSettings:
     sim_hour_seconds: int
     start_trucks: str
     daily_agent_model: str
+    daily_agent_temperature: float
+    daily_agent_timeout_s: float
+    daily_agent_max_tokens: int
+    daily_agent_retries: int
+    daily_agent_history_days: int
 
     @classmethod
     def from_scenario(cls, scenario: Scenario) -> SystemSettings:
@@ -85,6 +99,11 @@ class SystemSettings:
             sim_hour_seconds=SIM_HOUR_SECONDS,
             start_trucks=scenario.policy.start_trucks,
             daily_agent_model=DEFAULT_MODEL,
+            daily_agent_temperature=DEFAULT_TEMPERATURE,
+            daily_agent_timeout_s=DEFAULT_TIMEOUT_S,
+            daily_agent_max_tokens=DEFAULT_MAX_TOKENS,
+            daily_agent_retries=DEFAULT_RETRIES,
+            daily_agent_history_days=DEFAULT_HISTORY_DAYS,
         )
 
     @classmethod
@@ -135,11 +154,14 @@ class SystemSettings:
         start_trucks = _need(policy, "start_trucks", "Расстановка машин")
         if not isinstance(start_trucks, str) or start_trucks not in START_TRUCKS:
             raise SettingsError("Расстановка машин: нужно random или home")
-        if "agent" in data:
-            agent = _object(data, "agent", "Дневной агент")
-            daily_agent_model = _model_name(_need(agent, "model", "Модель дневного агента"))
-        else:
-            daily_agent_model = DEFAULT_MODEL
+        (
+            daily_agent_model,
+            daily_agent_temperature,
+            daily_agent_timeout_s,
+            daily_agent_max_tokens,
+            daily_agent_retries,
+            daily_agent_history_days,
+        ) = _agent_settings(data)
         return cls(
             day_start=day_start,
             day_end=day_end,
@@ -196,6 +218,21 @@ class SystemSettings:
             ),
             start_trucks=start_trucks,
             daily_agent_model=daily_agent_model,
+            daily_agent_temperature=daily_agent_temperature,
+            daily_agent_timeout_s=daily_agent_timeout_s,
+            daily_agent_max_tokens=daily_agent_max_tokens,
+            daily_agent_retries=daily_agent_retries,
+            daily_agent_history_days=daily_agent_history_days,
+        )
+
+    def daily_call(self) -> DailyCallConfig:
+        return DailyCallConfig(
+            model=self.daily_agent_model,
+            temperature=self.daily_agent_temperature,
+            timeout_s=self.daily_agent_timeout_s,
+            max_tokens=self.daily_agent_max_tokens,
+            retries=self.daily_agent_retries,
+            history_days=self.daily_agent_history_days,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -235,7 +272,14 @@ class SystemSettings:
                 "journal_cap": self.journal_cap,
             },
             "sim_hour_seconds": self.sim_hour_seconds,
-            "agent": {"model": self.daily_agent_model},
+            "agent": {
+                "model": self.daily_agent_model,
+                "temperature": self.daily_agent_temperature,
+                "timeout_s": self.daily_agent_timeout_s,
+                "max_tokens": self.daily_agent_max_tokens,
+                "retries": self.daily_agent_retries,
+                "history_days": self.daily_agent_history_days,
+            },
         }
 
 
@@ -373,6 +417,70 @@ def _model_name(value: Any) -> str:
     if not isinstance(value, str) or not value.strip() or any(char.isspace() for char in value):
         raise SettingsError("Модель дневного агента: нужно непустое имя без пробелов")
     return value.strip()
+
+
+def _temperature(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SettingsError("Температура: нужно число от 0 до 2")
+    number = float(value)
+    if not math.isfinite(number) or number < 0 or number > 2:
+        raise SettingsError("Температура: нужно число от 0 до 2")
+    return number
+
+
+def _timeout_s(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SettingsError("Таймаут вызова, секунды: нужно число больше 0")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise SettingsError("Таймаут вызова, секунды: нужно число больше 0")
+    return number
+
+
+def _retries(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value not in (0, 1):
+        raise SettingsError("Повтор вызова: нужно 0 или 1")
+    return value
+
+
+def _history_days(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 90:
+        raise SettingsError("История дней: нужно целое число от 1 до 90")
+    return value
+
+
+def _optional(row: dict[str, Any], key: str, fallback: Any, parse: Any) -> Any:
+    if key not in row:
+        return fallback
+    return parse(row[key])
+
+
+def _agent_settings(
+    data: dict[str, Any],
+) -> tuple[str, float, float, int, int, int]:
+    if "agent" not in data:
+        return (
+            DEFAULT_MODEL,
+            DEFAULT_TEMPERATURE,
+            DEFAULT_TIMEOUT_S,
+            DEFAULT_MAX_TOKENS,
+            DEFAULT_RETRIES,
+            DEFAULT_HISTORY_DAYS,
+        )
+    agent = _object(data, "agent", "Дневной агент")
+    return (
+        _model_name(_need(agent, "model", "Модель дневного агента")),
+        _optional(agent, "temperature", DEFAULT_TEMPERATURE, _temperature),
+        _optional(agent, "timeout_s", DEFAULT_TIMEOUT_S, _timeout_s),
+        _optional(
+            agent,
+            "max_tokens",
+            DEFAULT_MAX_TOKENS,
+            lambda value: _positive_int(value, "max_tokens"),
+        ),
+        _optional(agent, "retries", DEFAULT_RETRIES, _retries),
+        _optional(agent, "history_days", DEFAULT_HISTORY_DAYS, _history_days),
+    )
 
 
 def _clock(value: str) -> time:

@@ -15,24 +15,31 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
-from typing import TYPE_CHECKING, Any, Protocol
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from tksim.agents.rules import away_tail
 from tksim.ledger import daily_fixed_rub
 from tksim.money import rubles
 from tksim.scenario import TUNING_FIELDS, CarrierTuning, with_company_tuning
 from tksim.sim.planner import idle_since
-from tksim.world.clock import ensure_msk
+from tksim.world.clock import MSK, ensure_msk
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
 
 DAILY_COMPANY = "ТК1"
 DEFAULT_MODEL = "gpt-4.1-mini"
-DEFAULT_TIMEOUT_S = 30.0
+DEFAULT_TEMPERATURE = 0.3
+DEFAULT_TIMEOUT_S = 25.0
+DEFAULT_MAX_TOKENS = 800
+DEFAULT_RETRIES = 1
+DEFAULT_HISTORY_DAYS = 7
 API_URL = "https://api.openai.com/v1/chat/completions"
 API_KEY_ENV = "OPENAI_API_KEY"
+SYSTEM_PROMPT = "Отвечай только JSON по схеме. reasoning — по-русски."
+# В запрос не кладём: поток, tools, vision, seed, top_p.
+_OMITTED_REQUEST_KEYS = frozenset({"stream", "tools", "tool_choice", "seed", "top_p", "n"})
 
 PARAMETER_LABELS: dict[str, str] = {
     "home_direction_margin": "маржа направления домой",
@@ -44,12 +51,36 @@ PARAMETER_LABELS: dict[str, str] = {
 
 ISOLATION = (
     "Изоляция: ты видишь только компанию ТК1 — её сделки, маржу, порожние километры, "
-    "простой, парк, деньги, текущие пять параметров и свои диалоги. "
+    "простой, парк, деньги, текущие пять параметров, свои диалоги, историю своих дней "
+    "и свои прошлые решения по параметрам. "
     "Параметров, журналов и себестоимости других компаний в этих данных нет. "
     "О других компаниях можно судить только по диалогам ТК1."
 )
 
+HISTORY_HINT = (
+    "В данных — история последних дней ТК1: прибыль, выручка, гружёные и порожние километры, "
+    "простой, число сделок и пять параметров на утро дня. "
+    "Там же прошлые решения: было → стало и reasoning на русском, включая дни «без изменений». "
+    "Опирайся на эту историю, когда ставишь новые числа."
+)
+
 _RESPONSE_KEYS = frozenset([*TUNING_FIELDS, "reasoning"])
+
+
+@dataclass(frozen=True, slots=True)
+class DailyCallConfig:
+    """Настройки одного вызова Chat Completions. Ключ в объект не входит."""
+
+    model: str = DEFAULT_MODEL
+    temperature: float = DEFAULT_TEMPERATURE
+    timeout_s: float = DEFAULT_TIMEOUT_S
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    retries: int = DEFAULT_RETRIES
+    history_days: int = DEFAULT_HISTORY_DAYS
+
+    def wait_s(self) -> float:
+        """Сколько ждать настенные часы: попытка плюс повторы 429/5xx."""
+        return self.timeout_s * (1 + max(0, self.retries))
 
 
 class DailyAgentError(Exception):
@@ -161,7 +192,172 @@ def parse_patch(text: str) -> ParsedPatch | str:
     return ParsedPatch(tuning=CarrierTuning(**numbers), reasoning=reasoning.strip())
 
 
-def company_view(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_COMPANY) -> dict[str, Any]:
+def _unwrap(value: Any) -> Any:
+    return value() if callable(value) else value
+
+
+def _sim_date(day: date) -> str:
+    return day.strftime("%d.%m.%Y")
+
+
+def _parse_sim_date(text: str) -> date:
+    return datetime.strptime(text, "%d.%m.%Y").date()
+
+
+def _history_dates(sim: WorldSim, closed_at: datetime, history_days: int) -> list[date]:
+    end = ensure_msk(closed_at).date()
+    start = sim.engine.clock.start.date()
+    if history_days <= 0 or end < start:
+        return []
+    first = end - timedelta(days=history_days - 1)
+    if first < start:
+        first = start
+    days: list[date] = []
+    cursor = first
+    while cursor <= end:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    return days
+
+
+def _day_window(sim: WorldSim, day: date) -> tuple[datetime, datetime]:
+    scenario = sim.engine.scenario
+    opening = datetime.combine(day, scenario.day_start, tzinfo=MSK)
+    close = datetime.combine(day, scenario.day_end, tzinfo=MSK)
+    return opening, close
+
+
+def _km_share(
+    sim: WorldSim,
+    start: datetime,
+    end: datetime,
+    opening: datetime,
+    close: datetime,
+    total_km: int,
+) -> float:
+    if total_km <= 0:
+        return 0.0
+    whole = sim._elapsed(start, end)
+    left = start if start > opening else opening
+    right = end if end < close else close
+    part = sim._elapsed(left, right) if right > left else 0
+    if whole <= 0:
+        return float(total_km) if opening <= start < close else 0.0
+    return total_km * part / whole
+
+
+def _params_at_start(day: date, journal: list[ParameterDay], live: CarrierTuning) -> dict[str, float]:
+    previous: ParameterDay | None = None
+    same: ParameterDay | None = None
+    for row in journal:
+        try:
+            row_day = _parse_sim_date(row.sim_date)
+        except ValueError:
+            continue
+        if row_day < day:
+            previous = row
+        elif row_day == day and same is None:
+            same = row
+    if previous is not None:
+        return previous.after.as_dict()
+    if same is not None:
+        return same.before.as_dict()
+    return live.as_dict()
+
+
+def _decision_payload(row: ParameterDay) -> dict[str, Any]:
+    return {
+        "sim_date": row.sim_date,
+        "unchanged": row.unchanged,
+        "label": "без изменений" if row.unchanged else "изменены",
+        "reasoning": row.reasoning,
+        "changes": [
+            {
+                "key": key,
+                "label": PARAMETER_LABELS[key],
+                "before": float(getattr(row.before, key)),
+                "after": float(getattr(row.after, key)),
+            }
+            for key in TUNING_FIELDS
+        ],
+    }
+
+
+def daily_history(
+    sim: WorldSim,
+    closed_at: datetime,
+    *,
+    company_id: str = DAILY_COMPANY,
+    history_days: int = DEFAULT_HISTORY_DAYS,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Дни и прошлые решения только этой компании. Чужие поля не входят."""
+    live = sim._company(company_id).tuning
+    opening_days = _history_dates(sim, closed_at, history_days)
+    window = {_sim_date(day) for day in opening_days}
+    history: list[dict[str, Any]] = []
+    for day in opening_days:
+        opening, close = _day_window(sim, day)
+        day_len = sim._elapsed(opening, close)
+        idle = 0.0
+        for truck in sim.engine.trucks.values():
+            if truck.company_id != company_id:
+                continue
+            busy = 0
+            for binding in truck.bindings:
+                left = binding.start if binding.start > opening else opening
+                right = binding.end if binding.end < close else close
+                if right > left:
+                    busy += sim._elapsed(left, right)
+            idle += max(0, day_len - busy) / 3600
+        loaded = 0.0
+        empty = 0.0
+        for plan in sim.plans.values():
+            owner = sim.engine.trucks.get(plan.truck_id)
+            if owner is None or owner.company_id != company_id:
+                continue
+            empty += _km_share(sim, plan.depart_at, plan.arrive_pickup, opening, close, plan.deadhead_km)
+            loaded += _km_share(sim, plan.load_end, plan.arrive_dest, opening, close, plan.loaded_km)
+        revenue = 0
+        profit = 0
+        for entry in sim.ledger:
+            if entry.company_id != company_id or entry.sim_at is None:
+                continue
+            if ensure_msk(entry.sim_at).date() != day:
+                continue
+            revenue += entry.revenue_rub
+            profit += entry.profit_rub
+        deals = sum(
+            1
+            for deal in sim.deals.values()
+            if deal.carrier_id == company_id and ensure_msk(deal.created_at).date() == day
+        )
+        history.append(
+            {
+                "sim_date": _sim_date(day),
+                "profit_rub": profit,
+                "revenue_rub": revenue,
+                "loaded_km": int(round(loaded)),
+                "empty_km": int(round(empty)),
+                "idle_hours": round(idle, 3),
+                "deals": deals,
+                "parameters": _params_at_start(day, sim.parameter_journal, live),
+            }
+        )
+    decisions: list[dict[str, Any]] = []
+    for row in sim.parameter_journal:
+        if row.company_id != company_id or row.sim_date not in window:
+            continue
+        decisions.append(_decision_payload(row))
+    return history, decisions
+
+
+def company_view(
+    sim: WorldSim,
+    closed_at: datetime,
+    *,
+    company_id: str = DAILY_COMPANY,
+    history_days: int = DEFAULT_HISTORY_DAYS,
+) -> dict[str, Any]:
     """Только то, что видит эта компания. Чужие параметры, журналы и себестоимость не входят."""
     company = sim._company(company_id)
     closed = ensure_msk(closed_at)
@@ -261,6 +457,7 @@ def company_view(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_
         day_cost += entry.cost_rub
         day_profit += entry.profit_rub
     fixed_day = daily_fixed_rub(company.fixed_cost_rub_per_month, closed.year, closed.month)
+    days, decisions = daily_history(sim, closed_at, company_id=company_id, history_days=history_days)
     return {
         "company_id": company_id,
         "sim_date": closed.strftime("%d.%m.%Y"),
@@ -269,6 +466,8 @@ def company_view(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_
             "минус себестоимость порожнего пробега минус дневная доля месячных фиксированных расходов."
         ),
         "isolation": ISOLATION,
+        "history": days,
+        "decisions": decisions,
         "parameters": company.tuning.as_dict(),
         "money": {
             "earned_rub": sim.earned_profit(company_id),
@@ -289,9 +488,15 @@ def company_view(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_
     }
 
 
-def build_prompt(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_COMPANY) -> str:
+def build_prompt(
+    sim: WorldSim,
+    closed_at: datetime,
+    *,
+    company_id: str = DAILY_COMPANY,
+    history_days: int = DEFAULT_HISTORY_DAYS,
+) -> str:
     payload = json.dumps(
-        company_view(sim, closed_at, company_id=company_id),
+        company_view(sim, closed_at, company_id=company_id, history_days=history_days),
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -302,6 +507,7 @@ def build_prompt(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_
         "Ты не назначаешь ставки, не выбираешь машины и не двигаешь рейсы. "
         "Торги, бронирование, часы и себестоимость считает симуляция.\n"
         f"{ISOLATION}\n"
+        f"{HISTORY_HINT}\n"
         "Верни JSON ровно с пятью числами и строкой reasoning на русском. "
         "Все пять чисел обязательны, даже если число не меняется. "
         "Ограничений min/max нет. reasoning объясняет всю логику целиком.\n"
@@ -324,46 +530,70 @@ def build_prompt(sim: WorldSim, closed_at: datetime, *, company_id: str = DAILY_
     )
 
 
+def _response_format() -> dict[str, Any]:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "tk1_daily_parameters",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "home_direction_margin": {"type": "number"},
+                    "idle_margin_discount": {"type": "number"},
+                    "chain_surcharge": {"type": "number"},
+                    "round_trip_margin_pct": {"type": "number"},
+                    "concession_step": {"type": "number"},
+                    "reasoning": {"type": "string"},
+                },
+                "required": [*TUNING_FIELDS, "reasoning"],
+            },
+        },
+    }
+
+
+def _retriable(code: int) -> bool:
+    return code == 429 or 500 <= code <= 599
+
+
 class OpenAIParameterClient:
     """Chat Completions. Ключ только из окружения, в журнал и в репозиторий не пишется."""
 
-    def __init__(self, *, model: str | Callable[[], str], timeout_s: float = DEFAULT_TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        *,
+        config: DailyCallConfig | Callable[[], DailyCallConfig] | None = None,
+        model: str | Callable[[], str] | None = None,
+        timeout_s: float | None = None,
+    ) -> None:
+        self._config = config
         self._model = model
-        self.timeout_s = timeout_s
+        self._timeout_s = timeout_s
+
+    def config(self) -> DailyCallConfig:
+        if self._config is not None:
+            return cast(DailyCallConfig, _unwrap(self._config))
+        model = DEFAULT_MODEL if self._model is None else cast(str, _unwrap(self._model))
+        timeout_s = DEFAULT_TIMEOUT_S if self._timeout_s is None else self._timeout_s
+        return DailyCallConfig(model=model, timeout_s=timeout_s)
 
     def complete(self, prompt: str) -> str:
         key = os.environ.get(API_KEY_ENV, "").strip()
         if not key:
             raise DailyAgentError(f"нет ключа {API_KEY_ENV}")
-        model = self._model() if not isinstance(self._model, str) else self._model
-        if not isinstance(model, str) or not model.strip():
+        cfg = self.config()
+        if not isinstance(cfg.model, str) or not cfg.model.strip():
             raise DailyAgentError("не задано имя модели")
         body = {
-            "model": model,
+            "model": cfg.model,
             "messages": [
-                {"role": "system", "content": "Отвечай только JSON по схеме. reasoning — по-русски."},
+                {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "tk1_daily_parameters",
-                    "strict": True,
-                    "schema": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "properties": {
-                            "home_direction_margin": {"type": "number"},
-                            "idle_margin_discount": {"type": "number"},
-                            "chain_surcharge": {"type": "number"},
-                            "round_trip_margin_pct": {"type": "number"},
-                            "concession_step": {"type": "number"},
-                            "reasoning": {"type": "string"},
-                        },
-                        "required": [*TUNING_FIELDS, "reasoning"],
-                    },
-                },
-            },
+            "temperature": cfg.temperature,
+            "max_tokens": cfg.max_tokens,
+            "response_format": _response_format(),
         }
         request = urllib.request.Request(
             API_URL,
@@ -371,18 +601,30 @@ class OpenAIParameterClient:
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
-                raw = response.read().decode("utf-8")
-        except TimeoutError as exc:
-            raise DailyAgentError("таймаут") from exc
-        except urllib.error.HTTPError as exc:
-            raise DailyAgentError(f"ошибка API ({exc.code})") from exc
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, TimeoutError):
+        attempts = 1 + max(0, cfg.retries)
+        last: DailyAgentError | None = None
+        for attempt in range(attempts):
+            try:
+                with urllib.request.urlopen(request, timeout=cfg.timeout_s) as response:
+                    return _message_text(response.read().decode("utf-8"))
+            except TimeoutError as exc:
                 raise DailyAgentError("таймаут") from exc
-            raise DailyAgentError("ошибка API") from exc
-        return _message_text(raw)
+            except urllib.error.HTTPError as exc:
+                try:
+                    exc.read()
+                except Exception:
+                    pass
+                last = DailyAgentError(f"ошибка API ({exc.code})")
+                last.__cause__ = exc
+                if _retriable(exc.code) and attempt + 1 < attempts:
+                    continue
+                raise last from exc
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError):
+                    raise DailyAgentError("таймаут") from exc
+                raise DailyAgentError("ошибка API") from exc
+        assert last is not None
+        raise last
 
 
 def _message_text(raw: str) -> str:
@@ -418,12 +660,22 @@ class DailyParameterAgent:
         client: ParameterClient,
         *,
         company_id: str = DAILY_COMPANY,
-        timeout_s: float = DEFAULT_TIMEOUT_S,
+        timeout_s: float | Callable[[], float] = DEFAULT_TIMEOUT_S,
+        history_days: int | Callable[[], int] = DEFAULT_HISTORY_DAYS,
     ) -> None:
         self._client = client
         self.company_id = company_id
-        self.timeout_s = timeout_s
+        self._timeout_s = timeout_s
+        self._history_days = history_days
         self._seq = 0
+
+    @property
+    def timeout_s(self) -> float:
+        return float(_unwrap(self._timeout_s))
+
+    @property
+    def history_days(self) -> int:
+        return int(_unwrap(self._history_days))
 
     def propose(self, sim: WorldSim, closed_at: datetime) -> CarrierTuning | None:
         """Спросить модель, записать строку журнала. Новые числа вернуть, не применяя их.
@@ -439,7 +691,14 @@ class DailyParameterAgent:
             self._record(sim, closed_at, before, before, reasoning="дневной агент только у ТК", unchanged=True)
             return None
         try:
-            raw = self._complete(build_prompt(sim, closed_at, company_id=self.company_id))
+            raw = self._complete(
+                build_prompt(
+                    sim,
+                    closed_at,
+                    company_id=self.company_id,
+                    history_days=self.history_days,
+                )
+            )
         except DailyAgentError as exc:
             self._record(sim, closed_at, before, before, reasoning=str(exc), unchanged=True)
             return None
