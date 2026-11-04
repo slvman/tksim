@@ -372,42 +372,60 @@ function renderParameterChart() {
 
 function sparkline(points, color, width, height, pad) {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("role", "img");
-  const values = points.map((point) => Number(point.value));
-  let min = Math.min(...values);
-  let max = Math.max(...values);
-  if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    min = 0;
-    max = 1;
-  }
-  if (min === max) {
-    min -= 1;
-    max += 1;
-  }
-  const xAt = (index) => {
-    if (points.length <= 1) return width / 2;
-    return pad + (index * (width - pad * 2)) / (points.length - 1);
+  const paint = (pixelWidth) => {
+    const box = Math.max(pixelWidth, pad * 2 + 1);
+    svg.replaceChildren();
+    svg.setAttribute("viewBox", `0 0 ${box} ${height}`);
+    const values = points.map((point) => Number(point.value));
+    let min = Math.min(...values);
+    let max = Math.max(...values);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      min = 0;
+      max = 1;
+    }
+    if (min === max) {
+      min -= 1;
+      max += 1;
+    }
+    const xAt = (index) => {
+      if (points.length <= 1) return box / 2;
+      return pad + (index * (box - pad * 2)) / (points.length - 1);
+    };
+    const yAt = (value) => pad + ((max - value) * (height - pad * 2)) / (max - min);
+    const path = document.createElementNS(SVG_NS, "path");
+    const drawn = points.length === 1
+      ? [`M${pad},${yAt(Number(points[0].value)).toFixed(1)}`, `L${box - pad},${yAt(Number(points[0].value)).toFixed(1)}`]
+      : points.map((point, index) => `${index ? "L" : "M"}${xAt(index).toFixed(1)},${yAt(Number(point.value)).toFixed(1)}`);
+    path.setAttribute("d", drawn.join(" "));
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", color);
+    path.setAttribute("stroke-width", "1.6");
+    path.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(path);
+    for (const [index, point] of points.entries()) {
+      if (!point.error) continue;
+      const dot = document.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("cx", xAt(index).toFixed(1));
+      dot.setAttribute("cy", yAt(Number(point.value)).toFixed(1));
+      dot.setAttribute("r", "3.2");
+      dot.setAttribute("fill", "#e45756");
+      svg.append(dot);
+    }
   };
-  const yAt = (value) => pad + ((max - value) * (height - pad * 2)) / (max - min);
-  const path = document.createElementNS(SVG_NS, "path");
-  const drawn = points.length === 1
-    ? [`M${pad},${yAt(Number(points[0].value)).toFixed(1)}`, `L${width - pad},${yAt(Number(points[0].value)).toFixed(1)}`]
-    : points.map((point, index) => `${index ? "L" : "M"}${xAt(index).toFixed(1)},${yAt(Number(point.value)).toFixed(1)}`);
-  path.setAttribute("d", drawn.join(" "));
-  path.setAttribute("fill", "none");
-  path.setAttribute("stroke", color);
-  path.setAttribute("stroke-width", "1.6");
-  svg.append(path);
-  for (const [index, point] of points.entries()) {
-    if (!point.error) continue;
-    const dot = document.createElementNS(SVG_NS, "circle");
-    dot.setAttribute("cx", xAt(index).toFixed(1));
-    dot.setAttribute("cy", yAt(Number(point.value)).toFixed(1));
-    dot.setAttribute("r", "3.2");
-    dot.setAttribute("fill", "#e45756");
-    svg.append(dot);
-  }
+  let drawn = 0;
+  const redraw = () => {
+    const laidOut = svg.clientWidth;
+    if (laidOut > 0 && laidOut !== drawn) {
+      drawn = laidOut;
+      paint(laidOut);
+    }
+  };
+  paint(width);
+  svg.redraw = redraw;
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(redraw).observe(svg);
+  queueMicrotask(redraw);
   return svg;
 }
 
@@ -415,6 +433,7 @@ function renderParameterJournal() {
   const block = document.querySelector("#parameter-journal-block");
   const list = document.querySelector("#parameter-journal");
   renderDailyCall();
+  document.body.classList.toggle("has-daily-params", Boolean(payload.daily_agent));
   if (!payload.daily_agent) {
     block.hidden = true;
     return;
@@ -476,6 +495,8 @@ function renderParameterJournal() {
       return item;
     }),
   );
+  const opened = list.querySelector("details[open]");
+  if (opened) opened.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 const renderSigs = new Map();
