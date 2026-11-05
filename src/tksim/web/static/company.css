@@ -142,8 +142,8 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
   margin: 0;
   padding: 0;
   overflow: auto;
-  min-height: 0;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 180px;
 }
 .param-day {
   padding: 6px 0;
@@ -164,7 +164,11 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
   list-style: none;
   font-variant-numeric: tabular-nums;
 }
-.param-chart { margin: 0 0 8px; }
+.company-page.has-daily-params .company-board {
+  grid-template-rows: repeat(4, minmax(100px, 1fr)) minmax(480px, 1.8fr) minmax(100px, 0.75fr);
+  overflow: auto;
+}
+#parameter-journal-block .param-chart { flex: 0 0 auto; margin: 0 0 8px; }
 .param-sparks {
   width: 100%;
   border-collapse: collapse;
@@ -185,7 +189,7 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
   border-top: 0;
 }
 .param-sparks th[scope="row"] { color: var(--text); white-space: nowrap; }
-.param-sparks svg { display: block; width: 100%; height: 36px; }
+.param-sparks td > svg { display: block; width: 100%; height: 36px; }
 .param-dates {
   display: flex;
   justify-content: space-between;
@@ -194,10 +198,16 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
 }
 .param-day summary {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   cursor: pointer;
 }
+.param-day summary::before {
+  content: "▸";
+  color: var(--muted);
+}
+.param-day details[open] > summary::before { content: "▾"; }
 .param-outcome.is-api_error { color: var(--danger); }
 .param-outcome.is-unchanged { color: var(--muted); }
 #parameter-journal-block .daily-call { margin-bottom: 8px; }

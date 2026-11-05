@@ -524,7 +524,7 @@ def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
     with TestClient(app) as client:
         page = client.get("/company/ТК1")
         assert page.status_code == 200
-        assert "/static/company.css?v=c4w1" in page.text
+        assert "/static/company.css?v=a9ca" in page.text
         css = client.get("/static/company.css").text
         start = css.index(".company-page #trip-list .linkish")
         block = css[start : css.index("}", start) + 1]
