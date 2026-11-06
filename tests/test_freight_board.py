@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.cargo.ladder import Ladder, make_ladder
 from tksim.cargo.model import Cargo
-from tksim.rates.provider import FixtureRateProvider
+from tksim.rates.provider import FixtureRateProvider, GapRateProvider
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import Deal, WorldSim
 from tksim.web.app import create_app
@@ -19,8 +23,19 @@ from tksim.world.engine import WorldEngine
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
 
 
-def _sim(engine: WorldEngine) -> WorldSim:
-    return WorldSim(engine, FixtureRateProvider.from_path(FIXTURE), seed=7)
+def _sim(engine: WorldEngine, provider=None) -> WorldSim:
+    return WorldSim(engine, provider or FixtureRateProvider.from_path(FIXTURE), seed=7)
+
+
+def _ati_avg(sim: WorldSim, origin: str, dest: str) -> float | None:
+    origin_city = sim.engine.scenario.city(origin)
+    dest_city = sim.engine.scenario.city(dest)
+    return sim.provider.quote(
+        from_city_id=origin_city.city_id,
+        to_city_id=dest_city.city_id,
+        body_type="tent",
+        weight_t=20.0,
+    ).usable_average()
 
 
 def _cargo(now, **overrides) -> Cargo:
@@ -87,7 +102,7 @@ def _deal(cargo_id: str, now, **overrides) -> Deal:
     return Deal(**fields)
 
 
-def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: WorldEngine) -> None:
+def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: WorldEngine) -> None:
     sim = _sim(engine)
     now = engine.clock.now
     born = now
@@ -117,6 +132,7 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
             state="new",
             origin="msk",
             dest="yar",
+            dest_city_id=290,
             price_rub=None,
             ladder=None,
             source="gap",
@@ -131,6 +147,8 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
             state="new",
             origin="yar",
             dest="msk",
+            origin_city_id=290,
+            dest_city_id=3611,
             price_rub=5_000,
             updated_at=born,
             shared=True,
@@ -164,7 +182,12 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
     assert kazan["count"] == 3
     assert kazan["share_pct"] == 60
     assert kazan["samples"] == 3
-    assert kazan["avg_rub"] == 20_000
+    msk_kzn = _ati_avg(sim, "msk", "kzn")
+    msk_yar = _ati_avg(sim, "msk", "yar")
+    yar_msk = _ati_avg(sim, "yar", "msk")
+    assert msk_kzn == 60_680
+    assert kazan["avg_rub"] == msk_kzn
+    assert kazan["avg_rub"] != 20_000
     assert kazan["weight"] == sim.generator.directions.weight("msk", "kzn")
     assert kazan["weight"] > 0
     total_weight = sum(sim.generator.directions.weights)
@@ -172,23 +195,36 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
     assert by_pair[("msk", "yar")]["count"] == 1
     assert by_pair[("msk", "yar")]["share_pct"] == 20
     assert by_pair[("msk", "yar")]["samples"] == 0
-    assert by_pair[("msk", "yar")]["avg_rub"] is None
+    assert by_pair[("msk", "yar")]["avg_rub"] == msk_yar
 
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
     assert [row["state"] for row in live] == ["searching", "new", "new", "new"]
-    assert live[0]["vs_avg_pct"] == 50
-    assert live[0]["avg_samples"] == 3
-    assert live[2]["vs_avg_pct"] == -50
+    assert live[0]["avg_rub"] == msk_kzn
+    assert live[0]["vs_avg_pct"] == (30_000 - msk_kzn) / msk_kzn * 100
+    assert "avg_samples" not in live[0]
+    assert live[2]["vs_avg_pct"] == (10_000 - msk_kzn) / msk_kzn * 100
     assert live[1]["price_rub"] is None
+    assert live[1]["avg_rub"] == msk_yar
     assert live[1]["vs_avg_pct"] is None
     assert live[1]["visibility"] == ["Эксп2", "ТК3"]
     alone = live[3]
-    assert alone["avg_samples"] == 1
-    assert alone["avg_rub"] == 5_000
-    assert alone["vs_avg_pct"] == 0
+    assert alone["avg_rub"] == yar_msk
+    assert alone["vs_avg_pct"] == (5_000 - yar_msk) / yar_msk * 100
     assert alone["created_at"] == born.isoformat()
     assert "C-DONE" not in {row["id"] for row in live}
+
+
+def test_vs_avg_is_empty_when_ati_has_no_lane(engine: WorldEngine) -> None:
+    sim = _sim(engine, GapRateProvider())
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-NOATI", state="searching", price_rub=30_000))
+    freight = build_snapshot(sim, pulse=None)["freight"]
+    row = freight["live"][0]
+    assert row["price_rub"] == 30_000
+    assert row["avg_rub"] is None
+    assert row["vs_avg_pct"] is None
+    assert freight["directions"][0]["avg_rub"] is None
 
 
 def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> None:
@@ -348,22 +384,31 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "<th>Статус</th>" in live_head
         assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index("<th>Погрузка</th>")
         assert "Ожидаемая доля" in page
+        assert "средняя ATI" in page
         assert 'id="trips-transit"' in page
         assert 'id="trips-waiting"' in page
         assert 'id="trips-done"' in page
         assert ">В пути<" in page and ">Ожидание<" in page and ">Завершённые<" in page
         assert 'id="panel-trips"' in page and 'id="panel-cargos"' in page
-        assert "один груз" in page
+        assert "один груз" not in page
         assert "selectDash" in js
         assert 'entityHref("cargo"' in js
         assert 'entityHref("trip"' in js
-        assert "один груз" in js
+        assert "один груз" not in js
+        assert "нет данных ATI" in js
+        assert "средняя ATI" in js
         assert "ещё не выехал" in js
         assert "function cargoStateRu" in js
         assert 'state === "in_transit") return "в пути"' in js
         assert "label(state)" in js
         assert "cell(cargoStateRu(row.state))" in js
         assert "td.colSpan = 8" in js
+        assert "loadDays(row.load_from, row.load_to)" in js
+        assert "when(row.load_from)" not in js
+        assert "when(row.load_to)" not in js
+        fmt = client.get("/static/format.js").text
+        assert "function loadDays(" in fmt
+        assert "function day(" in fmt
         assert "showPane" not in js
         assert "tab-journal" not in js
         state = client.get("/api/state").json()
@@ -371,3 +416,38 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert state["freight"]["live"] == []
         assert state["freight"]["directions"] == []
         assert state["freight"]["trips"]["in_transit_rows"] == []
+
+
+LOAD_DAYS_RUN = r"""
+const src = require("fs").readFileSync(process.argv[2], "utf8");
+eval(src);
+console.log(JSON.stringify({
+  same: loadDays("2026-11-04T14:55:00+03:00", "2026-11-04T23:00:00+03:00"),
+  span: loadDays("2026-11-04T14:55:00+03:00", "2026-11-06T11:51:00+03:00"),
+  mskMidnight: loadDays("2026-11-04T21:00:00Z", "2026-11-04T22:30:00Z"),
+  empty: loadDays(null, null),
+  whenStill: when("2026-11-04T14:55:00+03:00"),
+}));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+def test_load_column_shows_dates_without_times(tmp_path: Path) -> None:
+    script = tmp_path / "load_days.js"
+    script.write_text(LOAD_DAYS_RUN, encoding="utf-8")
+    static = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static" / "format.js"
+    out = subprocess.run(
+        ["node", str(script), str(static)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout
+    payload = json.loads(out)
+    assert payload["same"] == "04.11"
+    assert payload["span"] == "04.11–06.11"
+    assert payload["mskMidnight"] == "05.11"
+    assert payload["empty"] == "—"
+    assert payload["whenStill"] == "04.11 14:55"
+    assert ":" not in payload["same"]
+    assert ":" not in payload["span"]
