@@ -529,7 +529,7 @@ class WorldSim:
     def _send_release(self, offer: Offer) -> None:
         return self.forwarder._send_release(offer)
 
-    def _post_forwarder(self, offer: Offer, kind: str, fields: dict[str, Any], text: str) -> None:
+    def _post_forwarder(self, offer: Offer, kind: str, fields: dict[str, Any], text: str) -> bool:
         return self.forwarder._post_forwarder(offer, kind, fields, text)
 
     def _reply(self, offer: Offer, kind: str, fields: dict[str, Any], *, text: str | None = None) -> None:

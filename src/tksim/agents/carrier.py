@@ -884,6 +884,14 @@ class CarrierAgent:
             else (new_cargo, first, memory_cargo, second)
         )
         first_cargo, first_plan, second_cargo, second_plan = order
+        legs = ((first_cargo, first_plan), (second_cargo, second_plan))
+        for cargo, plan in legs:
+            offer = self._pair_dialog_offer(inquiry, cargo.cargo_id)
+            if offer is None:
+                continue
+            if cargo.cargo_id == inquiry.memory_cargo_id:
+                offer.rate_rub = memory_rate
+            self._voice_pair_leg(offer, plan)
         if (
             self._commit_leg(inquiry, first_cargo, first_plan, memory_rate, pair_cargo_id=second_cargo.cargo_id)
             is not None
@@ -895,16 +903,38 @@ class CarrierAgent:
         ):
             return False
         self.world._link_pair(first_cargo.cargo_id, second_cargo.cargo_id)
-        for cargo_id, plan in ((first_cargo.cargo_id, first_plan), (second_cargo.cargo_id, second_plan)):
-            offer_id = inquiry.offer_id if cargo_id == inquiry.new_cargo_id else inquiry.memory_offer_id
-            if inquiry.kind == "own_fleet" and cargo_id == inquiry.new_cargo_id:
+        for cargo, plan in legs:
+            offer = self._pair_dialog_offer(inquiry, cargo.cargo_id)
+            if offer is None:
                 continue
-            offer = None if offer_id is None else self.world.offers.get(offer_id)
-            if offer is not None:
-                if cargo_id == inquiry.memory_cargo_id:
-                    offer.rate_rub = memory_rate
-                self.world.forwarder.announce_closed(offer, plan)
+            if cargo.cargo_id == inquiry.memory_cargo_id:
+                offer.rate_rub = memory_rate
+            self.world.forwarder.announce_closed(offer, plan)
         return True
+
+    def _pair_dialog_offer(self, inquiry: _RoundInquiry, cargo_id: str) -> Offer | None:
+        """Запрос экспедитора по плечу. Свой груз и общий лот диалога не ведут."""
+        if inquiry.kind == "own_fleet" and cargo_id == inquiry.new_cargo_id:
+            return None
+        offer_id = inquiry.offer_id if cargo_id == inquiry.new_cargo_id else inquiry.memory_offer_id
+        if offer_id is None:
+            return None
+        return self.world.offers.get(offer_id)
+
+    def _voice_pair_leg(self, offer: Offer, plan: TripPlan) -> None:
+        """Предложение сделки и подтверждение до брони, тем же текстом, что обычное закрытие.
+
+        Реплики уже исполнены этим закрытием и в ящик не возвращаются: иначе экспедитор
+        разобрал бы подтверждение ещё раз и забронировал плечо отдельно от пары.
+        """
+        if not self.world.forwarder.post_deal_proposal(offer, truck_id=plan.truck_id):
+            return
+        self._reply(
+            offer,
+            "deal_confirm",
+            {"truck_id": plan.truck_id, "eta_pickup": plan.load_start.isoformat()},
+            ack=True,
+        )
 
     def _commit_leg(
         self,
@@ -1130,18 +1160,28 @@ class CarrierAgent:
                 trucks.add(offer.truck_id)
         return trucks
 
-    def _reply(self, offer: Offer, kind: str, fields: dict[str, Any], *, text: str | None = None) -> None:
+    def _reply(
+        self,
+        offer: Offer,
+        kind: str,
+        fields: dict[str, Any],
+        *,
+        text: str | None = None,
+        ack: bool = False,
+    ) -> None:
         conversation_id = offer.conversation_id
         if conversation_id is None or not self.world._conversation_open(conversation_id):
             return
         envelope = {"run": self.world.engine.run_id, "type": kind, "offer_id": offer.offer_id, **fields}
-        self.world._post_message(
+        message = self.world._post_message(
             conversation_id=conversation_id,
             sender=offer.carrier_id,
             recipient=offer.forwarder_id,
             text=render(text or _reply_text(offer, kind, fields), envelope),
             envelope=envelope,
         )
+        if ack:
+            self.world.bus.ack(message.message_id)
 
     def _ranked_plans(self, carrier_id: str, cargo: Cargo) -> list[TripPlan]:
         ranked: list[TripPlan] = []
