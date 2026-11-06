@@ -176,6 +176,7 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
 
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
+    assert [row["state"] for row in live] == ["searching", "new", "new", "new"]
     assert live[0]["vs_avg_pct"] == 50
     assert live[0]["avg_samples"] == 3
     assert live[2]["vs_avg_pct"] == -50
@@ -343,6 +344,9 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'id="tab-freight"' in page
         assert "Грузы и рейсы" in page
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
+        live_head = page[page.index('id="live-cargos"') : page.index('id="trips-transit"')]
+        assert "<th>Статус</th>" in live_head
+        assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index("<th>Погрузка</th>")
         assert "Ожидаемая доля" in page
         assert 'id="trips-transit"' in page
         assert 'id="trips-waiting"' in page
@@ -355,6 +359,11 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'entityHref("trip"' in js
         assert "один груз" in js
         assert "ещё не выехал" in js
+        assert "function cargoStateRu" in js
+        assert 'state === "in_transit") return "в пути"' in js
+        assert "label(state)" in js
+        assert "cell(cargoStateRu(row.state))" in js
+        assert "td.colSpan = 8" in js
         assert "showPane" not in js
         assert "tab-journal" not in js
         state = client.get("/api/state").json()
