@@ -182,16 +182,32 @@ def _pair_fields(deal: Deal | None) -> dict[str, Any]:
     return {"pair_cargo_id": deal.pair_cargo_id, "pair_deal_id": deal.pair_deal_id}
 
 
+def _dedupe_consecutive_identical_truck_rows(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Два подряд одинаковых «truck» при двойном _capture() за тик дают дубль «в рейсе» в карточке."""
+    out: list[dict[str, Any]] = []
+    for row in events:
+        if (
+            out
+            and row["type"] == "truck"
+            and out[-1]["type"] == "truck"
+            and row["title"] == out[-1]["title"]
+        ):
+            continue
+        out.append(row)
+    return out
+
+
 def _card_events(
     sim: WorldSim, cargo: Cargo, plan: TripPlan | None, events: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Всё по грузу по времени. Переписка — по сообщениям шины: в общем журнале она схлопнута до строки на диалог."""
     messages = _cargo_messages(sim, cargo.cargo_id)
     first_message = messages[0]["sim_at"] if messages else None
+    filtered = [row for row in events if row["type"] != "offer"]
+    filtered = _dedupe_consecutive_identical_truck_rows(filtered)
     rows = [
         {**row, "sim_at": _card_moment(sim, row, cargo, plan, first_message), "card_title": _card_title(sim, row)}
-        for row in events
-        if row["type"] != "offer"
+        for row in filtered
     ]
     rows = sorted(rows + messages, key=lambda row: (datetime.fromisoformat(row["sim_at"]), _card_rank(row)))
     today = sim.engine.clock.now.astimezone(MSK).date()

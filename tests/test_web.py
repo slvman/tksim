@@ -13,6 +13,7 @@ from tksim.rates.snapshot import open_default_provider
 from tksim.sim.runner import _money
 from tksim.web.__main__ import dashboard_db
 from tksim.web.app import create_app
+from tksim.web.feed import cargo_card
 
 START = "2026-11-02T08:00:00+03:00"
 
@@ -341,6 +342,35 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
             assert "${row.card_time} ${cityText(row.card_title || row.title)}" in js
         assert company_js.count("row.card_title") == 1
         assert app_js.count("row.card_title") == 1
+
+
+def test_cargo_card_dedupes_consecutive_identical_truck_rows(tmp_path):
+    """Двойной _capture() в одном тике не должен давать две одинаковые строки «в рейсе» подряд."""
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    app.state.session.tick(48)
+    sim = app.state.session.sim
+    cargo_id = next(iter(sim.cargos))
+    truck_row = {
+        "id": 999991,
+        "sim_at": "2026-11-02T10:00:00+03:00",
+        "type": "truck",
+        "companies": ["ТК1"],
+        "title": "ТК1-1 в рейсе: Москва → Самара, груз C-1234",
+        "detail": {
+            "truck_id": "ТК1-1",
+            "state": "in_transit",
+            "city": "msk",
+            "cargo_id": cargo_id,
+            "company_id": "ТК1",
+            "origin": "msk",
+            "dest": "sam",
+        },
+    }
+    dup = {**truck_row, "id": 999992}
+    card = cargo_card(sim, cargo_id, [truck_row, dup])
+    assert card is not None
+    same_title = [row for row in card["events"] if row["type"] == "truck" and row["title"] == truck_row["title"]]
+    assert len(same_title) == 1
 
 
 @pytest.mark.skip(reason="360 тиков UI: проверка круга раздувает прогон")
