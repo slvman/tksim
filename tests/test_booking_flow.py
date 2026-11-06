@@ -431,10 +431,12 @@ def test_week_books_only_after_carriage_confirm_and_keeps_invariants(scenario: S
         kinds = [message.envelope["type"] for message in rows]
         assert kinds[-1] == "scheduled"
         assert rows[-1].sim_at == deal.created_at
-        # Круг закрывается вместе после round_answer: «Готов» и предложение сделки не обязательны.
+        # «Готов» есть у обычного закрытия. Круг по памяти его не говорит,
+        # но предложение сделки и подтверждение стоят перед «Рейс назначен».
+        assert kinds[-3:] == ["propose_deal", "deal_confirm", "scheduled"]
+        assert rows[-2].sim_at <= deal.created_at
         if not deal.pair_cargo_id:
             assert kinds[-4:] == ["ready", "propose_deal", "deal_confirm", "scheduled"]
-            assert rows[-2].sim_at <= deal.created_at
     states = {offer.state for offer in sim.offers.values()}
     assert states <= {"sent", "declined", "released", "confirmed"} | LIVE_STATES
     for company in scenario.companies:

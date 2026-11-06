@@ -393,9 +393,10 @@ def test_cargo_card_journal_has_every_event(tmp_path):
                 continue
             kinds = {row["detail"]["kind"] for row in rows if row["type"] == "message"}
             classic = {"offer", "ready", "propose_deal", "deal_confirm", "scheduled"}
-            # Круг закрывается вместе после round_answer: «Готов» и предложение сделки не обязательны.
+            # «Готов» есть у обычного закрытия. Круг по памяти его не говорит,
+            # но предложение сделки и подтверждение перед «Рейс назначен» обязательны.
             if sim.deals[cargo_id].pair_cargo_id:
-                assert {"offer", "scheduled"} <= kinds
+                assert {"offer", "propose_deal", "deal_confirm", "scheduled"} <= kinds
             else:
                 assert classic <= kinds
             deal = ids.index(next(row["id"] for row in rows if row["type"] == "deal"))

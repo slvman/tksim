@@ -6,10 +6,12 @@ from datetime import timedelta
 
 from test_phase1_sim import _cargo, _offer
 from tksim.agents.rules import combined_margin_clears
+from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import Scenario
 from tksim.sim.runner import WorldSim
+from tksim.sim.types import _money
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card
 from tksim.web.snapshot import build_snapshot
@@ -54,6 +56,37 @@ def _envelopes(sim: WorldSim, kind: str) -> list[dict]:
         for message in sim.bus.messages.values()
         if message.envelope and message.envelope.get("type") == kind
     ]
+
+
+def _human(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.startswith(PREFIX))
+
+
+def _thread(sim: WorldSim, conversation_id: str | None) -> list:
+    if not conversation_id:
+        return []
+    return [message for message in sim.bus.messages_in(conversation_id) if message.envelope]
+
+
+def _assert_pair_close(sim: WorldSim, offer_id: str, rate: float) -> None:
+    """Хвост диалога: предложение, подтверждение, затем «Рейс назначен»."""
+    offer = sim.offers[offer_id]
+    messages = _thread(sim, offer.conversation_id)
+    assert [message.envelope["type"] for message in messages][-3:] == ["propose_deal", "deal_confirm", "scheduled"]
+    propose, confirm, scheduled = messages[-3:]
+    deal = sim.deals[offer.cargo_id]
+    assert _human(propose.text) == f"Предлагаю заключить сделку по ставке {_money(rate)} ₽."
+    assert propose.sender == offer.forwarder_id and propose.recipient == offer.carrier_id
+    assert propose.envelope["rate_rub"] == int(rate) and propose.envelope["truck_id"] == deal.truck_id
+    assert _human(confirm.text) == "Подтверждаю перевозку."
+    assert confirm.sender == offer.carrier_id and confirm.recipient == offer.forwarder_id
+    assert confirm.envelope["truck_id"] == deal.truck_id
+    assert _human(scheduled.text) == f"Рейс назначен, сделка {deal.deal_id}."
+    assert scheduled.sender == offer.forwarder_id and scheduled.envelope["deal_id"] == deal.deal_id
+    assert confirm.sim_at is not None and scheduled.sim_at is not None
+    assert confirm.sim_at <= deal.created_at == scheduled.sim_at
+    assert offer.conversation_id is not None
+    assert not sim.bus.conversations[offer.conversation_id].open
 
 
 def _offer_to(sim: WorldSim, cargo, offer_id: str, carrier_id: str, rate: float) -> None:
@@ -130,6 +163,47 @@ def test_pair_above_threshold_asks_and_closes_both_only_while_the_offer_is_valid
     assert {item["type"] for item in _envelopes(sim, "scheduled")}
 
 
+def test_valid_answer_proposes_and_confirms_both_legs_before_booking(engine: WorldEngine) -> None:
+    """После «груз в силе» оба диалога предлагают сделку и подтверждают её, и только потом рейс назначен.
+
+    Ставка в предложении — та, что экспедитор назвал в ответе, даже если в памяти лежала другая.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    answered = CLEARS + 500
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    sim.offers["back"].rate_rub = answered
+    assert sim.carrier.memory["ТК1"]["C-BACK"].rate_rub == CLEARS
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    calls = {"n": 0}
+    original = sim._try_commit
+
+    def wrapped(plan, **kwargs):
+        for offer_id in ("out", "back"):
+            kinds = [message.envelope["type"] for message in _thread(sim, sim.offers[offer_id].conversation_id)]
+            assert kinds[-2:] == ["propose_deal", "deal_confirm"]
+            assert "scheduled" not in kinds
+        if calls["n"] == 0:
+            assert sim.deals == {}
+        calls["n"] += 1
+        return original(plan, **kwargs)
+
+    sim._try_commit = wrapped
+    _answer(sim)
+
+    assert calls["n"] == 2
+    assert set(sim.deals) == {"C-OUT", "C-BACK"}
+    assert sim.deals["C-OUT"].carrier_rate_rub == CLEARS
+    assert sim.deals["C-BACK"].carrier_rate_rub == answered
+    _assert_pair_close(sim, "out", CLEARS)
+    _assert_pair_close(sim, "back", answered)
+    back = _thread(sim, sim.offers["back"].conversation_id)
+    kinds = [message.envelope["type"] for message in back]
+    assert kinds[kinds.index("round_answer") + 1 :] == ["propose_deal", "deal_confirm", "scheduled"]
+    answer = next(message for message in back if message.envelope["type"] == "round_answer")
+    assert _human(answer.text) == f"Да, груз C-BACK в силе, ставка {_money(answered)} ₽."
+
+
 def test_stale_offer_does_not_close_the_pair(engine: WorldEngine) -> None:
     sim = _sim(engine)
     now = engine.clock.now
@@ -142,6 +216,7 @@ def test_stale_offer_does_not_close_the_pair(engine: WorldEngine) -> None:
     answer = _envelopes(sim, "round_answer")
     assert answer and answer[0]["valid"] is False
     assert sim.deals == {}
+    assert _envelopes(sim, "propose_deal") == [] and _envelopes(sim, "deal_confirm") == []
     assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
 
 
@@ -158,6 +233,7 @@ def test_answered_rate_below_the_pair_threshold_keeps_the_single_trip_path(engin
     answer = _envelopes(sim, "round_answer")
     assert answer and answer[0]["valid"] is True and answer[0]["rate_rub"] == 9_000
     assert sim.deals == {}
+    assert _envelopes(sim, "propose_deal") == [] and _envelopes(sim, "deal_confirm") == []
     assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
 
 
@@ -222,6 +298,13 @@ def test_direct_customer_cargo_asks_and_closes_the_remembered_offer(engine: Worl
     assert sim.deals["C-OWN"].truck_id == sim.deals["C-BACK"].truck_id
     assert sim.deals["C-OWN"].pair_cargo_id == "C-BACK"
     assert sim.deals["C-BACK"].pair_deal_id == sim.deals["C-OWN"].deal_id
+    back = _thread(sim, sim.offers["back"].conversation_id)
+    kinds = [message.envelope["type"] for message in back]
+    assert kinds[kinds.index("round_answer") + 1 :] == ["propose_deal", "deal_confirm", "scheduled"]
+    _assert_pair_close(sim, "back", CLEARS)
+    assert not any(
+        message.envelope and message.envelope.get("cargo_id") == "C-OWN" for message in sim.bus.messages.values()
+    )
 
 
 def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) -> None:

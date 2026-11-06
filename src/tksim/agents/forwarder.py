@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
 
 
+def _proposal_text(rate_rub: float) -> str:
+    return f"Предлагаю заключить сделку по ставке {_money(rate_rub)} ₽."
+
+
 class ForwarderAgent:
     """Решения экспедитора. Публикует: ask_price, offer, propose_deal, release, scheduled, round_answer."""
 
@@ -180,7 +184,7 @@ class ForwarderAgent:
         return True
 
     def announce_closed(self, offer: Offer, plan: TripPlan) -> None:
-        """Пара закрыта вместе: «Рейс назначен» и снятие остальных запросов по этому грузу."""
+        """Пара уже подтверждена в диалоге: «Рейс назначен» и снятие остальных запросов по этому грузу."""
         offer.state = "confirmed"
         self.world._offer_epoch += 1
         offer.truck_id = plan.truck_id
@@ -190,21 +194,7 @@ class ForwarderAgent:
             negotiation.chosen = offer.offer_id
             negotiation.deal_wait_until = None
         self.world._rating(offer.forwarder_id, offer.carrier_id).ready.add(offer.cargo_id)
-        if offer.conversation_id and not self.world._conversation_open(offer.conversation_id):
-            cargo = self.world.cargos.get(offer.cargo_id)
-            title = (
-                offer.cargo_id
-                if cargo is None
-                else f"ETK {offer.cargo_id} {self.world._route(cargo.origin, cargo.dest)}"
-            )
-            reopened = self.world.bus.start(
-                forwarder_id=offer.forwarder_id,
-                carrier_id=offer.carrier_id,
-                cargo_id=offer.cargo_id,
-                title=title,
-            )
-            if reopened is not None:
-                offer.conversation_id = reopened.conversation_id
+        self._ensure_dialog(offer)
         deal = self.world.deals[offer.cargo_id]
         self._post_forwarder(
             offer,
@@ -640,8 +630,44 @@ class ForwarderAgent:
             offer,
             "propose_deal",
             {"cargo_id": offer.cargo_id, "rate_rub": int(offer.rate_rub), "truck_id": offer.truck_id},
-            f"Предлагаю заключить сделку по ставке {_money(offer.rate_rub)} ₽.",
+            _proposal_text(offer.rate_rub),
         )
+
+    def post_deal_proposal(self, offer: Offer, *, truck_id: str | None) -> bool:
+        """«Предлагаю заключить сделку…» до брони. False — диалог не открыть, реплики нет.
+
+        Реплика сразу снята с ящика ТК: закрытие круга само пишет подтверждение,
+        а не ждёт, что ТК разберёт предложение как обычный шаг.
+        """
+        if not self._ensure_dialog(offer):
+            return False
+        return self._post_forwarder(
+            offer,
+            "propose_deal",
+            {"cargo_id": offer.cargo_id, "rate_rub": int(offer.rate_rub), "truck_id": truck_id},
+            _proposal_text(offer.rate_rub),
+            ack=True,
+        )
+
+    def _ensure_dialog(self, offer: Offer) -> bool:
+        if self.world._conversation_open(offer.conversation_id):
+            return True
+        if not offer.conversation_id:
+            return False
+        cargo = self.world.cargos.get(offer.cargo_id)
+        title = (
+            offer.cargo_id if cargo is None else f"ETK {offer.cargo_id} {self.world._route(cargo.origin, cargo.dest)}"
+        )
+        reopened = self.world.bus.start(
+            forwarder_id=offer.forwarder_id,
+            carrier_id=offer.carrier_id,
+            cargo_id=offer.cargo_id,
+            title=title,
+        )
+        if reopened is None:
+            return False
+        offer.conversation_id = reopened.conversation_id
+        return True
 
     def _send_release(self, offer: Offer) -> None:
         """Снимает запрос. «Снимаю.» — только если экспедитор уже назвал ставку.
@@ -665,18 +691,29 @@ class ForwarderAgent:
             return
         self._post_forwarder(offer, "release", {}, "Снимаю.")
 
-    def _post_forwarder(self, offer: Offer, kind: str, fields: dict[str, Any], text: str) -> None:
+    def _post_forwarder(
+        self,
+        offer: Offer,
+        kind: str,
+        fields: dict[str, Any],
+        text: str,
+        *,
+        ack: bool = False,
+    ) -> bool:
         conversation_id = offer.conversation_id
         if conversation_id is None or not self.world._conversation_open(conversation_id):
-            return
+            return False
         envelope = {"run": self.world.engine.run_id, "type": kind, "offer_id": offer.offer_id, **fields}
-        self.world._post_message(
+        message = self.world._post_message(
             conversation_id=conversation_id,
             sender=offer.forwarder_id,
             recipient=offer.carrier_id,
             text=render(text, envelope),
             envelope=envelope,
         )
+        if ack:
+            self.world.bus.ack(message.message_id)
+        return True
 
     def _targets(self, forwarder_id: str, cargo: Cargo) -> list[str]:
         system = self.world.engine.scenario.policy
