@@ -888,7 +888,7 @@ function renderDirectionTable(rows) {
   if (!rows.length) {
     const tr = document.createElement("tr");
     const td = cell("Грузов ещё нет", "freight-empty");
-    td.colSpan = 6;
+    td.colSpan = 7;
     tr.append(td);
     body.replaceChildren(tr);
     return;
@@ -896,13 +896,16 @@ function renderDirectionTable(rows) {
   body.replaceChildren(
     ...rows.map((row) => {
       const tr = document.createElement("tr");
-      const avg = cell(row.avg_rub == null ? "нет данных ATI" : `${money(row.avg_rub)} ₽`, "num");
+      const ati = cell(row.ati_avg_rub == null ? "нет данных ATI" : `${money(row.ati_avg_rub)} ₽`, "num");
+      const avg = cell(row.avg_rub == null ? "—" : `${money(row.avg_rub)} ₽`, "num");
+      if (row.samples === 1) avg.textContent = `${money(row.avg_rub)} ₽, один груз`;
       tr.append(
         cell(directionLabel(row.origin, row.dest)),
         cell(String(row.count), "num"),
         cell(sharePct(row.share_pct), "num"),
         cell(money(row.weight), "num"),
         cell(sharePct(row.weight_pct), "num"),
+        ati,
         avg,
       );
       return tr;

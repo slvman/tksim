@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -186,6 +187,26 @@ def _vs_avg(price: float | None, mean: float | None) -> float | None:
     return (float(price) - mean) / mean * 100.0
 
 
+def _direction_averages(cargos: Iterable[Cargo]) -> dict[tuple[str, str], tuple[float, int]]:
+    """Средняя ставка направленной пары — среднее price_rub грузов этого прогона, у которых ставка есть.
+
+    Груз без ставки в среднее не входит и сам по себе ставку не создаёт.
+    """
+    buckets: dict[tuple[str, str], list[float]] = {}
+    for cargo in cargos:
+        if cargo.price_rub is None:
+            continue
+        buckets.setdefault((cargo.origin, cargo.dest), []).append(float(cargo.price_rub))
+    return {pair: (sum(values) / len(values), len(values)) for pair, values in buckets.items()}
+
+
+def _average(averages: dict[tuple[str, str], tuple[float, int]], origin: str, dest: str) -> tuple[float | None, int]:
+    found = averages.get((origin, dest))
+    if found is None:
+        return None, 0
+    return found
+
+
 def _cargo_row(
     sim: WorldSim,
     cargo: Cargo,
@@ -232,18 +253,17 @@ def _freight(
     expired = sum(1 for cargo in cargos if cargo.state == "expired")
     directions = sim.generator.directions
     total_weight = sum(directions.weights)
+    averages = _direction_averages(cargos)
     counts: dict[tuple[str, str], int] = {}
-    rated: dict[tuple[str, str], int] = {}
     for cargo in cargos:
         pair = (cargo.origin, cargo.dest)
         counts[pair] = counts.get(pair, 0) + 1
-        if cargo.price_rub is not None:
-            rated[pair] = rated.get(pair, 0) + 1
     direction_rows: list[dict[str, Any]] = []
     for origin, dest in counts:
         count = counts[(origin, dest)]
         weight = directions.weight(origin, dest)
-        mean = _ati_average(
+        run_mean, samples = _average(averages, origin, dest)
+        ati_mean = _ati_average(
             sim,
             origin,
             dest,
@@ -259,8 +279,9 @@ def _freight(
                 "share_pct": None if created == 0 else 100.0 * count / created,
                 "weight": weight,
                 "weight_pct": None if total_weight == 0 else 100.0 * weight / total_weight,
-                "avg_rub": mean,
-                "samples": rated.get((origin, dest), 0),
+                "avg_rub": run_mean,
+                "samples": samples,
+                "ati_avg_rub": ati_mean,
             }
         )
     direction_rows.sort(key=lambda row: (-row["count"], -row["weight"], row["origin"], row["dest"]))

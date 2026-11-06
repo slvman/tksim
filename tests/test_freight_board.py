@@ -182,12 +182,13 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     assert kazan["count"] == 3
     assert kazan["share_pct"] == 60
     assert kazan["samples"] == 3
+    assert kazan["avg_rub"] == 20_000
     msk_kzn = _ati_avg(sim, "msk", "kzn")
     msk_yar = _ati_avg(sim, "msk", "yar")
     yar_msk = _ati_avg(sim, "yar", "msk")
     assert msk_kzn == 60_680
-    assert kazan["avg_rub"] == msk_kzn
-    assert kazan["avg_rub"] != 20_000
+    assert kazan["ati_avg_rub"] == msk_kzn
+    assert kazan["ati_avg_rub"] != kazan["avg_rub"]
     assert kazan["weight"] == sim.generator.directions.weight("msk", "kzn")
     assert kazan["weight"] > 0
     total_weight = sum(sim.generator.directions.weights)
@@ -195,7 +196,9 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     assert by_pair[("msk", "yar")]["count"] == 1
     assert by_pair[("msk", "yar")]["share_pct"] == 20
     assert by_pair[("msk", "yar")]["samples"] == 0
-    assert by_pair[("msk", "yar")]["avg_rub"] == msk_yar
+    assert by_pair[("msk", "yar")]["avg_rub"] is None
+    assert by_pair[("msk", "yar")]["ati_avg_rub"] == msk_yar
+    assert by_pair[("msk", "yar")]["ati_avg_rub"] is not None
 
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
@@ -215,6 +218,16 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     assert "C-DONE" not in {row["id"] for row in live}
 
 
+def test_direction_ati_average_is_none_when_provider_has_no_quote(engine: WorldEngine) -> None:
+    sim = WorldSim(engine, GapRateProvider(), seed=7)
+    sim.add_cargo(_cargo(engine.clock.now, cargo_id="C-GAP-DIR"))
+    row = build_snapshot(sim, pulse=None)["freight"]["directions"][0]
+    assert (row["origin"], row["dest"]) == ("msk", "kzn")
+    assert row["ati_avg_rub"] is None
+    assert row["avg_rub"] == 10_000
+    assert row["samples"] == 1
+
+
 def test_vs_avg_is_empty_when_ati_has_no_lane(engine: WorldEngine) -> None:
     sim = _sim(engine, GapRateProvider())
     now = engine.clock.now
@@ -224,7 +237,8 @@ def test_vs_avg_is_empty_when_ati_has_no_lane(engine: WorldEngine) -> None:
     assert row["price_rub"] == 30_000
     assert row["avg_rub"] is None
     assert row["vs_avg_pct"] is None
-    assert freight["directions"][0]["avg_rub"] is None
+    assert freight["directions"][0]["ati_avg_rub"] is None
+    assert freight["directions"][0]["avg_rub"] == 30_000
 
 
 def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> None:
@@ -384,7 +398,10 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "<th>Статус</th>" in live_head
         assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index("<th>Погрузка</th>")
         assert "Ожидаемая доля" in page
-        assert "средняя ATI" in page
+        assert "Средняя ATI" in page
+        assert "Средняя в прогоне" in page
+        assert "нет данных ATI" in js
+        assert "ati_avg_rub" in js
         assert 'id="trips-transit"' in page
         assert 'id="trips-waiting"' in page
         assert 'id="trips-done"' in page
@@ -394,7 +411,7 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "selectDash" in js
         assert 'entityHref("cargo"' in js
         assert 'entityHref("trip"' in js
-        assert "один груз" not in js
+        assert "один груз" in js
         assert "нет данных ATI" in js
         assert "средняя ATI" in js
         assert "ещё не выехал" in js
@@ -418,6 +435,51 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert state["freight"]["trips"]["in_transit_rows"] == []
 
 
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
+
+DIRECTION_HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
+function el() {
+  return {
+    children: [],
+    className: "",
+    textContent: "",
+    colSpan: 1,
+    append(...nodes) { this.children.push(...nodes); },
+  };
+}
+let target = [];
+const document = {
+  createElement: el,
+  querySelector() {
+    return { replaceChildren(...nodes) { target = nodes; } };
+  },
+};
+function unchanged() { return false; }
+function cityName(code) { return code; }
+function money(value) { return String(Math.round(Number(value))); }
+function sharePct(value) { return value == null ? "—" : String(value); }
+eval([pick("cell"), pick("directionLabel"), pick("renderDirectionTable")].join("\n"));
+renderDirectionTable([]);
+const empty = { colSpan: target[0].children[0].colSpan, text: target[0].children[0].textContent };
+function cells(tr) { return tr.children.map((td) => td.textContent); }
+renderDirectionTable([
+  { origin: "msk", dest: "kzn", count: 3, share_pct: 60, weight: 12, weight_pct: 8, avg_rub: 20000, samples: 3, ati_avg_rub: 60680 },
+  { origin: "msk", dest: "yar", count: 1, share_pct: 20, weight: 1, weight_pct: 1, avg_rub: null, samples: 0, ati_avg_rub: null },
+  { origin: "yar", dest: "msk", count: 1, share_pct: 20, weight: 1, weight_pct: 1, avg_rub: 5000, samples: 1, ati_avg_rub: 23088 },
+]);
+console.log(JSON.stringify({
+  emptyColSpan: empty.colSpan,
+  emptyText: empty.text,
+  kazan: cells(target[0]),
+  gap: cells(target[1]),
+  one: cells(target[2]),
+}));
+"""
+
 LOAD_DAYS_RUN = r"""
 const src = require("fs").readFileSync(process.argv[2], "utf8");
 eval(src);
@@ -431,7 +493,28 @@ console.log(JSON.stringify({
 """
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+@needs_node
+def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
+    harness = tmp_path / "direction_table.js"
+    harness.write_text(DIRECTION_HARNESS, encoding="utf-8")
+    script = subprocess.run(
+        ["node", str(harness), str(STATIC / "app.js")],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(script.stdout)
+    assert payload["emptyColSpan"] == 7
+    assert payload["emptyText"] == "Грузов ещё нет"
+    assert payload["kazan"][-2] == "60680 ₽"
+    assert payload["kazan"][-1] == "20000 ₽"
+    assert payload["gap"][-2] == "нет данных ATI"
+    assert payload["gap"][-1] == "—"
+    assert payload["one"][-1] == "5000 ₽, один груз"
+    assert "нет данных ATI" not in payload["one"][-1]
+
+
+@needs_node
 def test_load_column_shows_dates_without_times(tmp_path: Path) -> None:
     script = tmp_path / "load_days.js"
     script.write_text(LOAD_DAYS_RUN, encoding="utf-8")
