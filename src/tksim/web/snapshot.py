@@ -180,6 +180,19 @@ def _average(averages: dict[tuple[str, str], tuple[float, int]], origin: str, de
     return found
 
 
+def _ati_average(sim: WorldSim, origin: str, dest: str) -> float | None:
+    """Средняя ATI направленной пары: RateProvider.quote → usable_average, без ₽/км."""
+    origin_city = sim.engine.scenario.city(origin)
+    dest_city = sim.engine.scenario.city(dest)
+    quote = sim.provider.quote(
+        from_city_id=origin_city.city_id,
+        to_city_id=dest_city.city_id,
+        body_type="tent",
+        weight_t=sim.engine.scenario.cargo.weight_t,
+    )
+    return quote.usable_average()
+
+
 def _cargo_row(cargo: Cargo, averages: dict[tuple[str, str], tuple[float, int]]) -> dict[str, Any]:
     mean, samples = _average(averages, cargo.origin, cargo.dest)
     updated = cargo.updated_at or cargo.created_at
@@ -235,6 +248,7 @@ def _freight(
                 "weight_pct": None if total_weight == 0 else 100.0 * weight / total_weight,
                 "avg_rub": mean,
                 "samples": samples,
+                "ati_avg_rub": _ati_average(sim, origin, dest),
             }
         )
     direction_rows.sort(key=lambda row: (-row["count"], -row["weight"], row["origin"], row["dest"]))
