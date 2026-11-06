@@ -3,7 +3,8 @@
 Общий лот виден 2–4 компаниям и не является биржей. Начало окна погрузки —
 0, 1, 2 или 3 суток после появления. Длина окна берётся из сценария:
 ``low + roll * (high - low)``, границы включены. По умолчанию это 1 и 3 суток.
-Каждый груз — полная машина: 20 т, 82 м³, тент.
+Каждый груз — полная машина: 20 т, 82 м³, тент. Направление — пара городов
+с весом из месячной статистики ``data/cargo_directions.json``.
 """
 
 from __future__ import annotations
@@ -13,10 +14,11 @@ import random
 from dataclasses import dataclass
 from datetime import datetime
 
+from tksim.cargo.directions import load_cargo_directions
 from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import RateProvider
-from tksim.scenario import Company, Scenario
+from tksim.scenario import Scenario
 from tksim.world.movement import add_work
 
 
@@ -62,6 +64,9 @@ class CargoGenerator:
     def __init__(self, scenario: Scenario, seed: int, provider: RateProvider, start: datetime) -> None:
         self.scenario = scenario
         self.provider = provider
+        self._directions = load_cargo_directions(scenario)
+        if not self._directions.pairs:
+            raise ValueError("no cargo directions with a positive weight")
         self._seq = 0
         self._streams: list[_Stream] = []
         for company in scenario.companies:
@@ -119,14 +124,11 @@ class CargoGenerator:
             ids = [company.company_id for company in self.scenario.companies]
             visibility = tuple(rng.sample(ids, count))
             owner = None
-            home = None
         else:
             owner_company = next(company for company in self.scenario.companies if company.company_id == stream.salt)
             visibility = (owner_company.company_id,)
             owner = owner_company.company_id
-            home = owner_company
-        origin = _pick_city(self.scenario, rng, home=home, exclude=None)
-        dest = _pick_city(self.scenario, rng, home=None, exclude=origin)
+        origin, dest = self._directions.pick(rng)
         params = self.scenario.cargo
         weight = params.weight_t
         volume = params.volume_m3
@@ -195,16 +197,3 @@ def _shift(scenario: Scenario, moment: datetime, days: float) -> datetime:
         day_end=scenario.day_end,
     )
 
-
-def _pick_city(scenario: Scenario, rng: random.Random, *, home: Company | None, exclude: str | None) -> str:
-    codes: list[str] = []
-    weights: list[float] = []
-    for city in scenario.cities:
-        if city.sim_code == exclude:
-            continue
-        weight = city.demand_weight
-        if home is not None and city.sim_code == home.home_city:
-            weight *= scenario.cargo.home_origin_bias
-        codes.append(city.sim_code)
-        weights.append(weight)
-    return rng.choices(codes, weights=weights, k=1)[0]
