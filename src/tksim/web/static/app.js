@@ -914,6 +914,12 @@ function liveCargoIds() {
   return uniqueIds(((state && state.freight && state.freight.live) || []).map((row) => row.id));
 }
 
+/** Живой груз: те же STATUS_RU, кроме in_transit — «в пути», не «в рейсе». */
+function cargoStateRu(state) {
+  if (state === "in_transit") return "в пути";
+  return label(state);
+}
+
 function renderLiveCargos(rows) {
   const body = document.querySelector("#live-cargos tbody");
   if (!body) return;
@@ -932,7 +938,7 @@ function renderLiveCargos(rows) {
   if (!rows.length) {
     const tr = document.createElement("tr");
     const td = cell("Нет живых грузов", "freight-empty");
-    td.colSpan = 7;
+    td.colSpan = 8;
     tr.append(td);
     body.replaceChildren(tr);
     return;
@@ -964,6 +970,7 @@ function renderLiveCargos(rows) {
         cell(when(row.created_at)),
         cell(when(row.updated_at)),
         direction,
+        cell(cargoStateRu(row.state)),
         cell(loadDays(row.load_from, row.load_to)),
         cell(row.price_rub == null ? "—" : `${money(row.price_rub)} ₽`, "num"),
         vs,
