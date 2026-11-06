@@ -87,7 +87,7 @@ const body = src.match(/function applySnapshot\([\s\S]*?\n}\n/)[0];
 const calls = [];
 const make = new Function("calls", `
   const renderError = () => {}, renderSpeeds = () => {}, renderCompanies = () => {}, renderMapStructure = () => {};
-  const renderTrips = () => {}, renderCargos = () => {}, fillCompanyFilter = () => {};
+  const renderTrips = () => {}, renderCargos = () => {}, renderFreight = () => {}, fillCompanyFilter = () => {};
   const cityByCode = new Map(), companyById = new Map();
   const document = { querySelector: () => ({}) };
   const performance = { now: () => 0 };

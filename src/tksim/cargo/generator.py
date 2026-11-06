@@ -14,7 +14,7 @@ import random
 from dataclasses import dataclass
 from datetime import datetime
 
-from tksim.cargo.directions import load_cargo_directions
+from tksim.cargo.directions import CargoDirections, load_cargo_directions
 from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import RateProvider
@@ -84,6 +84,11 @@ class CargoGenerator:
                 self._after(start, _gap_days(shared_rng, scenario.cargo.shared_per_day)),
             )
         )
+
+    @property
+    def directions(self) -> CargoDirections:
+        """Веса пар из data/cargo_directions.json, те же, что выбирают направление груза."""
+        return self._directions
 
     def _after(self, moment: datetime, days: float) -> datetime:
         return _shift(self.scenario, moment, days)
@@ -172,6 +177,7 @@ class CargoGenerator:
             load_from=load_from,
             load_to=load_to,
             created_at=created,
+            updated_at=created,
             price_rub=price,
             source=source,
             vat_basis="without_vat",

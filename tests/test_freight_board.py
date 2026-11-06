@@ -1,0 +1,364 @@
+"""Вкладка «Грузы и рейсы»: доли направлений прогона, живые грузы и три списка рейсов."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from tksim.cargo.ladder import Ladder, make_ladder
+from tksim.cargo.model import Cargo
+from tksim.rates.provider import FixtureRateProvider
+from tksim.sim.planner import TripPlan
+from tksim.sim.runner import Deal, WorldSim
+from tksim.web.app import create_app
+from tksim.web.snapshot import build_snapshot
+from tksim.world.engine import WorldEngine
+
+FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
+
+
+def _sim(engine: WorldEngine) -> WorldSim:
+    return WorldSim(engine, FixtureRateProvider.from_path(FIXTURE), seed=7)
+
+
+def _cargo(now, **overrides) -> Cargo:
+    fields = dict(
+        cargo_id="C-EXT",
+        owner_company_id="Эксп1",
+        visibility=("Эксп1", "ТК1"),
+        shared=False,
+        channel="private",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        weight_t=20.0,
+        body_type="tent",
+        load_from=now,
+        load_to=now + timedelta(days=2),
+        created_at=now,
+        updated_at=now,
+        price_rub=10_000.0,
+        source="average_prices",
+        vat_basis="without_vat",
+        demo=True,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_000, ceiling_rub=14_000),
+    )
+    fields.update(overrides)
+    return Cargo(**fields)
+
+
+def _plan(cargo_id: str, now, **overrides) -> TripPlan:
+    fields = dict(
+        cargo_id=cargo_id,
+        truck_id="ТК1-1",
+        origin_city="msk",
+        dest_city="kzn",
+        deadhead_km=0,
+        loaded_km=820,
+        depart_at=now,
+        arrive_pickup=now,
+        load_start=now,
+        load_end=now,
+        arrive_dest=now + timedelta(hours=5),
+        unload_end=now + timedelta(hours=8),
+    )
+    fields.update(overrides)
+    return TripPlan(**fields)
+
+
+def _deal(cargo_id: str, now, **overrides) -> Deal:
+    fields = dict(
+        deal_id=f"D-{cargo_id}",
+        cargo_id=cargo_id,
+        kind="carriage",
+        customer_id="Эксп1",
+        carrier_id="ТК1",
+        truck_id="ТК1-1",
+        offer_id=None,
+        customer_price_rub=15_000,
+        carrier_rate_rub=12_000,
+        vat_basis="without_vat",
+        created_at=now,
+    )
+    fields.update(overrides)
+    return Deal(**fields)
+
+
+def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    born = now
+    sim.add_cargo(
+        _cargo(
+            born,
+            cargo_id="C-NEW",
+            state="searching",
+            price_rub=30_000,
+            updated_at=born + timedelta(hours=4),
+            created_at=born,
+        )
+    )
+    sim.add_cargo(
+        _cargo(
+            born,
+            cargo_id="C-OLD",
+            state="new",
+            price_rub=10_000,
+            updated_at=born + timedelta(hours=1),
+        )
+    )
+    sim.add_cargo(
+        _cargo(
+            born,
+            cargo_id="C-GAP",
+            state="new",
+            origin="msk",
+            dest="yar",
+            price_rub=None,
+            ladder=None,
+            source="gap",
+            updated_at=born + timedelta(hours=3),
+            visibility=("Эксп2", "ТК3"),
+        )
+    )
+    sim.add_cargo(
+        _cargo(
+            born,
+            cargo_id="C-ONE",
+            state="new",
+            origin="yar",
+            dest="msk",
+            price_rub=5_000,
+            updated_at=born,
+            shared=True,
+            owner_company_id=None,
+            visibility=("Эксп1", "Эксп2"),
+        )
+    )
+    sim.add_cargo(
+        _cargo(
+            born,
+            cargo_id="C-DONE",
+            state="delivered",
+            price_rub=20_000,
+            updated_at=born + timedelta(hours=5),
+        )
+    )
+
+    freight = build_snapshot(sim, pulse=None)["freight"]
+    stats = freight["cargos"]
+    assert stats["created"] == 5
+    assert stats["open"] == 4
+    assert stats["delivered"] == 1
+    assert stats["with_rate"] == 4
+    assert stats["without_rate"] == 1
+    assert stats["shared"] == 1
+    assert stats["searching"] == 1
+
+    by_pair = {(row["origin"], row["dest"]): row for row in freight["directions"]}
+    assert list(by_pair)[0] == ("msk", "kzn")
+    kazan = by_pair[("msk", "kzn")]
+    assert kazan["count"] == 3
+    assert kazan["share_pct"] == 60
+    assert kazan["samples"] == 3
+    assert kazan["avg_rub"] == 20_000
+    assert kazan["weight"] == sim.generator.directions.weight("msk", "kzn")
+    assert kazan["weight"] > 0
+    total_weight = sum(sim.generator.directions.weights)
+    assert kazan["weight_pct"] == 100.0 * kazan["weight"] / total_weight
+    assert by_pair[("msk", "yar")]["count"] == 1
+    assert by_pair[("msk", "yar")]["share_pct"] == 20
+    assert by_pair[("msk", "yar")]["samples"] == 0
+    assert by_pair[("msk", "yar")]["avg_rub"] is None
+
+    live = freight["live"]
+    assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
+    assert live[0]["vs_avg_pct"] == 50
+    assert live[0]["avg_samples"] == 3
+    assert live[2]["vs_avg_pct"] == -50
+    assert live[1]["price_rub"] is None
+    assert live[1]["vs_avg_pct"] is None
+    assert live[1]["visibility"] == ["Эксп2", "ТК3"]
+    alone = live[3]
+    assert alone["avg_samples"] == 1
+    assert alone["avg_rub"] == 5_000
+    assert alone["vs_avg_pct"] == 0
+    assert alone["created_at"] == born.isoformat()
+    assert "C-DONE" not in {row["id"] for row in live}
+
+
+def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-GO", state="in_transit"))
+    sim.plans["C-GO"] = _plan("C-GO", now, origin_city="vlg", deadhead_km=0)
+    sim.deals["C-GO"] = _deal("C-GO", now, pair_cargo_id="C-DONE", pair_deal_id="D-C-DONE")
+    sim.add_cargo(_cargo(now, cargo_id="C-WAIT", state="assigned", origin="msk", dest="yar"))
+    sim.plans["C-WAIT"] = _plan(
+        "C-WAIT",
+        now,
+        truck_id="ТК2-1",
+        dest_city="yar",
+        depart_at=now + timedelta(hours=2),
+        arrive_pickup=now + timedelta(hours=2),
+        load_start=now + timedelta(hours=2),
+        load_end=now + timedelta(hours=5),
+        arrive_dest=now + timedelta(hours=9),
+        unload_end=now + timedelta(hours=12),
+    )
+    sim.deals["C-WAIT"] = _deal(
+        "C-WAIT",
+        now,
+        customer_id="Эксп2",
+        carrier_id="ТК2",
+        truck_id="ТК2-1",
+        deal_id="D-C-WAIT",
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-DONE", state="delivered"))
+    sim.plans["C-DONE"] = _plan(
+        "C-DONE",
+        now,
+        depart_at=now - timedelta(hours=6),
+        arrive_pickup=now - timedelta(hours=5),
+        load_start=now - timedelta(hours=5),
+        load_end=now - timedelta(hours=2),
+        arrive_dest=now - timedelta(hours=1),
+        unload_end=now,
+    )
+    sim.deals["C-DONE"] = _deal(
+        "C-DONE",
+        now,
+        deal_id="D-C-DONE",
+        pair_cargo_id="C-GO",
+        pair_deal_id="D-C-GO",
+    )
+    sim.deals["C-GO"].pair_deal_id = "D-C-DONE"
+    sim.add_cargo(_cargo(now, cargo_id="C-ROLL", state="assigned"))
+    sim.plans["C-ROLL"] = _plan(
+        "C-ROLL",
+        now,
+        origin_city="vlg",
+        depart_at=now - timedelta(hours=1),
+        arrive_pickup=now + timedelta(hours=2),
+        load_start=now + timedelta(hours=2),
+        load_end=now + timedelta(hours=5),
+        arrive_dest=now + timedelta(hours=9),
+        unload_end=now + timedelta(hours=12),
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-HOLD", state="assigned"))
+    sim.plans["C-HOLD"] = _plan(
+        "C-HOLD",
+        now,
+        depart_at=now + timedelta(hours=3),
+        arrive_pickup=now + timedelta(hours=3),
+        load_start=now + timedelta(hours=3),
+        load_end=now + timedelta(hours=6),
+        arrive_dest=now + timedelta(hours=10),
+        unload_end=now + timedelta(hours=13),
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-GONE", state="expired"))
+    sim.plans["C-GONE"] = _plan("C-GONE", now)
+
+    snap = build_snapshot(sim, pulse=None)
+    board = snap["freight"]["trips"]
+    assert [row["cargo_id"] for row in board["in_transit_rows"]] == ["C-GO", "C-ROLL"]
+    assert {row["cargo_id"] for row in board["waiting_rows"]} == {"C-WAIT", "C-HOLD"}
+    assert [row["cargo_id"] for row in board["completed_rows"]] == ["C-DONE"]
+    assert "C-GONE" not in {row["cargo_id"] for row in snap["trips"]}
+
+    going = board["in_transit_rows"][0]
+    assert going["phase"] == "in_transit"
+    assert going["customer_id"] == "Эксп1"
+    assert going["carrier_id"] == "ТК1"
+    assert going["pair_cargo_id"] == "C-DONE"
+    assert going["price_rub"] == 15_000
+    assert going["rate_rub"] == 12_000
+    money = {row["company_id"]: row for row in going["money"]}
+    assert money["Эксп1"]["profit_rub"] == 3_000
+    assert money["Эксп1"]["recognized"] is False
+    assert money["ТК1"]["profit_rub"] == 2_000
+    assert money["ТК1"]["revenue_rub"] == 12_000
+    assert money["ТК1"]["cost_rub"] == 10_000
+
+    done = board["completed_rows"][0]
+    assert done["pair_cargo_id"] == "C-GO"
+    assert {row["recognized"] for row in done["money"]} == {True}
+
+    rolling = next(row for row in board["in_transit_rows"] if row["cargo_id"] == "C-ROLL")
+    assert rolling["status"] == "to_pickup"
+    assert rolling["empty"] is True
+    waiting = next(row for row in board["waiting_rows"] if row["cargo_id"] == "C-HOLD")
+    assert waiting["status"] == "to_pickup"
+    assert waiting["phase"] == "waiting"
+
+
+def test_freight_lists_every_completed_trip_and_the_map_keeps_twenty(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    for index in range(21):
+        cargo_id = f"C-{index:04d}"
+        sim.add_cargo(_cargo(now, cargo_id=cargo_id, state="delivered"))
+        sim.plans[cargo_id] = _plan(cargo_id, now, unload_end=now + timedelta(hours=index))
+    snap = build_snapshot(sim, pulse=None)
+    completed = [row for row in snap["trips"] if row["phase"] == "completed"]
+    assert len(completed) == 20
+    assert completed[0]["cargo_id"] == "C-0020"
+    assert "C-0000" not in {row["cargo_id"] for row in snap["trips"]}
+    assert snap["freight"]["trips"]["completed"] == 21
+    assert snap["freight"]["trips"]["completed_rows"][0]["cargo_id"] == "C-0020"
+    assert snap["freight"]["trips"]["completed_rows"][-1]["cargo_id"] == "C-0000"
+
+
+def test_price_step_moves_the_update_time(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    ladder = make_ladder(10_000, 5)
+    flat = make_ladder(10_000, 0)
+    rising = _cargo(now, cargo_id="C-LAD", price_rub=ladder.start_rub, ladder=ladder, updated_at=now)
+    still = _cargo(now, cargo_id="C-FLAT", price_rub=flat.start_rub, ladder=flat, updated_at=now)
+    sim.add_cargo(rising)
+    sim.add_cargo(still)
+    later = sim._later(now, 3600)
+    for stream in sim.generator._streams:
+        stream.next_at = sim._later(now, 100 * 3600)
+    engine.advance_to(later)
+    sim._refresh()
+    assert rising.price_rub > ladder.start_rub
+    assert rising.updated_at == later
+    assert still.price_rub == flat.start_rub
+    assert still.updated_at == now
+
+
+def test_freight_tab_markup(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "freight.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        page = client.get("/").text
+        js = client.get("/static/app.js").text
+        assert 'id="map"' in page
+        assert 'id="view-map"' in page
+        assert 'id="view-freight"' in page
+        assert 'id="tab-freight"' in page
+        assert "Грузы и рейсы" in page
+        assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
+        assert "Ожидаемая доля" in page
+        assert 'id="trips-transit"' in page
+        assert 'id="trips-waiting"' in page
+        assert 'id="trips-done"' in page
+        assert ">В пути<" in page and ">Ожидание<" in page and ">Завершённые<" in page
+        assert 'id="panel-trips"' in page and 'id="panel-cargos"' in page
+        assert "один груз" in page
+        assert "selectDash" in js
+        assert 'entityHref("cargo"' in js
+        assert 'entityHref("trip"' in js
+        assert "один груз" in js
+        assert "ещё не выехал" in js
+        assert "showPane" not in js
+        assert "tab-journal" not in js
+        state = client.get("/api/state").json()
+        assert "freight" in state
+        assert state["freight"]["live"] == []
+        assert state["freight"]["directions"] == []
+        assert state["freight"]["trips"]["in_transit_rows"] == []

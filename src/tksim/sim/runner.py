@@ -303,8 +303,7 @@ class WorldSim:
                 due = self._ladder_due.get(cargo.cargo_id)
                 if due is not None and now >= due:
                     hours = self._elapsed(cargo.created_at, now) // step
-                    self._record_price_steps(cargo, hours)
-                    cargo.price_rub = cargo.ladder.price_after(hours)
+                    self._apply_ladder(cargo, hours, now=now)
                     nxt = self._later(cargo.created_at, (hours + 1) * step)
                     self._ladder_due[cargo.cargo_id] = nxt if nxt > now else self._later(now, step)
             plan = self.plans.get(cargo.cargo_id)
@@ -312,20 +311,48 @@ class WorldSim:
                 if now >= plan.unload_end:
                     self._deliver(cargo, plan)
                 elif now >= plan.load_end:
-                    cargo.state = "in_transit"
+                    self._set_cargo_state(cargo, "in_transit", plan.load_end)
                 elif now >= plan.load_start:
-                    cargo.state = "loading"
+                    self._set_cargo_state(cargo, "loading", plan.load_start)
                 elif cargo.state not in {"expired", "delivered"}:
-                    cargo.state = "assigned"
+                    self._set_cargo_state(cargo, "assigned", plan.depart_at)
                 continue
             expire_at = self._expire_at.get(cargo.cargo_id)
             if cargo.state in {"new", "searching"} and expire_at is not None and now >= expire_at:
-                cargo.state = "expired"
+                self._set_cargo_state(cargo, "expired", expire_at)
                 cargo.close_reason = "expired"
                 self._release_others(cargo.cargo_id, keep=None)
 
     def _ladder_step_seconds(self) -> int:
         return self.engine.scenario.cargo.ladder_step_hours * 3600
+
+    def _mark_cargo(self, cargo: Cargo, when: datetime | None = None) -> None:
+        """Запомнить более поздний момент изменения. Более ранний штамп не затирает уже записанный."""
+        moment = self.engine.clock.now if when is None else when
+        current = cargo.updated_at or cargo.created_at
+        if cargo.updated_at is None or moment > current:
+            cargo.updated_at = moment
+
+    def _set_cargo_state(self, cargo: Cargo, state: str, when: datetime) -> None:
+        if cargo.state == state:
+            return
+        cargo.state = state
+        self._mark_cargo(cargo, when)
+
+    def _apply_ladder(self, cargo: Cargo, hours: int, *, now: datetime) -> None:
+        """Записать ступень лестницы. Время обновления — момент последнего реального роста ставки."""
+        ladder = cargo.ladder
+        if ladder is None:
+            return
+        previous = cargo.price_rub
+        self._record_price_steps(cargo, hours)
+        price = ladder.price_after(hours)
+        cargo.price_rub = price
+        changed = previous is None or round(float(price), 2) != round(float(previous), 2)
+        if not changed:
+            return
+        stamped = [item.sim_at for item in self.price_raises if item.cargo_id == cargo.cargo_id]
+        self._mark_cargo(cargo, stamped[-1] if stamped else now)
 
     def _record_price_steps(self, cargo: Cargo, hours: int) -> None:
         """Каждый шаг лестницы, где ставка реально выросла, — отдельное событие журнала."""
@@ -600,7 +627,7 @@ class WorldSim:
             return "late" if result.reason in {"bad_window", "late"} else "no_truck"
         self.plans[plan.cargo_id] = plan
         cargo = self.cargos[plan.cargo_id]
-        cargo.state = "assigned"
+        self._set_cargo_state(cargo, "assigned", self.engine.clock.now)
         self._store_deal(
             cargo,
             kind=kind,
@@ -663,6 +690,7 @@ class WorldSim:
             return
         cargo.state = "delivered"
         cargo.close_reason = None
+        self._mark_cargo(cargo, plan.unload_end)
         self._recognize_profit(cargo)
 
     def _recognize_profit(self, cargo: Cargo) -> None:
@@ -931,8 +959,7 @@ class WorldSim:
         step = self._ladder_step_seconds()
         hours = self._elapsed(cargo.created_at, now) // step
         if hours > 0:
-            self._record_price_steps(cargo, hours)
-            cargo.price_rub = cargo.ladder.price_after(hours)
+            self._apply_ladder(cargo, hours, now=now)
         due = self._later(cargo.created_at, (hours + 1) * step)
         self._ladder_due[cargo.cargo_id] = due if due > now else self._later(now, step)
 
