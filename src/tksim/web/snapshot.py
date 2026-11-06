@@ -12,6 +12,7 @@ from typing import Any
 
 from tksim.cargo.model import Cargo
 from tksim.labels import labels_payload
+from tksim.rates.quote import LADDER_TONNAGE_T
 from tksim.rates.snapshot import rates_status
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
@@ -101,7 +102,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             row = open_by_city.setdefault(cargo.origin, {})
             row[owner] = row.get(owner, 0) + 1
     rates = rates_status(sim.provider)
-    averages = _direction_averages(sim.cargos.values())
+    ati: dict[tuple[int, int, str, float], float | None] = {}
     trip_rows = _trip_rows(sim, now)
     return {
         "labels": labels_payload(),
@@ -129,7 +130,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         ],
         "companies": companies,
         "trucks": trucks,
-        "cargos": [_cargo_row(cargo, averages) for cargo in sim.cargos.values()],
+        "cargos": [_cargo_row(sim, cargo, ati) for cargo in sim.cargos.values()],
         "deals": [
             {
                 "id": deal.deal_id,
@@ -149,9 +150,41 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         "free_by_city": free,
         "open_cargos_by_city": open_by_city,
         "trips": _panel_trips(trip_rows),
-        "freight": _freight(sim, trip_rows, averages),
+        "freight": _freight(sim, trip_rows, ati),
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
     }
+
+
+def _ati_average(
+    sim: WorldSim,
+    origin: str,
+    dest: str,
+    *,
+    body_type: str,
+    weight_t: float,
+    cache: dict[tuple[int, int, str, float], float | None],
+) -> float | None:
+    """Средняя ATI направленной пары из провайдера (снимок или демо-фикстура). Нет числа — None, без выдумки."""
+    try:
+        from_city_id = sim.engine.scenario.city(origin).city_id
+        to_city_id = sim.engine.scenario.city(dest).city_id
+    except KeyError:
+        return None
+    key = (from_city_id, to_city_id, body_type, weight_t)
+    if key not in cache:
+        cache[key] = sim.provider.quote(
+            from_city_id=from_city_id,
+            to_city_id=to_city_id,
+            body_type=body_type,
+            weight_t=weight_t,
+        ).usable_average()
+    return cache[key]
+
+
+def _vs_avg(price: float | None, mean: float | None) -> float | None:
+    if price is None or mean is None or mean == 0:
+        return None
+    return (float(price) - mean) / mean * 100.0
 
 
 def _direction_averages(cargos: Iterable[Cargo]) -> dict[tuple[str, str], tuple[float, int]]:
@@ -167,12 +200,6 @@ def _direction_averages(cargos: Iterable[Cargo]) -> dict[tuple[str, str], tuple[
     return {pair: (sum(values) / len(values), len(values)) for pair, values in buckets.items()}
 
 
-def _vs_avg(price: float | None, mean: float | None) -> float | None:
-    if price is None or mean is None or mean == 0:
-        return None
-    return (float(price) - mean) / mean * 100.0
-
-
 def _average(averages: dict[tuple[str, str], tuple[float, int]], origin: str, dest: str) -> tuple[float | None, int]:
     found = averages.get((origin, dest))
     if found is None:
@@ -180,21 +207,19 @@ def _average(averages: dict[tuple[str, str], tuple[float, int]], origin: str, de
     return found
 
 
-def _ati_average(sim: WorldSim, origin: str, dest: str) -> float | None:
-    """Средняя ATI направленной пары: RateProvider.quote → usable_average, без ₽/км."""
-    origin_city = sim.engine.scenario.city(origin)
-    dest_city = sim.engine.scenario.city(dest)
-    quote = sim.provider.quote(
-        from_city_id=origin_city.city_id,
-        to_city_id=dest_city.city_id,
-        body_type="tent",
-        weight_t=sim.engine.scenario.cargo.weight_t,
+def _cargo_row(
+    sim: WorldSim,
+    cargo: Cargo,
+    cache: dict[tuple[int, int, str, float], float | None],
+) -> dict[str, Any]:
+    mean = _ati_average(
+        sim,
+        cargo.origin,
+        cargo.dest,
+        body_type=cargo.body_type,
+        weight_t=cargo.weight_t,
+        cache=cache,
     )
-    return quote.usable_average()
-
-
-def _cargo_row(cargo: Cargo, averages: dict[tuple[str, str], tuple[float, int]]) -> dict[str, Any]:
-    mean, samples = _average(averages, cargo.origin, cargo.dest)
     updated = cargo.updated_at or cargo.created_at
     return {
         "id": cargo.cargo_id,
@@ -212,7 +237,6 @@ def _cargo_row(cargo: Cargo, averages: dict[tuple[str, str], tuple[float, int]])
         "created_at": cargo.created_at.isoformat(),
         "updated_at": updated.isoformat(),
         "avg_rub": mean,
-        "avg_samples": samples,
         "vs_avg_pct": _vs_avg(cargo.price_rub, mean),
     }
 
@@ -220,7 +244,7 @@ def _cargo_row(cargo: Cargo, averages: dict[tuple[str, str], tuple[float, int]])
 def _freight(
     sim: WorldSim,
     trip_rows: list[dict[str, Any]],
-    averages: dict[tuple[str, str], tuple[float, int]],
+    cache: dict[tuple[int, int, str, float], float | None],
 ) -> dict[str, Any]:
     """Сводка вкладки «Грузы и рейсы»: доли направлений этого прогона и три списка рейсов."""
     cargos = list(sim.cargos.values())
@@ -229,6 +253,7 @@ def _freight(
     expired = sum(1 for cargo in cargos if cargo.state == "expired")
     directions = sim.generator.directions
     total_weight = sum(directions.weights)
+    averages = _direction_averages(cargos)
     counts: dict[tuple[str, str], int] = {}
     for cargo in cargos:
         pair = (cargo.origin, cargo.dest)
@@ -237,7 +262,15 @@ def _freight(
     for origin, dest in counts:
         count = counts[(origin, dest)]
         weight = directions.weight(origin, dest)
-        mean, samples = _average(averages, origin, dest)
+        run_mean, samples = _average(averages, origin, dest)
+        ati_mean = _ati_average(
+            sim,
+            origin,
+            dest,
+            body_type="tent",
+            weight_t=LADDER_TONNAGE_T,
+            cache=cache,
+        )
         direction_rows.append(
             {
                 "origin": origin,
@@ -246,13 +279,13 @@ def _freight(
                 "share_pct": None if created == 0 else 100.0 * count / created,
                 "weight": weight,
                 "weight_pct": None if total_weight == 0 else 100.0 * weight / total_weight,
-                "avg_rub": mean,
+                "avg_rub": run_mean,
                 "samples": samples,
-                "ati_avg_rub": _ati_average(sim, origin, dest),
+                "ati_avg_rub": ati_mean,
             }
         )
     direction_rows.sort(key=lambda row: (-row["count"], -row["weight"], row["origin"], row["dest"]))
-    live = [_cargo_row(cargo, averages) for cargo in cargos if cargo.state not in {"delivered", "expired"}]
+    live = [_cargo_row(sim, cargo, cache) for cargo in cargos if cargo.state not in {"delivered", "expired"}]
     live.sort(key=lambda row: (row["updated_at"], row["id"]), reverse=True)
     summary = sim.summary()
     phases: dict[str, list[dict[str, Any]]] = {"in_transit": [], "waiting": [], "completed": []}

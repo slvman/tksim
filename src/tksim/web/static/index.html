@@ -110,7 +110,7 @@
     </section>
     <section class="panel wide" id="panel-live-cargos">
       <h2>Живые грузы</h2>
-      <p class="freight-note">По времени последнего обновления. Средняя ставка направления — среднее ставок, уже увиденных в этом прогоне. Если в выборке один груз, средняя совпадает с его ставкой.</p>
+      <p class="freight-note">По времени последнего обновления. «К средней» — отклонение ставки груза от средней ATI этого направления (снимок или демо-ставки). Нет числа ATI — «нет данных ATI».</p>
       <div class="table-scroll">
         <table class="freight-table" id="live-cargos">
           <thead>
@@ -118,6 +118,7 @@
               <th>Появился</th>
               <th>Обновлён</th>
               <th>Направление</th>
+              <th>Статус</th>
               <th>Погрузка</th>
               <th class="num">Ставка</th>
               <th class="num">К средней</th>
@@ -204,7 +205,7 @@
     <button type="button" id="reset-cancel">Отмена</button>
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
-  <script src="/static/format.js?v=553a"></script>
+  <script src="/static/format.js?v=7c21"></script>
   <script src="/static/app.js?v=aedd"></script>
 </body>
 </html>
