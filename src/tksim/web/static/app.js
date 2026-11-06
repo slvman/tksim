@@ -926,6 +926,8 @@ function renderLiveCargos(rows) {
     row.vs_avg_pct,
     row.avg_samples,
     row.state,
+    row.load_from,
+    row.load_to,
     (row.visibility || []).join(","),
   ]);
   if (unchanged("freight-live", sig)) return;
@@ -960,12 +962,11 @@ function renderLiveCargos(rows) {
       if (typeof row.vs_avg_pct === "number" && row.vs_avg_pct < 0) vs.classList.add("vs-down");
       const note = rateNote(row.avg_rub, row.avg_samples);
       if (note) vs.title = note;
-      const load = `${when(row.load_from)}–${when(row.load_to)}`;
       tr.append(
         cell(when(row.created_at)),
         cell(when(row.updated_at)),
         direction,
-        cell(load),
+        cell(loadDays(row.load_from, row.load_to)),
         cell(row.price_rub == null ? "—" : `${money(row.price_rub)} ₽`, "num"),
         vs,
         cell((row.visibility || []).join(", ") || "—"),

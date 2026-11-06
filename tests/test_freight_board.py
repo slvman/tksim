@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.cargo.ladder import Ladder, make_ladder
@@ -355,6 +359,12 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'entityHref("trip"' in js
         assert "один груз" in js
         assert "ещё не выехал" in js
+        assert "loadDays(row.load_from, row.load_to)" in js
+        assert "when(row.load_from)" not in js
+        assert "when(row.load_to)" not in js
+        fmt = client.get("/static/format.js").text
+        assert "function loadDays(" in fmt
+        assert "function day(" in fmt
         assert "showPane" not in js
         assert "tab-journal" not in js
         state = client.get("/api/state").json()
@@ -362,3 +372,38 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert state["freight"]["live"] == []
         assert state["freight"]["directions"] == []
         assert state["freight"]["trips"]["in_transit_rows"] == []
+
+
+LOAD_DAYS_RUN = r"""
+const src = require("fs").readFileSync(process.argv[2], "utf8");
+eval(src);
+console.log(JSON.stringify({
+  same: loadDays("2026-11-04T14:55:00+03:00", "2026-11-04T23:00:00+03:00"),
+  span: loadDays("2026-11-04T14:55:00+03:00", "2026-11-06T11:51:00+03:00"),
+  mskMidnight: loadDays("2026-11-04T21:00:00Z", "2026-11-04T22:30:00Z"),
+  empty: loadDays(null, null),
+  whenStill: when("2026-11-04T14:55:00+03:00"),
+}));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+def test_load_column_shows_dates_without_times(tmp_path: Path) -> None:
+    script = tmp_path / "load_days.js"
+    script.write_text(LOAD_DAYS_RUN, encoding="utf-8")
+    static = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static" / "format.js"
+    out = subprocess.run(
+        ["node", str(script), str(static)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout
+    payload = json.loads(out)
+    assert payload["same"] == "04.11"
+    assert payload["span"] == "04.11–06.11"
+    assert payload["mskMidnight"] == "05.11"
+    assert payload["empty"] == "—"
+    assert payload["whenStill"] == "04.11 14:55"
+    assert ":" not in payload["same"]
+    assert ":" not in payload["span"]

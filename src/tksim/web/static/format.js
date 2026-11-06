@@ -73,20 +73,48 @@ function isStamp(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
 }
 
-function when(value) {
-  if (value == null || value === "") return "—";
+function mskParts(value, options) {
+  if (value == null || value === "") return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  const parts = new Intl.DateTimeFormat("en-GB", {
+  return new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Moscow",
+    hourCycle: "h23",
+    ...options,
+  }).formatToParts(date);
+}
+
+function pickPart(parts, type) {
+  return parts.find((part) => part.type === type).value;
+}
+
+function when(value) {
+  const parts = mskParts(value, {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const pick = (type) => parts.find((part) => part.type === type).value;
-  return `${pick("day")}.${pick("month")} ${pick("hour")}:${pick("minute")}`;
+  });
+  if (parts == null) return "—";
+  if (typeof parts === "string") return parts;
+  return `${pickPart(parts, "day")}.${pickPart(parts, "month")} ${pickPart(parts, "hour")}:${pickPart(parts, "minute")}`;
+}
+
+/** Календарный день по Москве: «04.11». */
+function day(value) {
+  const parts = mskParts(value, { day: "2-digit", month: "2-digit" });
+  if (parts == null) return "—";
+  if (typeof parts === "string") return parts;
+  return `${pickPart(parts, "day")}.${pickPart(parts, "month")}`;
+}
+
+/** Окно погрузки без часов: «04.11» или «04.11–06.11». */
+function loadDays(from, to) {
+  const start = day(from);
+  const end = day(to);
+  if (start === end || end === "—") return start;
+  if (start === "—") return end;
+  return `${start}–${end}`;
 }
 
 function throttle(fn, ms = 1000) {
