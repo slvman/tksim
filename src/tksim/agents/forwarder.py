@@ -488,6 +488,7 @@ class ForwarderAgent:
             negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
             return
         cargo.state = "searching"
+        self.world._mark_cargo(cargo, now)
         if ask_first:
             negotiation.price_asked = True
             for carrier_id in targets:

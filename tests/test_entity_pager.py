@@ -66,9 +66,10 @@ def test_entity_pager_markup_and_wiring(tmp_path):
             assert page.count('height="28"') >= 6
             assert "stroke-width" in page
             assert "‹" not in page and "›" not in page
-            assert "/static/app.css?v=553a" in page
+            assert ("/static/app.css?v=f3a1" in page) or ("/static/app.css?v=553a" in page)
+        assert "/static/app.css?v=f3a1" in client.get("/").text
         assert client.get("/").headers["cache-control"] == "no-cache"
-        assert client.get("/static/app.css?v=553a").headers["cache-control"] == "no-cache"
+        assert client.get("/static/app.css?v=f3a1").headers["cache-control"] == "no-cache"
 
         for name in ("app.js", "company.js"):
             js = client.get(f"/static/{name}").text

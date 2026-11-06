@@ -289,6 +289,7 @@ function applySnapshot(next, live = false) {
   renderMapStructure();
   renderTrips();
   renderCargos();
+  renderFreight();
   fillCompanyFilter();
   let cargoStale = false;
   if (next.journal_seq !== journalSeq || !live) {
@@ -792,6 +793,316 @@ function renderCargos() {
     cargoList.append(empty);
   }
   if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+}
+
+function sharePct(value) {
+  if (value == null || Number.isNaN(Number(value))) return "—";
+  return `${Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 0 })} %`;
+}
+
+function vsPct(value, samples) {
+  if (value == null || Number.isNaN(Number(value))) return "—";
+  const n = Number(value);
+  const digits = n.toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 0 });
+  const body = `${n > 0 ? "+" : ""}${digits} %`;
+  return samples === 1 ? `${body}, один груз` : body;
+}
+
+function statItem(caption, value) {
+  const span = document.createElement("span");
+  span.append(document.createTextNode(`${caption} `));
+  const strong = document.createElement("b");
+  strong.textContent = value;
+  span.append(strong);
+  return span;
+}
+
+function fillStats(node, items) {
+  if (!node) return;
+  node.replaceChildren(...items.map(([caption, value]) => statItem(caption, value)));
+}
+
+function cell(text, className) {
+  const td = document.createElement("td");
+  if (className) td.className = className;
+  td.textContent = text;
+  return td;
+}
+
+function directionLabel(origin, dest) {
+  return `${cityName(origin)} → ${cityName(dest)}`;
+}
+
+function rateNote(avg, samples) {
+  if (avg == null || !samples) return "";
+  const tail = samples === 1 ? ", один груз" : `, грузов ${samples}`;
+  return `средняя ${money(avg)} ₽${tail}`;
+}
+
+function renderFreight() {
+  if (!state || !state.freight) return;
+  const freight = state.freight;
+  const cargoStats = freight.cargos || {};
+  const tripStats = freight.trips || {};
+  if (!unchanged("freight-cargo-stats", cargoStats)) fillStats(document.querySelector("#cargo-stats"), [
+    ["всего", cargoStats.created ?? 0],
+    ["живые", cargoStats.open ?? 0],
+    ["новые", cargoStats.new ?? 0],
+    ["поиск", cargoStats.searching ?? 0],
+    ["назначены", cargoStats.assigned ?? 0],
+    ["погрузка", cargoStats.loading ?? 0],
+    ["в рейсе", cargoStats.in_transit ?? 0],
+    ["доставлены", cargoStats.delivered ?? 0],
+    ["сняты", cargoStats.expired ?? 0],
+    ["со ставкой", cargoStats.with_rate ?? 0],
+    ["без ставки", cargoStats.without_rate ?? 0],
+    ["общие", cargoStats.shared ?? 0],
+  ]);
+  if (!unchanged("freight-trip-stats", [
+    tripStats.in_transit,
+    tripStats.waiting,
+    tripStats.completed,
+    tripStats.loaded_km,
+    tripStats.empty_km,
+    tripStats.empty_share_pct,
+    tripStats.utilization_pct,
+  ])) fillStats(document.querySelector("#trip-stats"), [
+    ["в пути", tripStats.in_transit ?? 0],
+    ["ожидание", tripStats.waiting ?? 0],
+    ["завершены", tripStats.completed ?? 0],
+    ["гружёные км", money(tripStats.loaded_km ?? 0)],
+    ["порожние км", money(tripStats.empty_km ?? 0)],
+    ["порожний", sharePct(tripStats.empty_share_pct)],
+    ["загрузка", sharePct(tripStats.utilization_pct)],
+  ]);
+  renderDirectionTable(freight.directions || []);
+  renderLiveCargos(freight.live || []);
+  renderFreightTrips("trips-transit", tripStats.in_transit_rows || [], "Нет рейсов в пути");
+  renderFreightTrips("trips-waiting", tripStats.waiting_rows || [], "Нет ожидающих рейсов");
+  renderFreightTrips("trips-done", tripStats.completed_rows || [], "Нет завершённых рейсов");
+}
+
+function renderDirectionTable(rows) {
+  const body = document.querySelector("#cargo-directions tbody");
+  if (!body) return;
+  if (unchanged("freight-directions", rows)) return;
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = cell("Грузов ещё нет", "freight-empty");
+    td.colSpan = 6;
+    tr.append(td);
+    body.replaceChildren(tr);
+    return;
+  }
+  body.replaceChildren(
+    ...rows.map((row) => {
+      const tr = document.createElement("tr");
+      const avg = cell(row.avg_rub == null ? "—" : `${money(row.avg_rub)} ₽`, "num");
+      if (row.samples === 1) avg.textContent = `${money(row.avg_rub)} ₽, один груз`;
+      tr.append(
+        cell(directionLabel(row.origin, row.dest)),
+        cell(String(row.count), "num"),
+        cell(sharePct(row.share_pct), "num"),
+        cell(money(row.weight), "num"),
+        cell(sharePct(row.weight_pct), "num"),
+        avg,
+      );
+      return tr;
+    }),
+  );
+}
+
+function liveCargoIds() {
+  return uniqueIds(((state && state.freight && state.freight.live) || []).map((row) => row.id));
+}
+
+function renderLiveCargos(rows) {
+  const body = document.querySelector("#live-cargos tbody");
+  if (!body) return;
+  const sig = rows.map((row) => [
+    row.id,
+    row.updated_at,
+    row.price_rub,
+    row.vs_avg_pct,
+    row.avg_samples,
+    row.state,
+    (row.visibility || []).join(","),
+  ]);
+  if (unchanged("freight-live", sig)) return;
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = cell("Нет живых грузов", "freight-empty");
+    td.colSpan = 7;
+    tr.append(td);
+    body.replaceChildren(tr);
+    return;
+  }
+  body.replaceChildren(
+    ...rows.map((row) => {
+      const tr = document.createElement("tr");
+      const direction = document.createElement("td");
+      const link = document.createElement("a");
+      link.href = entityHref("cargo", row.id);
+      link.className = `linkish cargo-row cargo-${row.state || "new"}`;
+      link.dataset.key = row.id;
+      link.textContent = `${row.id} · ${directionLabel(row.origin, row.dest)}`;
+      link.addEventListener("click", (event) => {
+        if (!samePageEntityClick(event)) return;
+        event.preventDefault();
+        openCargo(row.id, { getIds: liveCargoIds });
+      });
+      direction.append(link);
+      const vs = document.createElement("td");
+      vs.className = "num";
+      const delta = vsPct(row.vs_avg_pct, row.avg_samples);
+      vs.textContent = delta;
+      if (typeof row.vs_avg_pct === "number" && row.vs_avg_pct > 0) vs.classList.add("vs-up");
+      if (typeof row.vs_avg_pct === "number" && row.vs_avg_pct < 0) vs.classList.add("vs-down");
+      const note = rateNote(row.avg_rub, row.avg_samples);
+      if (note) vs.title = note;
+      const load = `${when(row.load_from)}–${when(row.load_to)}`;
+      tr.append(
+        cell(when(row.created_at)),
+        cell(when(row.updated_at)),
+        direction,
+        cell(load),
+        cell(row.price_rub == null ? "—" : `${money(row.price_rub)} ₽`, "num"),
+        vs,
+        cell((row.visibility || []).join(", ") || "—"),
+      );
+      return tr;
+    }),
+  );
+  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+}
+
+function freightListIds(listId) {
+  const trips = state && state.freight && state.freight.trips;
+  const key = {
+    "trips-transit": "in_transit_rows",
+    "trips-waiting": "waiting_rows",
+    "trips-done": "completed_rows",
+  }[listId];
+  return uniqueIds(((trips && key && trips[key]) || []).map((trip) => trip.cargo_id));
+}
+
+function renderFreightTrips(listId, rows, emptyText) {
+  const list = document.querySelector(`#${listId}`);
+  if (!list) return;
+  const sig = rows.map((trip) => [
+    trip.cargo_id,
+    trip.status,
+    trip.phase,
+    trip.customer_id,
+    trip.carrier_id,
+    trip.price_rub,
+    trip.rate_rub,
+    trip.pair_cargo_id,
+    trip.money,
+  ]);
+  if (unchanged(`freight-${listId}`, sig)) return;
+  if (!rows.length) {
+    const item = document.createElement("li");
+    item.className = "freight-empty";
+    item.textContent = emptyText;
+    list.replaceChildren(item);
+    return;
+  }
+  list.replaceChildren(...rows.map((trip) => freightTripItem(trip, listId)));
+  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+}
+
+function freightNote(trip) {
+  if (trip.phase === "waiting" && trip.status === "to_pickup") {
+    return trip.empty ? "порожний, ещё не выехал" : "ещё не выехал";
+  }
+  if (trip.status === "loading") return "погрузка";
+  if (trip.status === "unloading") return "выгрузка";
+  if (trip.empty || trip.status === "to_pickup") return "порожний";
+  return "";
+}
+
+function freightTripItem(trip, listId) {
+  const item = document.createElement("li");
+  item.className = "freight-trip";
+  const head = document.createElement("div");
+  head.className = "freight-trip-head";
+  const link = document.createElement("a");
+  link.href = entityHref("trip", trip.cargo_id);
+  link.className = `linkish trip-row trip-${trip.status || "ex"}`;
+  link.dataset.key = trip.cargo_id;
+  const note = freightNote(trip);
+  const route = directionLabel(trip.origin, trip.dest);
+  link.textContent = `${trip.truck_id} ${route} · ${trip.cargo_id}`;
+  link.addEventListener("click", (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    openTrip(trip.cargo_id, { getIds: () => freightListIds(listId) });
+  });
+  head.append(link);
+  if (note) {
+    const mark = document.createElement("span");
+    mark.className = "freight-meta";
+    mark.textContent = note;
+    head.append(mark);
+  }
+  item.append(head);
+  const parties = [];
+  if (trip.customer_id) parties.push(`заказчик ${trip.customer_id}`);
+  if (trip.carrier_id) parties.push(`перевозчик ${trip.carrier_id}`);
+  if (trip.kind) parties.push(label(trip.kind));
+  const priceBits = [];
+  if (trip.price_rub != null) priceBits.push(`цена ${money(trip.price_rub)} ₽`);
+  if (trip.rate_rub != null) priceBits.push(`ставка ТК ${money(trip.rate_rub)} ₽`);
+  const meta = document.createElement("p");
+  meta.className = "freight-meta";
+  meta.textContent = [...parties, ...priceBits].join(" · ");
+  if (meta.textContent) item.append(meta);
+  const moneyRows = trip.money || [];
+  if (moneyRows.length) {
+    const economics = document.createElement("ul");
+    economics.className = "freight-money";
+    for (const row of moneyRows) {
+      const line = document.createElement("li");
+      const mark = row.recognized ? "заработано" : "ожидается";
+      line.textContent = `${row.company_id} · ${label(row.role)}: выручка ${money(row.revenue_rub)} ₽, ${label(row.cost_kind)} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ · ${mark}`;
+      economics.append(line);
+    }
+    item.append(economics);
+  }
+  if (trip.pair_cargo_id) {
+    const pair = document.createElement("a");
+    pair.href = entityHref("trip", trip.pair_cargo_id);
+    pair.className = "linkish";
+    pair.textContent = pairPhrase(trip);
+    pair.addEventListener("click", (event) => {
+      if (!samePageEntityClick(event)) return;
+      event.preventDefault();
+      openTrip(trip.pair_cargo_id, { getIds: () => freightListIds(listId) });
+    });
+    item.append(pair);
+  }
+  return item;
+}
+
+function selectDash(name) {
+  const freight = name === "freight";
+  const mapView = document.querySelector("#view-map");
+  const freightView = document.querySelector("#view-freight");
+  if (!mapView || !freightView) return;
+  mapView.hidden = freight;
+  freightView.hidden = !freight;
+  for (const button of document.querySelectorAll(".dash-tab")) {
+    const on = button.dataset.dash === (freight ? "freight" : "map");
+    button.classList.toggle("is-on", on);
+    button.setAttribute("aria-selected", on ? "true" : "false");
+  }
+  try {
+    sessionStorage.setItem("tksim-dash", freight ? "freight" : "map");
+  } catch {
+    /* приватный режим не хранит вкладку */
+  }
+  if (!freight && typeof map !== "undefined" && map) map.invalidateSize();
 }
 
 function renderClock() {
@@ -1519,5 +1830,16 @@ async function connect() {
   openStream();
   await applyDeepLink();
 }
+
+for (const button of document.querySelectorAll(".dash-tab")) {
+  button.addEventListener("click", () => selectDash(button.dataset.dash || "map"));
+}
+let savedDash = "map";
+try {
+  savedDash = sessionStorage.getItem("tksim-dash") || "map";
+} catch {
+  savedDash = "map";
+}
+selectDash(savedDash === "freight" ? "freight" : "map");
 
 connect();

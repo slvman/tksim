@@ -36,6 +36,8 @@ class Cargo:
     state: str = "new"
     close_reason: str | None = None
     claims: list[Claim] = field(default_factory=list)
+    # Момент последней смены состояния или ставки. Пусто — груз ещё не менялся после появления.
+    updated_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

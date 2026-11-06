@@ -6,7 +6,7 @@
   <title>tksim</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
-  <link rel="stylesheet" href="/static/app.css?v=553a">
+  <link rel="stylesheet" href="/static/app.css?v=f3a1">
 </head>
 <body>
   <header class="top">
@@ -26,7 +26,11 @@
     </div>
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
-  <main class="board">
+  <nav class="dash-tabs" aria-label="Разделы дашборда">
+    <button type="button" class="dash-tab is-on" id="tab-map" data-dash="map" role="tab" aria-controls="view-map" aria-selected="true">Карта</button>
+    <button type="button" class="dash-tab" id="tab-freight" data-dash="freight" role="tab" aria-controls="view-freight" aria-selected="false">Грузы и рейсы</button>
+  </nav>
+  <main class="board" id="view-map" role="tabpanel" aria-labelledby="tab-map">
     <section class="map-column">
       <div class="toolbar">
         <span>Карта</span>
@@ -74,6 +78,66 @@
         </div>
         <ul id="dialogs"></ul>
       </section>
+    </section>
+  </main>
+  <main class="freight-board" id="view-freight" role="tabpanel" aria-labelledby="tab-freight" hidden>
+    <section class="panel" id="panel-cargo-stats">
+      <h2>Грузы</h2>
+      <div id="cargo-stats" class="stat-line"></div>
+      <h3>Направления</h3>
+      <p class="freight-note">Доля — от грузов этого прогона. Вес и ожидаемая доля — месячная статистика направлений.</p>
+      <div class="table-scroll">
+        <table class="freight-table" id="cargo-directions">
+          <thead>
+            <tr>
+              <th>Направление</th>
+              <th class="num">Грузы</th>
+              <th class="num">Доля</th>
+              <th class="num">Вес</th>
+              <th class="num">Ожидаемая доля</th>
+              <th class="num">Средняя ставка</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel" id="panel-trip-stats">
+      <h2>Рейсы</h2>
+      <div id="trip-stats" class="stat-line"></div>
+      <p class="freight-note">Километры и загрузка — по планам этого прогона. В пути — машина уже едет, ожидание — стоит или ещё не выехала.</p>
+    </section>
+    <section class="panel wide" id="panel-live-cargos">
+      <h2>Живые грузы</h2>
+      <p class="freight-note">По времени последнего обновления. Средняя ставка направления — среднее ставок, уже увиденных в этом прогоне. Если в выборке один груз, средняя совпадает с его ставкой.</p>
+      <div class="table-scroll">
+        <table class="freight-table" id="live-cargos">
+          <thead>
+            <tr>
+              <th>Появился</th>
+              <th>Обновлён</th>
+              <th>Направление</th>
+              <th>Погрузка</th>
+              <th class="num">Ставка</th>
+              <th class="num">К средней</th>
+              <th>Кто видит</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel" id="panel-trips-transit">
+      <h2>В пути</h2>
+      <ul id="trips-transit"></ul>
+    </section>
+    <section class="panel" id="panel-trips-waiting">
+      <h2>Ожидание</h2>
+      <ul id="trips-waiting"></ul>
+    </section>
+    <section class="panel wide" id="panel-trips-done">
+      <h2>Завершённые</h2>
+      <ul id="trips-done"></ul>
     </section>
   </main>
   <dialog id="event-dialog">
@@ -140,6 +204,6 @@
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=553a"></script>
-  <script src="/static/app.js?v=553a"></script>
+  <script src="/static/app.js?v=f3a1"></script>
 </body>
 </html>

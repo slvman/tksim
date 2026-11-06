@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -100,6 +101,8 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             row = open_by_city.setdefault(cargo.origin, {})
             row[owner] = row.get(owner, 0) + 1
     rates = rates_status(sim.provider)
+    averages = _direction_averages(sim.cargos.values())
+    trip_rows = _trip_rows(sim, now)
     return {
         "labels": labels_payload(),
         "bus_mode": sim.engine.bus_mode,
@@ -126,23 +129,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         ],
         "companies": companies,
         "trucks": trucks,
-        "cargos": [
-            {
-                "id": cargo.cargo_id,
-                "owner": cargo.owner_company_id,
-                "visibility": list(cargo.visibility),
-                "origin": cargo.origin,
-                "dest": cargo.dest,
-                "state": cargo.state,
-                "price_rub": cargo.price_rub,
-                "shared": cargo.shared,
-                "weight_t": cargo.weight_t,
-                "volume_m3": cargo.volume_m3,
-                "load_from": cargo.load_from.isoformat(),
-                "load_to": cargo.load_to.isoformat(),
-            }
-            for cargo in sim.cargos.values()
-        ],
+        "cargos": [_cargo_row(cargo, averages) for cargo in sim.cargos.values()],
         "deals": [
             {
                 "id": deal.deal_id,
@@ -161,26 +148,148 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         ],
         "free_by_city": free,
         "open_cargos_by_city": open_by_city,
-        "trips": _trip_rows(sim, now),
+        "trips": _panel_trips(trip_rows),
+        "freight": _freight(sim, trip_rows, averages),
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
     }
 
 
+def _direction_averages(cargos: Iterable[Cargo]) -> dict[tuple[str, str], tuple[float, int]]:
+    """Средняя ставка направленной пары — среднее price_rub грузов этого прогона, у которых ставка есть.
+
+    Груз без ставки в среднее не входит и сам по себе ставку не создаёт.
+    """
+    buckets: dict[tuple[str, str], list[float]] = {}
+    for cargo in cargos:
+        if cargo.price_rub is None:
+            continue
+        buckets.setdefault((cargo.origin, cargo.dest), []).append(float(cargo.price_rub))
+    return {pair: (sum(values) / len(values), len(values)) for pair, values in buckets.items()}
+
+
+def _vs_avg(price: float | None, mean: float | None) -> float | None:
+    if price is None or mean is None or mean == 0:
+        return None
+    return (float(price) - mean) / mean * 100.0
+
+
+def _average(averages: dict[tuple[str, str], tuple[float, int]], origin: str, dest: str) -> tuple[float | None, int]:
+    found = averages.get((origin, dest))
+    if found is None:
+        return None, 0
+    return found
+
+
+def _cargo_row(cargo: Cargo, averages: dict[tuple[str, str], tuple[float, int]]) -> dict[str, Any]:
+    mean, samples = _average(averages, cargo.origin, cargo.dest)
+    updated = cargo.updated_at or cargo.created_at
+    return {
+        "id": cargo.cargo_id,
+        "owner": cargo.owner_company_id,
+        "visibility": list(cargo.visibility),
+        "origin": cargo.origin,
+        "dest": cargo.dest,
+        "state": cargo.state,
+        "price_rub": cargo.price_rub,
+        "shared": cargo.shared,
+        "weight_t": cargo.weight_t,
+        "volume_m3": cargo.volume_m3,
+        "load_from": cargo.load_from.isoformat(),
+        "load_to": cargo.load_to.isoformat(),
+        "created_at": cargo.created_at.isoformat(),
+        "updated_at": updated.isoformat(),
+        "avg_rub": mean,
+        "avg_samples": samples,
+        "vs_avg_pct": _vs_avg(cargo.price_rub, mean),
+    }
+
+
+def _freight(
+    sim: WorldSim,
+    trip_rows: list[dict[str, Any]],
+    averages: dict[tuple[str, str], tuple[float, int]],
+) -> dict[str, Any]:
+    """Сводка вкладки «Грузы и рейсы»: доли направлений этого прогона и три списка рейсов."""
+    cargos = list(sim.cargos.values())
+    created = len(cargos)
+    delivered = sum(1 for cargo in cargos if cargo.state == "delivered")
+    expired = sum(1 for cargo in cargos if cargo.state == "expired")
+    directions = sim.generator.directions
+    total_weight = sum(directions.weights)
+    counts: dict[tuple[str, str], int] = {}
+    for cargo in cargos:
+        pair = (cargo.origin, cargo.dest)
+        counts[pair] = counts.get(pair, 0) + 1
+    direction_rows: list[dict[str, Any]] = []
+    for origin, dest in counts:
+        count = counts[(origin, dest)]
+        weight = directions.weight(origin, dest)
+        mean, samples = _average(averages, origin, dest)
+        direction_rows.append(
+            {
+                "origin": origin,
+                "dest": dest,
+                "count": count,
+                "share_pct": None if created == 0 else 100.0 * count / created,
+                "weight": weight,
+                "weight_pct": None if total_weight == 0 else 100.0 * weight / total_weight,
+                "avg_rub": mean,
+                "samples": samples,
+            }
+        )
+    direction_rows.sort(key=lambda row: (-row["count"], -row["weight"], row["origin"], row["dest"]))
+    live = [_cargo_row(cargo, averages) for cargo in cargos if cargo.state not in {"delivered", "expired"}]
+    live.sort(key=lambda row: (row["updated_at"], row["id"]), reverse=True)
+    summary = sim.summary()
+    phases: dict[str, list[dict[str, Any]]] = {"in_transit": [], "waiting": [], "completed": []}
+    for row in trip_rows:
+        phases[row["phase"]].append(row)
+    phases["in_transit"].sort(key=lambda row: row["arrive_at"])
+    phases["waiting"].sort(key=lambda row: row["depart_at"])
+    phases["completed"].sort(key=lambda row: row["unload_end"], reverse=True)
+    return {
+        "cargos": {
+            "created": created,
+            "open": created - delivered - expired,
+            "new": sum(1 for cargo in cargos if cargo.state == "new"),
+            "searching": sum(1 for cargo in cargos if cargo.state == "searching"),
+            "assigned": sum(1 for cargo in cargos if cargo.state == "assigned"),
+            "loading": sum(1 for cargo in cargos if cargo.state == "loading"),
+            "in_transit": sum(1 for cargo in cargos if cargo.state == "in_transit"),
+            "delivered": delivered,
+            "expired": expired,
+            "with_rate": sum(1 for cargo in cargos if cargo.price_rub is not None),
+            "without_rate": sum(1 for cargo in cargos if cargo.price_rub is None),
+            "shared": sum(1 for cargo in cargos if cargo.shared),
+        },
+        "directions": direction_rows,
+        "live": live,
+        "trips": {
+            "in_transit": len(phases["in_transit"]),
+            "waiting": len(phases["waiting"]),
+            "completed": len(phases["completed"]),
+            "loaded_km": summary.loaded_km,
+            "empty_km": summary.empty_km,
+            "empty_share_pct": summary.empty_share * 100.0,
+            "utilization_pct": summary.utilization * 100.0,
+            "in_transit_rows": phases["in_transit"],
+            "waiting_rows": phases["waiting"],
+            "completed_rows": phases["completed"],
+        },
+    }
+
+
 def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
-    """Активные рейсы и недавно завершённые (по unload_end)."""
-    active: list[dict[str, Any]] = []
-    done: list[dict[str, Any]] = []
+    """Все рейсы прогона, кроме снятых. Карта берёт из них активные и 20 последних завершённых."""
+    rows: list[dict[str, Any]] = []
     for cargo_id, plan in sim.plans.items():
         cargo = sim.cargos.get(cargo_id)
-        if cargo is None:
+        if cargo is None or cargo.state == "expired":
             continue
         truck = sim.engine.trucks.get(plan.truck_id)
         company_id = None if truck is None else truck.company_id
         if cargo.state == "delivered":
             status = "delivered"
-            bucket = done
-        elif cargo.state == "expired":
-            continue
         elif plan.depart_at <= now < plan.unload_end or cargo.state in {"assigned", "loading", "in_transit"}:
             if now < plan.load_end:
                 status = "loading" if now >= plan.arrive_pickup else "to_pickup"
@@ -188,11 +297,10 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
                 status = "in_transit"
             else:
                 status = "unloading"
-            bucket = active
         else:
             continue
         deal = sim.deals.get(cargo_id)
-        bucket.append(
+        rows.append(
             {
                 "truck_id": plan.truck_id,
                 "company_id": company_id,
@@ -201,13 +309,40 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
                 "dest": cargo.dest,
                 "empty": plan.origin_city != cargo.origin and now < plan.arrive_pickup,
                 "status": status,
+                "phase": _trip_phase(status, now, plan.depart_at),
                 "depart_at": plan.depart_at.isoformat(),
                 "arrive_at": plan.arrive_dest.isoformat(),
                 "unload_end": plan.unload_end.isoformat(),
+                "customer_id": None if deal is None else deal.customer_id,
+                "carrier_id": None if deal is None else deal.carrier_id,
+                "kind": None if deal is None else deal.kind,
+                "price_rub": None if deal is None else deal.customer_price_rub,
+                "rate_rub": None if deal is None else deal.carrier_rate_rub,
+                "money": [] if deal is None else sim.deal_money(cargo_id),
                 "pair_cargo_id": None if deal is None else deal.pair_cargo_id,
                 "pair_deal_id": None if deal is None else deal.pair_deal_id,
             }
         )
+    return rows
+
+
+def _trip_phase(status: str, now: datetime, depart_at: datetime) -> str:
+    """В пути — машина уже едет. Ожидание — стоит или ещё не выехала. Завершён — доставлен."""
+    if status == "delivered":
+        return "completed"
+    if status == "in_transit":
+        return "in_transit"
+    if status in {"loading", "unloading"}:
+        return "waiting"
+    if status == "to_pickup" and now >= depart_at:
+        return "in_transit"
+    return "waiting"
+
+
+def _panel_trips(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Как раньше на карте: активные по прибытию, затем 20 последних завершённых."""
+    active = [row for row in rows if row["phase"] != "completed"]
+    done = [row for row in rows if row["phase"] == "completed"]
     active.sort(key=lambda row: row["arrive_at"])
     done.sort(key=lambda row: row["unload_end"], reverse=True)
     return active + done[:20]
