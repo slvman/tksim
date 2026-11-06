@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from tksim.cargo.ladder import Ladder, make_ladder
 from tksim.cargo.model import Cargo
-from tksim.rates.provider import FixtureRateProvider
+from tksim.rates.provider import FixtureRateProvider, GapRateProvider
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import Deal, WorldSim
 from tksim.web.app import create_app
@@ -19,8 +19,19 @@ from tksim.world.engine import WorldEngine
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
 
 
-def _sim(engine: WorldEngine) -> WorldSim:
-    return WorldSim(engine, FixtureRateProvider.from_path(FIXTURE), seed=7)
+def _sim(engine: WorldEngine, provider=None) -> WorldSim:
+    return WorldSim(engine, provider or FixtureRateProvider.from_path(FIXTURE), seed=7)
+
+
+def _ati_avg(sim: WorldSim, origin: str, dest: str) -> float | None:
+    origin_city = sim.engine.scenario.city(origin)
+    dest_city = sim.engine.scenario.city(dest)
+    return sim.provider.quote(
+        from_city_id=origin_city.city_id,
+        to_city_id=dest_city.city_id,
+        body_type="tent",
+        weight_t=20.0,
+    ).usable_average()
 
 
 def _cargo(now, **overrides) -> Cargo:
@@ -87,7 +98,7 @@ def _deal(cargo_id: str, now, **overrides) -> Deal:
     return Deal(**fields)
 
 
-def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: WorldEngine) -> None:
+def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: WorldEngine) -> None:
     sim = _sim(engine)
     now = engine.clock.now
     born = now
@@ -117,6 +128,7 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
             state="new",
             origin="msk",
             dest="yar",
+            dest_city_id=290,
             price_rub=None,
             ladder=None,
             source="gap",
@@ -131,6 +143,8 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
             state="new",
             origin="yar",
             dest="msk",
+            origin_city_id=290,
+            dest_city_id=3611,
             price_rub=5_000,
             updated_at=born,
             shared=True,
@@ -164,7 +178,12 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
     assert kazan["count"] == 3
     assert kazan["share_pct"] == 60
     assert kazan["samples"] == 3
-    assert kazan["avg_rub"] == 20_000
+    msk_kzn = _ati_avg(sim, "msk", "kzn")
+    msk_yar = _ati_avg(sim, "msk", "yar")
+    yar_msk = _ati_avg(sim, "yar", "msk")
+    assert msk_kzn == 60_680
+    assert kazan["avg_rub"] == msk_kzn
+    assert kazan["avg_rub"] != 20_000
     assert kazan["weight"] == sim.generator.directions.weight("msk", "kzn")
     assert kazan["weight"] > 0
     total_weight = sum(sim.generator.directions.weights)
@@ -172,22 +191,35 @@ def test_direction_shares_and_live_cargos_use_rates_seen_in_the_run(engine: Worl
     assert by_pair[("msk", "yar")]["count"] == 1
     assert by_pair[("msk", "yar")]["share_pct"] == 20
     assert by_pair[("msk", "yar")]["samples"] == 0
-    assert by_pair[("msk", "yar")]["avg_rub"] is None
+    assert by_pair[("msk", "yar")]["avg_rub"] == msk_yar
 
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
-    assert live[0]["vs_avg_pct"] == 50
-    assert live[0]["avg_samples"] == 3
-    assert live[2]["vs_avg_pct"] == -50
+    assert live[0]["avg_rub"] == msk_kzn
+    assert live[0]["vs_avg_pct"] == (30_000 - msk_kzn) / msk_kzn * 100
+    assert "avg_samples" not in live[0]
+    assert live[2]["vs_avg_pct"] == (10_000 - msk_kzn) / msk_kzn * 100
     assert live[1]["price_rub"] is None
+    assert live[1]["avg_rub"] == msk_yar
     assert live[1]["vs_avg_pct"] is None
     assert live[1]["visibility"] == ["Эксп2", "ТК3"]
     alone = live[3]
-    assert alone["avg_samples"] == 1
-    assert alone["avg_rub"] == 5_000
-    assert alone["vs_avg_pct"] == 0
+    assert alone["avg_rub"] == yar_msk
+    assert alone["vs_avg_pct"] == (5_000 - yar_msk) / yar_msk * 100
     assert alone["created_at"] == born.isoformat()
     assert "C-DONE" not in {row["id"] for row in live}
+
+
+def test_vs_avg_is_empty_when_ati_has_no_lane(engine: WorldEngine) -> None:
+    sim = _sim(engine, GapRateProvider())
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-NOATI", state="searching", price_rub=30_000))
+    freight = build_snapshot(sim, pulse=None)["freight"]
+    row = freight["live"][0]
+    assert row["price_rub"] == 30_000
+    assert row["avg_rub"] is None
+    assert row["vs_avg_pct"] is None
+    assert freight["directions"][0]["avg_rub"] is None
 
 
 def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> None:
@@ -344,16 +376,19 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "Грузы и рейсы" in page
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
         assert "Ожидаемая доля" in page
+        assert "средняя ATI" in page
         assert 'id="trips-transit"' in page
         assert 'id="trips-waiting"' in page
         assert 'id="trips-done"' in page
         assert ">В пути<" in page and ">Ожидание<" in page and ">Завершённые<" in page
         assert 'id="panel-trips"' in page and 'id="panel-cargos"' in page
-        assert "один груз" in page
+        assert "один груз" not in page
         assert "selectDash" in js
         assert 'entityHref("cargo"' in js
         assert 'entityHref("trip"' in js
-        assert "один груз" in js
+        assert "один груз" not in js
+        assert "нет данных ATI" in js
+        assert "средняя ATI" in js
         assert "ещё не выехал" in js
         assert "showPane" not in js
         assert "tab-journal" not in js

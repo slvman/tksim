@@ -800,12 +800,12 @@ function sharePct(value) {
   return `${Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 0 })} %`;
 }
 
-function vsPct(value, samples) {
+function vsPct(value, avg) {
+  if (avg == null) return "нет данных ATI";
   if (value == null || Number.isNaN(Number(value))) return "—";
   const n = Number(value);
   const digits = n.toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 0 });
-  const body = `${n > 0 ? "+" : ""}${digits} %`;
-  return samples === 1 ? `${body}, один груз` : body;
+  return `${n > 0 ? "+" : ""}${digits} %`;
 }
 
 function statItem(caption, value) {
@@ -833,10 +833,9 @@ function directionLabel(origin, dest) {
   return `${cityName(origin)} → ${cityName(dest)}`;
 }
 
-function rateNote(avg, samples) {
-  if (avg == null || !samples) return "";
-  const tail = samples === 1 ? ", один груз" : `, грузов ${samples}`;
-  return `средняя ${money(avg)} ₽${tail}`;
+function rateNote(avg) {
+  if (avg == null) return "";
+  return `средняя ATI ${money(avg)} ₽`;
 }
 
 function renderFreight() {
@@ -897,8 +896,7 @@ function renderDirectionTable(rows) {
   body.replaceChildren(
     ...rows.map((row) => {
       const tr = document.createElement("tr");
-      const avg = cell(row.avg_rub == null ? "—" : `${money(row.avg_rub)} ₽`, "num");
-      if (row.samples === 1) avg.textContent = `${money(row.avg_rub)} ₽, один груз`;
+      const avg = cell(row.avg_rub == null ? "нет данных ATI" : `${money(row.avg_rub)} ₽`, "num");
       tr.append(
         cell(directionLabel(row.origin, row.dest)),
         cell(String(row.count), "num"),
@@ -924,7 +922,7 @@ function renderLiveCargos(rows) {
     row.updated_at,
     row.price_rub,
     row.vs_avg_pct,
-    row.avg_samples,
+    row.avg_rub,
     row.state,
     (row.visibility || []).join(","),
   ]);
@@ -954,11 +952,11 @@ function renderLiveCargos(rows) {
       direction.append(link);
       const vs = document.createElement("td");
       vs.className = "num";
-      const delta = vsPct(row.vs_avg_pct, row.avg_samples);
+      const delta = vsPct(row.vs_avg_pct, row.avg_rub);
       vs.textContent = delta;
       if (typeof row.vs_avg_pct === "number" && row.vs_avg_pct > 0) vs.classList.add("vs-up");
       if (typeof row.vs_avg_pct === "number" && row.vs_avg_pct < 0) vs.classList.add("vs-down");
-      const note = rateNote(row.avg_rub, row.avg_samples);
+      const note = rateNote(row.avg_rub);
       if (note) vs.title = note;
       const load = `${when(row.load_from)}–${when(row.load_to)}`;
       tr.append(
