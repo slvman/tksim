@@ -10,6 +10,7 @@ from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
 
+from tksim.cargo.ladder import DEFAULT_UNCLAIMED_RAISE_MAX_PCT, DEFAULT_UNCLAIMED_RAISE_PCT
 from tksim.resources import resource_path
 from tksim.world.clock import SPEED_PRESETS, ensure_msk
 from tksim.world.movement import clock_seconds, day_length_seconds, in_work
@@ -133,6 +134,9 @@ class CargoParams:
     expire_days: int
     shared_per_day: float
     ladder_step_hours: int = 1
+    # 5 — прежний розыгрыш шага в процентах средней. 40 — потолок «средняя + 40%».
+    unclaimed_raise_pct: float = DEFAULT_UNCLAIMED_RAISE_PCT
+    unclaimed_raise_max_pct: float = DEFAULT_UNCLAIMED_RAISE_MAX_PCT
 
 
 @dataclass(frozen=True, slots=True)
@@ -487,6 +491,16 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         ladder_step_hours = _positive_int(row["ladder_step_hours"], "cargo.ladder_step_hours")
     else:
         ladder_step_hours = 1
+    if "unclaimed_raise_pct" in row:
+        unclaimed_raise_pct = _non_negative_float(row["unclaimed_raise_pct"], "cargo.unclaimed_raise_pct")
+    else:
+        unclaimed_raise_pct = DEFAULT_UNCLAIMED_RAISE_PCT
+    if "unclaimed_raise_max_pct" in row:
+        unclaimed_raise_max_pct = _non_negative_float(
+            row["unclaimed_raise_max_pct"], "cargo.unclaimed_raise_max_pct"
+        )
+    else:
+        unclaimed_raise_max_pct = DEFAULT_UNCLAIMED_RAISE_MAX_PCT
     return CargoParams(
         carrier_per_day=_non_negative_float(row["carrier_per_day"], "cargo.carrier_per_day"),
         forwarder_per_day=_non_negative_float(row["forwarder_per_day"], "cargo.forwarder_per_day"),
@@ -497,6 +511,8 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         expire_days=int(row["expire_days"]),
         shared_per_day=_positive_float(row["shared_per_day"], "cargo.shared_per_day"),
         ladder_step_hours=ladder_step_hours,
+        unclaimed_raise_pct=unclaimed_raise_pct,
+        unclaimed_raise_max_pct=unclaimed_raise_max_pct,
     )
 
 

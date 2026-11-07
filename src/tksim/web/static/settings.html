@@ -181,6 +181,24 @@
                   <span class="unit-input"><input id="ladder-step" name="ladder-step" type="number" min="1" step="1" data-key="cargo.ladder_step_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="unclaimed-raise">Повышение за шаг, пока груз не взяли</label>
+                  <p class="field-hint">Процент средней ATI за шаг лестницы, пока рейс не назначен. 5 — как сейчас: у груза свой шаг, 0 %, 2–5 % или 5 %, и бывшие 5 % остаются 5 %. Другое число ставит бывшие 5 % на этот процент, меньшие шаги сжимаются вместе с ним. 0 — не повышать.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="unclaimed-raise" name="unclaimed-raise" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="unclaimed-raise-max">Максимум повышения, пока груз не взяли</label>
+                  <p class="field-hint">Потолок цены заказчика: средняя ATI плюс этот процент. Выше лестница не поднимает цену груза, который ещё не взяли. Сейчас 40.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="unclaimed-raise-max" name="unclaimed-raise-max" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_max_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
             </div>
           </section>
 

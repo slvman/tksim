@@ -718,7 +718,11 @@ function directionsNote() {
   const ladder = state.stats.ladder || { live: 0, at_ceiling: 0 };
   const parts = [];
   if (deltas.length) parts.push(`Живые грузы со ставкой: в среднем <b>${signedPct(sum(deltas) / deltas.length)}</b> к ATI по ${deltas.length}.`);
-  if (ladder.live) parts.push(`На потолке лестницы (+40 % к ATI) уже <b>${ladder.at_ceiling} из ${ladder.live}</b>: ставку поднимать некуда, а машины нет.`);
+  if (ladder.live) {
+    const cap = Number(ladder.max_raise_pct);
+    const digits = Number.isFinite(cap) && !Number.isInteger(cap) ? 1 : 0;
+    parts.push(`На потолке лестницы (+${pctText(Number.isFinite(cap) ? cap : 40, digits)} к ATI) уже <b>${ladder.at_ceiling} из ${ladder.live}</b>: ставку поднимать некуда, а машины нет.`);
+  }
   return parts.join(" ");
 }
 

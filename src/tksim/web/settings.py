@@ -22,6 +22,7 @@ from tksim.agents.daily import (
     DEFAULT_TIMEOUT_S,
     DailyCallConfig,
 )
+from tksim.cargo.ladder import DEFAULT_UNCLAIMED_RAISE_MAX_PCT, DEFAULT_UNCLAIMED_RAISE_PCT
 from tksim.resources import runtime_dir
 from tksim.scenario import START_TRUCKS, Policy, Scenario
 
@@ -52,6 +53,8 @@ class SystemSettings:
     shared_max: int
     expire_days: int
     ladder_step_hours: int
+    unclaimed_raise_pct: float
+    unclaimed_raise_max_pct: float
     journal_query_limit: int
     journal_limit_max: int
     journal_limit: int
@@ -83,6 +86,8 @@ class SystemSettings:
             shared_max=cargo.shared_max,
             expire_days=cargo.expire_days,
             ladder_step_hours=cargo.ladder_step_hours,
+            unclaimed_raise_pct=cargo.unclaimed_raise_pct,
+            unclaimed_raise_max_pct=cargo.unclaimed_raise_max_pct,
             journal_query_limit=JOURNAL_QUERY_LIMIT,
             journal_limit_max=JOURNAL_LIMIT_MAX,
             journal_limit=JOURNAL_LIMIT,
@@ -172,6 +177,14 @@ class SystemSettings:
                 _need(cargo, "ladder_step_hours", "Шаг лестницы, часы"),
                 "Шаг лестницы, часы",
             ),
+            unclaimed_raise_pct=_non_negative_float(
+                cargo.get("unclaimed_raise_pct", DEFAULT_UNCLAIMED_RAISE_PCT),
+                "Повышение за шаг, пока груз не взяли",
+            ),
+            unclaimed_raise_max_pct=_non_negative_float(
+                cargo.get("unclaimed_raise_max_pct", DEFAULT_UNCLAIMED_RAISE_MAX_PCT),
+                "Максимум повышения, пока груз не взяли",
+            ),
             journal_query_limit=_positive_int(
                 _need(journal, "journal_query_limit", "Запрос журнала на главной"),
                 "Запрос журнала на главной",
@@ -232,6 +245,8 @@ class SystemSettings:
                 "shared_max": self.shared_max,
                 "expire_days": self.expire_days,
                 "ladder_step_hours": self.ladder_step_hours,
+                "unclaimed_raise_pct": self.unclaimed_raise_pct,
+                "unclaimed_raise_max_pct": self.unclaimed_raise_max_pct,
             },
             "journal": {
                 "journal_query_limit": self.journal_query_limit,
@@ -301,6 +316,8 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         shared_max=settings.shared_max,
         expire_days=settings.expire_days,
         ladder_step_hours=settings.ladder_step_hours,
+        unclaimed_raise_pct=settings.unclaimed_raise_pct,
+        unclaimed_raise_max_pct=settings.unclaimed_raise_max_pct,
     )
     speed = replace(scenario.speed, default_local=settings.default_local)
     return replace(

@@ -17,6 +17,7 @@ from tksim.agents.forwarder import ForwarderAgent
 from tksim.agents.rules import deadline_seconds
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
+from tksim.cargo.ladder import Ladder, raise_ceiling_rub, raise_step_pct
 from tksim.cargo.model import Cargo, Claim
 from tksim.ledger import LedgerEntry, ProfitLine, daily_fixed_rub, deal_profit_lines
 from tksim.money import rubles
@@ -342,6 +343,13 @@ class WorldSim:
         cargo.state = state
         self._mark_cargo(cargo, when)
 
+    def _unclaimed_limits(self, ladder: Ladder) -> tuple[float, float]:
+        """Процент шага и потолок в рублях. 5 и 40 повторяют прежнюю лестницу."""
+        params = self.engine.scenario.cargo
+        step = raise_step_pct(ladder.step_pct, params.unclaimed_raise_pct)
+        ceiling = raise_ceiling_rub(ladder.average_rub, params.unclaimed_raise_max_pct)
+        return step, float(ceiling)
+
     def _apply_ladder(self, cargo: Cargo, hours: int, *, now: datetime) -> None:
         """Записать ступень лестницы. Время обновления — момент последнего реального роста ставки."""
         ladder = cargo.ladder
@@ -349,7 +357,11 @@ class WorldSim:
             return
         previous = cargo.price_rub
         self._record_price_steps(cargo, hours)
-        price = ladder.price_after(hours)
+        step_pct, ceiling = self._unclaimed_limits(ladder)
+        price = ladder.price_after(hours, step_pct=step_pct, ceiling_rub=ceiling)
+        # Ноль и более низкий потолок не повышают цену и не опускают уже выросшую.
+        if previous is not None and price < previous:
+            price = previous
         cargo.price_rub = price
         changed = previous is None or round(float(price), 2) != round(float(previous), 2)
         if not changed:
@@ -361,11 +373,12 @@ class WorldSim:
         """Каждый шаг лестницы, где ставка реально выросла, — отдельное событие журнала."""
         ladder = cargo.ladder
         old = cargo.price_rub
-        if ladder is None or ladder.step_pct <= 0 or old is None or hours <= 0:
+        if ladder is None or old is None or hours <= 0:
             return
-        if old >= ladder.ceiling_rub - 1e-6:
+        step_pct, ceiling = self._unclaimed_limits(ladder)
+        if step_pct <= 0 or old >= ceiling - 1e-6:
             return
-        step = ladder.average_rub * (ladder.step_pct / 100)
+        step = ladder.average_rub * (step_pct / 100)
         if step <= 0:
             return
         prev_h = int(round((old - ladder.start_rub) / step))
@@ -373,9 +386,9 @@ class WorldSim:
             prev_h = 0
         step_hours = self.engine.scenario.cargo.ladder_step_hours
         for hour in range(prev_h + 1, hours + 1):
-            previous = ladder.price_after(hour - 1)
-            price = ladder.price_after(hour)
-            if round(price, 2) <= round(previous, 2):
+            previous = ladder.price_after(hour - 1, step_pct=step_pct, ceiling_rub=ceiling)
+            price = ladder.price_after(hour, step_pct=step_pct, ceiling_rub=ceiling)
+            if round(price, 2) <= round(previous, 2) or round(price, 2) <= round(float(old), 2):
                 continue
             self.price_raises.append(
                 PriceRaise(

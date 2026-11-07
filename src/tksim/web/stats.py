@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from tksim.cargo.ladder import raise_ceiling_rub
 from tksim.ledger import daily_fixed_rub
 from tksim.sim.runner import WorldSim
 from tksim.world.clock import MSK
@@ -156,7 +157,7 @@ def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
     return rows
 
 
-def _ladder(sim: WorldSim) -> dict[str, int]:
+def _ladder(sim: WorldSim) -> dict[str, int | float]:
     """Живые грузы на лестнице ставки и сколько из них уже упёрлись в потолок."""
     climbing = 0
     ceiling = 0
@@ -164,9 +165,14 @@ def _ladder(sim: WorldSim) -> dict[str, int]:
         if cargo.state not in {"new", "searching"} or cargo.ladder is None or cargo.price_rub is None:
             continue
         climbing += 1
-        if cargo.price_rub >= cargo.ladder.ceiling_rub - 1:
+        cap = raise_ceiling_rub(cargo.ladder.average_rub, sim.engine.scenario.cargo.unclaimed_raise_max_pct)
+        if cargo.price_rub >= cap - 1:
             ceiling += 1
-    return {"live": climbing, "at_ceiling": ceiling}
+    return {
+        "live": climbing,
+        "at_ceiling": ceiling,
+        "max_raise_pct": sim.engine.scenario.cargo.unclaimed_raise_max_pct,
+    }
 
 
 def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
