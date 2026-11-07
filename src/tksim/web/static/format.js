@@ -15,7 +15,8 @@ const DETAIL_RU = {
   reason: "причина",
   round: "раунд",
   first_sent_at: "первая рассылка",
-  rate_rub: "ставка ТК, ₽",
+  rate_rub: "ставка, ₽",
+  min_rate_rub: "минимум ТК, ₽",
   truck_id: "машина",
   forwarder_id: "экспедитор",
   carrier_id: "перевозчик",
@@ -26,8 +27,13 @@ const DETAIL_RU = {
   customer_id: "заказчик",
   customer_price_rub: "цена заказчика, ₽",
   carrier_rate_rub: "ставка перевозчику, ₽",
-  margin_rub: "маржа экспедитора, ₽",
-  margin_pct: "маржа экспедитора, %",
+  loaded_cost_rub: "гружёное плечо, ₽",
+  empty_km: "порожний, км",
+  empty_cost_rub: "порожний, ₽",
+  margin_rub: "маржа, ₽",
+  margin_pct: "маржа, %",
+  rate_basis: "основание ставки",
+  via_round: "через круг",
   city: "город",
   empty_from: "откуда порожний",
   hold_cargo_id: "бронь на груз",
@@ -67,6 +73,17 @@ function pairPhrase(row) {
 function money(value) {
   if (value == null || Number.isNaN(Number(value))) return "—";
   return Math.round(Number(value)).toLocaleString("ru-RU");
+}
+
+const RATE_BASIS_RU = { margin: "своя маржа", counter: "ставка ТК", ceiling: "потолок маржи" };
+
+function detailValue(key, value) {
+  if (key === "rate_basis") return RATE_BASIS_RU[value] || label(value);
+  if (key.endsWith("rub") || key === "price_rub") return money(value);
+  if (key === "margin_pct" && value != null && value !== "") return `${String(value).replace(/\.0$/, "")} %`;
+  if (isStamp(value)) return when(value);
+  if (typeof cityByCode !== "undefined" && cityByCode.has(value)) return cityName(value);
+  return label(value);
 }
 
 function isStamp(value) {
