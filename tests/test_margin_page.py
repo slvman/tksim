@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from test_unclaimed_raise import _cargo
 from tksim.agents.rules import (
     carrier_margin,
     chain_margin,
@@ -120,6 +122,91 @@ def test_margin_model_follows_company_settings(tmp_path, monkeypatch):
         model = client.get("/api/margin-model").json()
     carrier = next(row for row in model["companies"] if row["id"] == "ТК2")
     assert carrier["cost_rub_per_km"] == 90
+
+
+PAGE_RUNNER = r"""
+const fs = require("fs");
+const vm = require("vm");
+const path = require("path");
+const M = require(path.join(process.argv[2], "margin-model.js"));
+const src = fs.readFileSync(path.join(process.argv[2], "margin.js"), "utf8");
+const data = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const names = ["parseHHMM", "company", "laneOf", "kmBetween", "liftEligible", "ladderInput", "buildInput"];
+const functions = names.map((name) => {
+  const start = src.indexOf(`  function ${name}(`);
+  if (start < 0) throw new Error(`missing ${name}`);
+  return src.slice(start, src.indexOf("\n  }\n", start) + 5);
+}).join("\n");
+const state = { data: data.model, lanes: new Map(data.model.lanes.map((lane) => [`${lane.from}>${lane.to}`, lane])) };
+const out = data.controls.map((controls) => {
+  const input = vm.runInNewContext(functions + "\nbuildInput(controls, controls.origin, controls.dest)", { state, controls });
+  const sim = M.simulate(input);
+  return {
+    stepPct: input.stepPct,
+    ceiling: sim.ladder.ceiling,
+    prices: Array.from({ length: 9 }, (_, hour) => sim.price(hour)),
+    hasDeal: sim.deal !== null,
+  };
+});
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("raise_pct,carrier_cap,group_cap", [(5, 20, 40), (0, 12, 25), (8, 12, 25), (8, 0, 0)])
+def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct, carrier_cap, group_cap):
+    with _client(tmp_path, monkeypatch) as client:
+        settings = client.get("/api/settings").json()
+        settings["cargo"].update(
+            unclaimed_raise_pct=raise_pct,
+            unclaimed_raise_max_carrier_pct=carrier_cap,
+            unclaimed_raise_max_group_pct=group_cap,
+        )
+        saved = client.post("/api/settings", json=settings)
+        assert saved.status_code == 200, saved.text
+        model = client.get("/api/margin-model").json()
+        assert model["ladder"]["raise_pct"] == raise_pct
+        assert model["ladder"]["carrier_ceiling_delta"] == carrier_cap / 100
+        assert model["ladder"]["ceiling_delta"] == group_cap / 100
+        lane = next(row for row in model["lanes"] if (row["from"], row["to"]) == ("msk", "kzn"))
+        lane["average_rub"] = 10_000
+        carrier = next(row for row in model["companies"] if row["id"] == "ТК1")
+        carrier["cost_rub_per_km"] = 10_000 / lane["km"]
+        controls = [
+            dict(
+                origin="msk", dest="kzn", channel=channel, carrierId="ТК1", forwarderId="Эксп1",
+                truckCity="msk", idle0=0, away=0, stepPct=step, appearMin=480, lift=0,
+                tuning=carrier["tuning"], boardMinutes=0,
+            )
+            for channel in ("own", "forwarder")
+            for step in (0, 2.5, 5)
+        ]
+        script = tmp_path / "page.js"
+        script.write_text(PAGE_RUNNER, encoding="utf-8")
+        data = tmp_path / "page.json"
+        data.write_text(json.dumps({"model": model, "controls": controls}), encoding="utf-8")
+        completed = subprocess.run(
+            ["node", str(script), str(STATIC), str(data)], capture_output=True, text=True, check=True, timeout=60
+        )
+        results = json.loads(completed.stdout)
+        session = client.app.state.session
+        now = session.engine.clock.now
+        cargos = []
+        for index, (control, result) in enumerate(zip(controls, results, strict=True)):
+            own = control["channel"] == "own"
+            cap = carrier_cap if own else group_cap
+            assert result["stepPct"] == control["stepPct"] * raise_pct / 5
+            assert result["ceiling"] == rubles(10_000 * (1 + cap / 100))
+            assert result["hasDeal"] == (raise_pct > 0 and control["stepPct"] > 0 and cap > 0)
+            cargo = _cargo(
+                now, make_ladder(10_000, control["stepPct"]), f"C-MARGIN-{index}", owner="ТК1" if own else "Эксп1"
+            )
+            session.sim.add_cargo(cargo)
+            cargos.append(cargo)
+        for hour in range(9):
+            session.engine.clock.jump_to(now + timedelta(hours=hour))
+            session.sim._refresh()
+            assert [cargo.price_rub for cargo in cargos] == [row["prices"][hour] for row in results]
 
 
 RUNNER = r"""

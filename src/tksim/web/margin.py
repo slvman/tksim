@@ -61,7 +61,9 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
         },
         "ladder": {
             "start_delta": ladder.START_DELTA,
-            "ceiling_delta": ladder.CEILING_DELTA,
+            "ceiling_delta": scenario.cargo.unclaimed_raise_max_group_pct / 100,
+            "carrier_ceiling_delta": scenario.cargo.unclaimed_raise_max_carrier_pct / 100,
+            "raise_pct": scenario.cargo.unclaimed_raise_pct,
             "p_zero": ladder.P_ZERO,
             "p_band": ladder.P_BAND,
             "band_min_pct": ladder.BAND_MIN_PCT,

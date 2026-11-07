@@ -209,6 +209,11 @@
     for (let minute = start; minute < end; minute += 15) {
       $("#f-appear").append(option(String(minute), hhmm(minute), minute === start + 60));
     }
+    for (const item of $("#f-step").options) {
+      const rolled = Number(item.value);
+      const share = rolled === 0 ? " (10 % грузов)" : rolled === d.ladder.fixed_step_pct ? " (30 % грузов)" : "";
+      item.textContent = `${num(ladderInput({ stepPct: rolled }).stepPct, 2)} %${share}`;
+    }
     $("#margin-source").textContent = d.rates_label;
   }
 
@@ -305,6 +310,14 @@
     };
   }
 
+  function ladderInput(c) {
+    const ladder = state.data.ladder;
+    return {
+      stepPct: c.stepPct * (ladder.raise_pct / ladder.fixed_step_pct),
+      ceilingDelta: c.channel === "own" ? ladder.carrier_ceiling_delta : ladder.ceiling_delta,
+    };
+  }
+
   function buildInput(c, origin, dest, extra = {}) {
     const d = state.data;
     const lane = laneOf(origin, dest);
@@ -325,7 +338,7 @@
       tuning: c.tuning,
       idle0: c.idle0,
       awayTrips: c.away,
-      stepPct: c.stepPct,
+      ...ladderInput(c),
       ladderStepHours: d.cargo.ladder_step_hours,
       channel: c.channel,
       policy,
@@ -337,7 +350,6 @@
       speedKmh: d.movement.speed_kmh,
       expireDays: d.cargo.expire_days,
       startDelta: d.ladder.start_delta,
-      ceilingDelta: d.ladder.ceiling_delta,
       boardMinutes: c.boardMinutes,
       noSamples: Boolean(extra.noSamples),
     };
@@ -356,7 +368,7 @@
     if (f.kind === "late") return `К ${wall(sim, f.t)} машина из ${cityName(c.truckCity)} уже не доедет до ${cityName(c.origin)} к снятию груза (${wall(sim, sim.horizon)}): ТК ответит «не успеть к погрузке».`;
     if (f.kind === "never") {
       if (c.channel === "own") return "Цена по лестнице не догоняет порог машины за срок груза — ТК его не возьмёт, груз снимут.";
-      if (c.stepPct <= 0) return "Цена не растёт (шаг 0 %), а встречная ТК выше потолка экспедитора — сделки не будет, груз снимут через 7 суток.";
+      if (sim.ladder.stepPct <= 0) return "Цена не растёт (шаг 0 %), а встречная ТК выше потолка экспедитора — сделки не будет, груз снимут через 7 суток.";
       return `Даже при максимальной цене потолок экспедитора ${rub(M.offerRate(sim.ladder.ceiling, sim.floor))} ниже встречной ТК ${rub(sim.quote.rate)} — сделки с этой ТК не будет.`;
     }
     if (f.kind === "expired") return "Срок 7 суток вышел раньше, чем ставки сошлись, — груз снят.";
@@ -887,15 +899,15 @@
     const policy = company(c.forwarderId).policy;
     const ladder = sim.ladder;
     if (ladder) {
-      const perStep = ladder.average * (c.stepPct / 100);
+      const perStep = ladder.average * (ladder.stepPct / 100);
       step(
         items,
         0,
         "Груз",
         C.price,
         `Появился ${cityName(c.origin)} → ${cityName(c.dest)}, цена ${rub(ladder.start)}`,
-        c.stepPct > 0
-          ? `средняя ATI ${rub(ladder.average)} − 5 %; каждый час + ${rub(perStep)} (${num(c.stepPct)} % средней) до ${rub(ladder.ceiling)} (+40 %)`
+        ladder.stepPct > 0
+          ? `средняя ATI ${rub(ladder.average)} − 5 %; каждые ${num(d.cargo.ladder_step_hours)} ч + ${rub(perStep)} (${num(ladder.stepPct, 2)} % средней) до ${rub(ladder.ceiling)} (+${num(ladderInput(c).ceilingDelta * 100)} %)`
           : `средняя ATI ${rub(ladder.average)} − 5 %; шаг лестницы 0 % — цена не растёт`
       );
     } else {
@@ -1077,7 +1089,7 @@
     if (c.channel === "own" && select.value === "forwarder") select.value = "carrier";
     const metric = select.value;
     const cities = state.data.cities;
-    $("#heatmap-note").textContent = `${c.carrierId}, машина в городе погрузки, простой ${num(c.idle0)} ч, рейсов не домой ${c.away}, рост ${num(c.stepPct)} %/ч, параметры — как выше · клик — открыть направление`;
+    $("#heatmap-note").textContent = `${c.carrierId}, машина в городе погрузки, простой ${num(c.idle0)} ч, рейсов не домой ${c.away}, рост ${num(ladderInput(c).stepPct, 2)} % за ${num(state.data.cargo.ladder_step_hours)} ч, параметры — как выше · клик — открыть направление`;
     host.append(html("div", { className: "hm-corner" }, "откуда ↓ куда →"));
     for (const item of cities) host.append(html("div", { className: "hm-head hm-col" }, item.name));
     for (const from of cities) {
