@@ -236,8 +236,6 @@ def _cargo_row(
         "shared": cargo.shared,
         "weight_t": cargo.weight_t,
         "volume_m3": cargo.volume_m3,
-        "load_from": cargo.load_from.isoformat(),
-        "load_to": cargo.load_to.isoformat(),
         "created_at": cargo.created_at.isoformat(),
         "updated_at": updated.isoformat(),
         "avg_rub": mean,

@@ -601,7 +601,7 @@ function openEvent(row, getRows) {
     const dt = document.createElement("dt");
     dt.textContent = DETAIL_RU[key] || key;
     const dd = document.createElement("dd");
-    dd.textContent = isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value));
+    dd.textContent = detailValue(key, value);
     if (key.endsWith("_rub") && typeof value === "number") dd.textContent = `${money(value)} ₽`;
     if (key === "cargo_id" && value) dd.replaceChildren(cargoLink(value));
     wrap.append(dt, dd);
@@ -782,7 +782,6 @@ async function loadCargo(cargoId) {
   life.replaceChildren();
   for (const bit of [
     `создан ${when(card.created_at)}`,
-    `погрузка ${when(card.load_from)}–${when(card.load_to)}`,
     card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}${pairPhrase(card.deal) ? ` · ${pairPhrase(card.deal)}` : ""}` : "сделки нет",
     ...(card.deal && card.deal.money
       ? card.deal.money.map((row) => {

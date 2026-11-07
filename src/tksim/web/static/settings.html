@@ -42,12 +42,6 @@
           <label>Километров в сутки
             <input name="km-per-day" type="number" min="1" step="1" data-key="movement.km_per_day" data-type="int" required>
           </label>
-          <label>Погрузка, часы
-            <input name="load-hours" type="number" min="1" step="1" data-key="movement.load_hours" data-type="int" required>
-          </label>
-          <label>Выгрузка, часы
-            <input name="unload-hours" type="number" min="1" step="1" data-key="movement.unload_hours" data-type="int" required>
-          </label>
           <label>Порожний, доля ₽/км
             <input name="empty-cost-factor" type="number" min="0" step="0.01" data-key="movement.empty_cost_factor" data-type="float" required>
           </label>
@@ -82,14 +76,8 @@
           <label>Шаг лестницы цены, часы
             <input name="ladder-step" type="number" min="1" step="1" data-key="cargo.ladder_step_hours" data-type="int" required>
           </label>
-          <label>Окно погрузки, сутки, от
-            <input name="window-min" type="number" min="1" step="1" data-key="cargo.load_window_days_min" data-type="int" required>
-          </label>
-          <label>Окно погрузки, сутки, до
-            <input name="window-max" type="number" min="1" step="1" data-key="cargo.load_window_days_max" data-type="int" required>
-          </label>
         </div>
-        <p class="settings-note">Окно погрузки в сутках: от и до, границы включены.</p>
+        <p class="settings-note">Погрузка и выгрузка мгновенны в любой момент рабочего дня до 18:00; отдельного окна нет. Срок снятия — сколько суток груз ждёт сделки.</p>
       </fieldset>
 
       <fieldset>

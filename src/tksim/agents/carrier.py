@@ -73,7 +73,7 @@ class CarrierAgent:
         self._memory_epoch: dict[str, int] = {}
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
         # новое предложение экспедитора или новая цена запускают проверку снова.
-        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime, datetime]] = {}
+        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime]] = {}
         self._pair_context: dict[str, tuple[object, ...]] = {}
 
     def _own_and_shared(self) -> bool:
@@ -241,14 +241,14 @@ class CarrierAgent:
         if reason is not None and reason != "low_rate":
             self._decline(offer, reason)
             return True
-        counter = self._min_rate(carrier_id, cargo)
-        if counter is None:
+        detail = self._min_rate_detail(carrier_id, cargo)
+        if detail is None:
             self._decline(offer, "low_rate")
             return True
-        offer.counter_rate_rub = counter
+        offer.counter_rate_rub = int(detail["rate_rub"])
         offer.state = "quoted"
         self.world._offer_epoch += 1
-        self._reply(offer, "quote", {"rate_rub": int(counter), "min_rate_rub": int(counter)})
+        self._reply(offer, "quote", detail)
         return True
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
@@ -436,33 +436,55 @@ class CarrierAgent:
         return accepted
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
-        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз.
+        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз."""
+        detail = self._min_rate_detail(carrier_id, cargo)
+        return None if detail is None else int(detail["rate_rub"])
 
-        Учитывается и пара «в круг»: встречная не выше ставки, с которой общая маржа уже выше порога компании.
+    def _min_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
+        """Минимум и разбивка выбранной машины: гружёное, порожний, маржа, круг.
+
+        Учитывается пара «в круг»: ставка не выше той, с которой общая маржа уже выше порога компании.
         Шаг уступки снижает обычный порог, но не порог пары.
         """
-        if self.world._cost(cargo, carrier_id) is None:
+        loaded = self.world._cost(cargo, carrier_id)
+        if loaded is None:
             return None
         plans = [plan for plan in self._ranked_plans(carrier_id, cargo) if not self._blocks_own(carrier_id, plan)]
         if not plans:
             return None
         trucks = self.world.engine.trucks
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
-        best: int | None = None
+        best: dict[str, Any] | None = None
         for plan in plans:
+            empty = self.world._empty_cost(carrier_id, plan.deadhead_km)
             trip = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
-            if trip is None:
+            if empty is None or trip is None:
                 continue
             truck = trucks[plan.truck_id]
-            candidate = minimum_rate(trip, self._negotiated_margin(carrier_id, cargo, truck))
+            margin = self._negotiated_margin(carrier_id, cargo, truck)
+            ordinary = minimum_rate(trip, margin)
+            candidate = ordinary
+            via_round = False
             for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
                 if not booked and not self._fits_after(truck, plan, partner):
                     continue
-                candidate = min(
-                    candidate,
-                    minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold),
-                )
-            best = candidate if best is None else min(best, candidate)
+                combined = minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold)
+                if combined < candidate:
+                    candidate = combined
+                    via_round = True
+            detail = {
+                "rate_rub": int(candidate),
+                "min_rate_rub": int(candidate),
+                "truck_id": plan.truck_id,
+                "loaded_cost_rub": int(loaded),
+                "empty_km": int(plan.deadhead_km),
+                "empty_cost_rub": int(empty),
+                "margin_pct": float(margin),
+                "margin_rub": int(candidate) - int(trip),
+                "via_round": via_round,
+            }
+            if best is None or int(candidate) < int(best["rate_rub"]):
+                best = detail
         return best
 
     def _round_pair(
@@ -628,8 +650,7 @@ class CarrierAgent:
         context = (
             self.world._company(carrier_id),
             scenario.km_per_day,
-            scenario.load_hours,
-            scenario.unload_hours,
+            scenario.cargo.expire_days,
             scenario.policy,
             scenario.day_start,
             scenario.day_end,
@@ -692,7 +713,7 @@ class CarrierAgent:
             return None
         epoch = self._memory_epoch.get(carrier_id, 0)
         skip_key = (carrier_id, cargo.cargo_id)
-        stamp = (rate, cargo.load_from, cargo.load_to)
+        stamp = (rate, cargo.created_at)
         seen = self._pair_scanned.get(skip_key)
         if not confirmed_only and seen is not None and seen[0] == epoch and seen[1:] == stamp:
             return None
@@ -783,7 +804,7 @@ class CarrierAgent:
                         memory_first=memory_first,
                     )
         if best is None and not confirmed_only:
-            self._pair_scanned[skip_key] = (epoch, rate, cargo.load_from, cargo.load_to)
+            self._pair_scanned[skip_key] = (epoch, rate, cargo.created_at)
         return best
 
     def _free_city(self, truck: TruckRuntime) -> str:
@@ -809,7 +830,7 @@ class CarrierAgent:
     ) -> bool:
         """Грубая маржа до плана: порожний от города освобождения и от выгрузки первого плеча.
 
-        Километры совпадают с планом. Окно погрузки здесь не проверяется.
+        Километры совпадают с планом. Срок снятия груза здесь не проверяется.
         """
         first_origin = memory_cargo.origin if memory_first else new_cargo.origin
         first_dest = memory_cargo.dest if memory_first else new_cargo.dest
@@ -1252,10 +1273,10 @@ class CarrierAgent:
         fields: dict[str, Any] = {"reason": reason}
         if reason == "low_rate":
             cargo = self.world.cargos.get(offer.cargo_id)
-            counter = self._min_rate(offer.carrier_id, cargo) if cargo is not None else None
-            if counter is not None:
-                offer.counter_rate_rub = counter
-                fields["min_rate_rub"] = counter
+            detail = self._min_rate_detail(offer.carrier_id, cargo) if cargo is not None else None
+            if detail is not None:
+                offer.counter_rate_rub = int(detail["rate_rub"])
+                fields.update(detail)
         self._reply(offer, "decline", fields)
         if offer.conversation_id:
             self.world.bus.close(offer.conversation_id)
@@ -1288,8 +1309,13 @@ class CarrierAgent:
             if not self._blocks_own(carrier_id, plan)
         ]
         if not plans:
-            unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
-            self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
+            # Кандидата из «Готов» уже забрала другая сделка — это «машина занята», даже если
+            # на другой машине ставка просто не проходит порог (без окна погрузки так бывает чаще).
+            if self._taken_since_ready(offer):
+                self._decline(offer, "truck_busy")
+            else:
+                unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
+                self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
             return True
         plans.sort(key=lambda plan: plan.truck_id != offer.truck_id)
         for plan in plans:
@@ -1361,9 +1387,9 @@ class CarrierAgent:
 
     def _refusal(self, offer: Offer, cargo: Cargo) -> str:
         """Честная причина отказа на предложение сделки; «машина занята» — если кандидата забрала сделка после «Готов»."""
-        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
-        if reason in {None, "late", "no_truck"} and self._taken_since_ready(offer):
+        if self._taken_since_ready(offer):
             return "truck_busy"
+        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
         return reason or "no_truck"
 
     def _taken_since_ready(self, offer: Offer) -> bool:

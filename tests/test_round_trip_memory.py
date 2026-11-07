@@ -24,7 +24,6 @@ CLEARS = 10_501
 
 def _flat(now, **overrides):
     price = float(overrides.pop("price_rub", 10_000))
-    overrides.setdefault("load_to", now + timedelta(days=10))
     return _cargo(
         now,
         price_rub=price,
@@ -237,10 +236,15 @@ def test_answered_rate_below_the_pair_threshold_keeps_the_single_trip_path(engin
     assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
 
 
-def test_closed_loading_window_does_not_ask(engine: WorldEngine) -> None:
+def test_closed_loading_deadline_does_not_ask(engine: WorldEngine) -> None:
+    """Обратка с коротким сроком снятия: после первого плеча уже не успеть — круг не спрашивают."""
+    from dataclasses import replace
+
+    engine.scenario = replace(engine.scenario, cargo=replace(engine.scenario.cargo, expire_days=1))
     sim = _sim(engine)
     now = engine.clock.now
-    _offer_to(sim, _back(now, load_to=now + timedelta(hours=2)), "back", "ТК1", CLEARS)
+    # 1 рабочий сутки: msk↔kzn дольше, второе плечо после первого не успевает.
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
     _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
     _answer(sim)
 
@@ -335,6 +339,11 @@ def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) ->
     assert company_trip["pair_cargo_id"] == "C-OUT"
 
 
+def _missed_pickup(cargo, now) -> None:
+    """Срок снятия уже прошёл. Окна погрузки больше нет: край считает ``created_at``."""
+    cargo.created_at = now - timedelta(days=30)
+
+
 def _occupy(sim: WorldSim, truck_id: str, now) -> None:
     """Два будущих рейса: слот круга закрыт, аудит по текущему моменту чистый."""
     truck = sim.engine.trucks[truck_id]
@@ -384,7 +393,7 @@ def test_valid_answer_proposes_the_leg_when_the_pair_is_gone(engine: WorldEngine
     assert cost is not None and deadhead > 0
     rate = float(minimum_rate(cost, 4))
     sim.offers["back"].rate_rub = rate
-    sim.cargos["C-OUT"].load_to = now - timedelta(days=1)
+    _missed_pickup(sim.cargos["C-OUT"], now)
     _answer(sim)
 
     assert set(sim.deals) == {"C-BACK"}
@@ -405,7 +414,7 @@ def test_round_release_after_confirmation_still_proposes(engine: WorldEngine) ->
     assert cost is not None
     rate = float(minimum_rate(cost, 4))
     sim.offers["back"].rate_rub = rate
-    sim.cargos["C-OUT"].load_to = now - timedelta(days=1)
+    _missed_pickup(sim.cargos["C-OUT"], now)
     sim._forwarder_inbox("Эксп1")
     offer = sim.offers["back"]
     offer.state = "released"
@@ -425,7 +434,7 @@ def test_confirmed_forwarder_is_not_asked_again(engine: WorldEngine) -> None:
     now = engine.clock.now
     _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
     _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
-    sim.cargos["C-OUT"].load_to = now - timedelta(days=1)
+    _missed_pickup(sim.cargos["C-OUT"], now)
     _answer(sim)
 
     assert sim.deals == {}
@@ -449,7 +458,7 @@ def test_changed_rate_is_asked_again(engine: WorldEngine) -> None:
     now = engine.clock.now
     _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
     _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
-    sim.cargos["C-OUT"].load_to = now - timedelta(days=1)
+    _missed_pickup(sim.cargos["C-OUT"], now)
     _answer(sim)
     assert sim.deals == {} and len(_envelopes(sim, "round_ask")) == 1
 

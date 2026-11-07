@@ -28,8 +28,6 @@ def _cargo(now, **overrides) -> Cargo:
         dest_city_id=80,
         weight_t=20.0,
         body_type="tent",
-        load_from=now,
-        load_to=now + timedelta(days=3),
         created_at=now,
         price_rub=10_000.0,
         source="average_prices",
@@ -89,8 +87,6 @@ def test_future_booking_while_the_truck_is_still_on_a_trip(engine: WorldEngine) 
         dest="msk",
         origin_city_id=80,
         dest_city_id=3611,
-        load_from=now + timedelta(hours=4),
-        load_to=now + timedelta(days=3),
     )
     plan = plan_trip(engine, engine.trucks[truck], cargo)
     assert plan is not None
@@ -174,15 +170,23 @@ def test_proposal_later_than_ready_replans_the_trip(engine: WorldEngine) -> None
     engine.audit()
 
 
-def test_proposal_reports_late_when_the_loading_window_has_passed(engine: WorldEngine) -> None:
+def test_proposal_reports_late_when_the_loading_deadline_has_passed(engine: WorldEngine) -> None:
+    from dataclasses import replace
+
+    from tksim.sim.planner import load_deadline
+
+    # Короткий срок снятия: после «Готов» часы уходят за deadline, подтверждение даёт late.
+    engine.scenario = replace(engine.scenario, cargo=replace(engine.scenario.cargo, expire_days=1))
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
-    cargo = _cargo(now, cargo_id="C-LATE-WINDOW", load_to=now + timedelta(minutes=20))
+    cargo = _cargo(now, cargo_id="C-LATE-WINDOW")
     sim.add_cargo(cargo)
+    # Не снимать груз по expire, пока проверяем отказ на предложении сделки.
+    sim._expire_at[cargo.cargo_id] = now + timedelta(days=30)
     sim._on_offer("ТК1", _offer(cargo, "hot", "ТК1", 11_700), None)
     offer = sim.offers["hot"]
     assert offer.state == "ready"
-    engine.advance_to(now + timedelta(minutes=30))
+    engine.advance_to(load_deadline(engine, cargo) + timedelta(minutes=1))
     _propose_and_book(sim, "hot")
     assert offer.state == "declined"
     assert offer.reason == "late"
@@ -219,6 +223,8 @@ def test_low_rate_cuts_margin_by_ten_points_after_thirty_minutes(engine: WorldEn
 
 def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: WorldEngine) -> None:
     now = engine.clock.now
+    # Занятость дольше срока снятия груза: иначе после рейса машина ещё успевает к внешнему.
+    busy_until = now + timedelta(days=engine.scenario.cargo.expire_days + 2)
     for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
         assert engine.assign(
             truck_id,
@@ -226,7 +232,7 @@ def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: Wor
             origin="msk",
             dest="kzn",
             window_from=now,
-            window_to=now + timedelta(days=5),
+            window_to=busy_until,
         ).ok
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     own = _cargo(now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",))
@@ -242,6 +248,7 @@ def test_own_cargo_keeps_the_last_truck_and_forwarder_hears_no_truck(engine: Wor
 
 def test_held_truck_gives_no_counter_rate(engine: WorldEngine) -> None:
     now = engine.clock.now
+    busy_until = now + timedelta(days=engine.scenario.cargo.expire_days + 2)
     for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
         assert engine.assign(
             truck_id,
@@ -249,7 +256,7 @@ def test_held_truck_gives_no_counter_rate(engine: WorldEngine) -> None:
             origin="msk",
             dest="kzn",
             window_from=now,
-            window_to=now + timedelta(days=5),
+            window_to=busy_until,
         ).ok
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     sim.add_cargo(_cargo(now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",)))
@@ -260,6 +267,7 @@ def test_held_truck_gives_no_counter_rate(engine: WorldEngine) -> None:
 
 def test_truck_on_a_trip_is_held_for_own_cargo_by_the_city_it_will_be_free_in(engine: WorldEngine) -> None:
     now = engine.clock.now
+    busy_until = now + timedelta(days=engine.scenario.cargo.expire_days + 2)
     for index, truck_id in enumerate(("ТК1-2", "ТК1-3", "ТК1-4", "ТК1-5"), start=1):
         assert engine.assign(
             truck_id,
@@ -267,7 +275,7 @@ def test_truck_on_a_trip_is_held_for_own_cargo_by_the_city_it_will_be_free_in(en
             origin="msk",
             dest="kzn",
             window_from=now,
-            window_to=now + timedelta(days=5),
+            window_to=busy_until,
         ).ok
     assert engine.assign(
         "ТК1-1", "trip", origin="msk", dest="kzn", window_from=now, window_to=now + timedelta(hours=15)
@@ -282,7 +290,6 @@ def test_truck_on_a_trip_is_held_for_own_cargo_by_the_city_it_will_be_free_in(en
         dest="msk",
         origin_city_id=80,
         dest_city_id=3611,
-        load_to=now + timedelta(days=2),
     )
     sim.add_cargo(back)
     reason, plan = sim._decide("ТК1", back, 14_000)

@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from email.message import Message
 from pathlib import Path
 
@@ -152,7 +152,6 @@ def test_eighteen_waits_then_applies_on_the_next_morning(scenario: Scenario, tmp
         cargo_id="C-KEEP",
         owner_company_id="ТК1",
         visibility=("ТК1",),
-        load_to=now + timedelta(days=4),
     )
     sim.add_cargo(cargo)
     truck = next(item for item in engine.trucks.values() if item.company_id == "ТК1")
@@ -397,7 +396,7 @@ def test_journal_row_reaches_the_company_page(tmp_path: Path) -> None:
 def test_concession_step_lowers_only_the_negotiated_rate(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=1)
     now = engine.clock.now
-    cargo = _cargo(now, cargo_id="C-CONC", load_to=now + timedelta(days=6))
+    cargo = _cargo(now, cargo_id="C-CONC")
     sim.add_cargo(cargo)
     base = sim._min_rate("ТК1", cargo)
     assert base is not None and base > 0
@@ -624,7 +623,6 @@ def test_history_and_decisions_are_tk1_only(scenario: Scenario, tmp_path: Path) 
         cargo_id="C-HIST",
         owner_company_id="ТК1",
         visibility=("ТК1",),
-        load_to=now + timedelta(days=4),
     )
     sim.add_cargo(cargo)
     truck = next(item for item in engine.trucks.values() if item.company_id == "ТК1")

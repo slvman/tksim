@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from pathlib import Path
 
 from tksim.cargo.ladder import Ladder
@@ -76,8 +75,6 @@ def test_expired_cargo_gives_no_profit(scenario: Scenario, tmp_path) -> None:
         dest_city_id=80,
         weight_t=20.0,
         body_type="tent",
-        load_from=now,
-        load_to=now + timedelta(days=2),
         created_at=now,
         price_rub=10_000.0,
         source="average_prices",
@@ -142,8 +139,6 @@ def test_delivery_recognizes_profit_and_stores_sqlite(scenario: Scenario, tmp_pa
         dest_city_id=40,
         weight_t=20.0,
         body_type="tent",
-        load_from=now,
-        load_to=now + timedelta(days=2),
         created_at=now,
         price_rub=15_000.0,
         source="average_prices",
