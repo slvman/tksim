@@ -106,8 +106,8 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.speed.default_panda == 300
     assert scenario.speed.local_only == {3600}
     assert scenario.km_per_day == 600
-    assert scenario.load_hours == 3
-    assert scenario.unload_hours == 3
+    assert not hasattr(scenario, "load_hours")
+    assert not hasattr(scenario, "unload_hours")
     assert scenario.empty_cost_factor == 0.8
     assert scenario.flags.subcontract is False
     assert scenario.flags.reposition_empty is False
@@ -137,7 +137,8 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.cargo.forwarder_per_day == 3
     assert scenario.cargo.weight_t == 20
     assert scenario.cargo.volume_m3 == 82
-    assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (1, 3)
+    assert not hasattr(scenario.cargo, "load_window_days_min")
+    assert not hasattr(scenario.cargo, "load_window_days_max")
     assert scenario.cargo.ladder_step_hours == 1
     assert "ladder_step_hours" not in scenario.path.read_text(encoding="utf-8")
     assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 4)

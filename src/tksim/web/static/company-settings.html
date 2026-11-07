@@ -213,23 +213,23 @@
             <div class="set-card-body">
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="offer-min">Окно вариантов</label>
-                  <p class="field-hint">Длина случайная в этих пределах. Пока окно открыто, ТК копит запросы, потом решает по самым дорогим.</p>
+                  <label class="field-label" for="offer-min">Окно ожидания лучшего / «в круг»</label>
+                  <p class="field-hint">Если ставка не проходит маржу машины плюс 5 пунктов, ТК не отвечает «Готов» сразу, а ждёт случайный срок в этих пределах: может прийти более дорогой опрос или пара «в круг» по памяти. Мгновенное «Готов» круг не использует.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><b>от</b><input id="offer-min" name="offer-min" type="number" min="0" step="1" aria-label="Окно вариантов ТК, от минут" data-key="carrier_offer_window_min" data-type="int" data-note="от" required></span>
+                  <span class="unit-input"><b>от</b><input id="offer-min" name="offer-min" type="number" min="0" step="1" aria-label="Окно ожидания лучшего / «в круг», от минут" data-key="carrier_offer_window_min" data-type="int" data-note="от" required></span>
                   <span class="range-sep">–</span>
-                  <span class="unit-input"><b>до</b><input name="offer-max" type="number" min="0" step="1" aria-label="Окно вариантов ТК, до минут" data-key="carrier_offer_window_max" data-type="int" data-note="до" data-unit="мин" required><i>мин</i></span>
+                  <span class="unit-input"><b>до</b><input name="offer-max" type="number" min="0" step="1" aria-label="Окно ожидания лучшего / «в круг», до минут" data-key="carrier_offer_window_max" data-type="int" data-note="до" data-unit="мин" required><i>мин</i></span>
                 </div>
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="stall">Пауза по предложению сделки</label>
-                  <p class="field-hint">Сколько ТК может молчать, если по той же машине идёт более выгодный диалог. Пол на локальной шине не действует.</p>
+                  <label class="field-label" for="stall">Пауза ради выгодного / «в круг»</label>
+                  <p class="field-hint">На предложении сделки ТК молчит, пока по той же машине жив более выгодный диалог — соло или круг с уже взятым рейсом или своим грузом; по истечении решает здесь. Пол на локальной шине не действует.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="stall" name="stall" type="number" min="0" step="1" data-key="carrier_stall_max_min" data-type="int" data-unit="мин" required><i>мин</i></span>
-                  <span class="unit-input"><b>пол</b><input name="stall-floor" type="number" min="0" step="1" aria-label="Пол паузы ТК, секунды" data-key="carrier_stall_floor_real_s" data-type="int" data-note="пол" data-unit="с" required><i>с</i></span>
+                  <span class="unit-input"><b>пол</b><input name="stall-floor" type="number" min="0" step="1" aria-label="Пол паузы ради выгодного, секунды" data-key="carrier_stall_floor_real_s" data-type="int" data-note="пол" data-unit="с" required><i>с</i></span>
                 </div>
               </div>
             </div>

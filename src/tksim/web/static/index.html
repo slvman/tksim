@@ -6,7 +6,7 @@
   <title>tksim</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
-  <link rel="stylesheet" href="/static/app.css?v=f3a1">
+  <link rel="stylesheet" href="/static/app.css?v=etk136">
 </head>
 <body>
   <header class="top">
@@ -28,6 +28,7 @@
   </header>
   <nav class="dash-tabs" aria-label="Разделы дашборда">
     <button type="button" class="dash-tab is-on" id="tab-map" data-dash="map" role="tab" aria-controls="view-map" aria-selected="true">Сейчас</button>
+    <button type="button" class="dash-tab" id="tab-log" data-dash="log" role="tab" aria-controls="view-log" aria-selected="false">Журнал</button>
     <button type="button" class="dash-tab" id="tab-freight" data-dash="freight" role="tab" aria-controls="view-freight" aria-selected="false">Грузы и рейсы</button>
     <button type="button" class="dash-tab" id="tab-report" data-dash="report" role="tab" aria-controls="view-report" aria-selected="false">Итоги</button>
   </nav>
@@ -47,7 +48,7 @@
       <section class="panel wide" id="panel-fleet">
         <div class="toolbar">
           <h2>Парк</h2>
-          <span class="panel-note">3 дня назад — 2 дня вперёд · ночь затенена · штриховка — порожний подгон, светлее — погрузка и выгрузка · клик — карточка рейса</span>
+          <span class="panel-note">3 дня назад — 2 дня вперёд · ночь затенена · штриховка — порожний подгон · клик — карточка рейса</span>
         </div>
         <div id="fleet"></div>
       </section>
@@ -59,34 +60,42 @@
         <h2>Грузы</h2>
         <ul id="cargo-list"></ul>
       </section>
-      <section class="panel" id="panel-journal">
-        <div class="toolbar">
-          <h2>Журнал</h2>
-          <select id="filter-company" aria-label="Компания">
-            <option value="">Все компании</option>
-          </select>
-          <select id="filter-type" aria-label="Тип события">
-            <option value="">Все типы</option>
-            <option value="cargo">Грузы</option>
-            <option value="deal">Сделки</option>
-            <option value="offer">Предложения</option>
-            <option value="truck">Машины</option>
-            <option value="clock">Часы</option>
-          </select>
-        </div>
-        <ul id="journal"></ul>
-      </section>
-      <section class="panel" id="panel-dialogs">
-        <div class="toolbar">
-          <h2>Диалоги</h2>
-          <select id="dialog-company" aria-label="Компания диалога">
-            <option value="">Все компании</option>
-          </select>
-          <input id="dialog-cargo" type="search" list="dialog-cargos" placeholder="Груз, C-0001" aria-label="Груз диалога" autocomplete="off" spellcheck="false">
-          <datalist id="dialog-cargos"></datalist>
-        </div>
-        <ul id="dialogs"></ul>
-      </section>
+    </section>
+  </main>
+  <main class="log-board" id="view-log" role="tabpanel" aria-labelledby="tab-log" hidden>
+    <section class="panel" id="panel-journal">
+      <div class="toolbar">
+        <h2>Журнал</h2>
+        <select id="filter-company" aria-label="Компания">
+          <option value="">Все компании</option>
+        </select>
+        <select id="filter-type" aria-label="Тип события">
+          <option value="">Все типы</option>
+          <option value="cargo">Грузы</option>
+          <option value="deal">Сделки</option>
+          <option value="offer">Предложения</option>
+          <option value="truck">Машины</option>
+          <option value="clock">Часы</option>
+        </select>
+      </div>
+      <ul id="journal"></ul>
+    </section>
+    <section class="panel" id="panel-dialogs">
+      <div class="toolbar">
+        <h2>Диалоги</h2>
+        <input id="dialog-search" type="search" placeholder="Поиск" aria-label="Поиск по диалогам" autocomplete="off" spellcheck="false">
+        <select id="dialog-company" aria-label="Компания диалога">
+          <option value="">Все компании</option>
+        </select>
+        <input id="dialog-cargo" type="search" list="dialog-cargos" placeholder="Груз, C-0001" aria-label="Груз диалога" autocomplete="off" spellcheck="false">
+        <datalist id="dialog-cargos"></datalist>
+        <select id="dialog-status" aria-label="Статус диалога">
+          <option value="">Все статусы</option>
+          <option value="open">Открыт</option>
+          <option value="closed">Закрыт</option>
+        </select>
+      </div>
+      <ul id="dialogs"></ul>
     </section>
   </main>
   <main class="freight-board" id="view-freight" role="tabpanel" aria-labelledby="tab-freight" hidden>
@@ -128,7 +137,7 @@
               <th>Обновлён</th>
               <th>Направление</th>
               <th>Статус</th>
-              <th>Погрузка</th>
+              <th>Перевозчик</th>
               <th class="num">Ставка</th>
               <th class="num">К средней</th>
               <th>Кто видит</th>
@@ -257,8 +266,8 @@
     <button type="button" id="reset-cancel">Отмена</button>
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
-  <script src="/static/format.js?v=7c21"></script>
+  <script src="/static/format.js?v=etk130"></script>
   <script src="/static/stats.js?v=a1"></script>
-  <script src="/static/app.js?v=a1"></script>
+  <script src="/static/app.js?v=etk130m"></script>
 </body>
 </html>

@@ -81,7 +81,7 @@ def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path)
     try:
         sim = WorldSim(engine, GapRateProvider(), seed=3)
         now = engine.clock.now
-        cargo = _cargo(now, load_to=now + timedelta(days=6))
+        cargo = _cargo(now)
         sim.add_cargo(cargo)
 
         assert scenario.lane("msk", "kzn").km == MSK_KZN_KM
@@ -127,7 +127,7 @@ def test_truck_margin_home_is_cheaper_idle_lowers_and_chain_raises(tmp_path: Pat
         sim = WorldSim(engine, GapRateProvider(), seed=3)
         now = engine.clock.now
         cost = 75 * MSK_KZN_KM
-        leave = _cargo(now, cargo_id="C-LEAVE", load_to=now + timedelta(days=6))
+        leave = _cargo(now, cargo_id="C-LEAVE")
         home = _cargo(
             now,
             cargo_id="C-HOME",
@@ -135,7 +135,6 @@ def test_truck_margin_home_is_cheaper_idle_lowers_and_chain_raises(tmp_path: Pat
             dest="msk",
             origin_city_id=80,
             dest_city_id=3611,
-            load_to=now + timedelta(days=6),
         )
         sim.add_cargo(leave)
         sim.add_cargo(home)

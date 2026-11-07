@@ -66,12 +66,10 @@ function summarizeDay() {
 function summarizeMove() {
   const day = dayLength();
   const km = numberAt(form, "movement.km_per_day");
-  const load = numberAt(form, "movement.load_hours");
-  const unload = numberAt(form, "movement.unload_hours");
   const empty = numberAt(form, "movement.empty_cost_factor");
   setSum("#sum-move", [
     km != null && day ? ["", `${number(km / ((day.end - day.start) / 60), 1)} км/ч`, " в рабочие часы"] : null,
-    load != null && unload != null ? ["погрузка и выгрузка ", `${number(load + unload)} ч`, " на рейс"] : null,
+    "погрузка и выгрузка мгновенны",
     empty != null ? ["порожний км — ", `${number(empty * 100, 1)} %`, " ₽/км ТК"] : null,
   ]);
 }
@@ -117,16 +115,9 @@ function summarizeCargo() {
         })
       : []),
   );
-  const windowMin = numberAt(form, "cargo.load_window_days_min");
-  const windowMax = numberAt(form, "cargo.load_window_days_max");
   const expire = numberAt(form, "cargo.expire_days");
   setSum("#sum-cargo", [
     total != null ? ["", `≈ ${number(total, 1)}`, " грузов в сутки"] : null,
-    windowMin != null && windowMax != null
-      ? windowMin > windowMax
-        ? "окно погрузки: «от» больше «до»"
-        : ["окно погрузки ", `${windowMin === windowMax ? windowMin : `${windowMin}–${windowMax}`} сут`]
-      : null,
     expire != null ? ["снятие через ", `${expire} сут`] : null,
   ]);
 }

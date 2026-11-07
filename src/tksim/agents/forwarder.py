@@ -19,6 +19,7 @@ from tksim.agents.rules import offer_rate, reduce_margin, starting_margin_pct
 from tksim.bus.envelope import render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo
+from tksim.money import rubles
 from tksim.rates.quote import LADDER_TONNAGE_T
 from tksim.sim.planner import TripPlan
 from tksim.sim.types import LIVE_STATES, Negotiation, Offer, _money
@@ -341,9 +342,10 @@ class ForwarderAgent:
                 carrier_id,
                 float(offer_rate(cargo.price_rub or 0, negotiation.margin_pct)),
             )
+            basis = negotiation.pending_basis.pop(carrier_id, "margin")
             previous_id = negotiation.offered.get(carrier_id)
             previous = None if previous_id is None else self.world.offers.get(previous_id)
-            self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate)
+            self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate, basis=basis)
             if negotiation.offered.get(carrier_id) == previous_id:
                 continue
             if previous is not None and previous.ask_price and previous.state == "quoted":
@@ -405,6 +407,7 @@ class ForwarderAgent:
         for carrier_id, rate in batch:
             negotiation.queue.append(carrier_id)
             negotiation.pending_rates[carrier_id] = rate
+            negotiation.pending_basis[carrier_id] = "counter" if carrier_id in exact else "ceiling"
             if carrier_id in exact:
                 negotiation.awaiting_counter.add(carrier_id)
         if not self._outreach_next(forwarder_id, cargo, negotiation):
@@ -413,6 +416,7 @@ class ForwarderAgent:
                 if carrier_id in negotiation.queue:
                     negotiation.queue.remove(carrier_id)
                 negotiation.pending_rates.pop(carrier_id, None)
+                negotiation.pending_basis.pop(carrier_id, None)
                 negotiation.awaiting_counter.discard(carrier_id)
             return False
         return True
@@ -477,6 +481,7 @@ class ForwarderAgent:
         negotiation.deal_wait_until = None
         negotiation.queue = []
         negotiation.pending_rates = {}
+        negotiation.pending_basis = {}
         policy = self.world._company(forwarder_id).policy
         seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
         negotiation.collect_until = self.world._later(now, seconds)
@@ -496,6 +501,9 @@ class ForwarderAgent:
         rate = min([offer_rate(cargo.price_rub or 0, negotiation.margin_pct), *counters.values()])
         negotiation.queue = list(targets)
         negotiation.pending_rates = {carrier_id: float(counters.get(carrier_id, rate)) for carrier_id in targets}
+        negotiation.pending_basis = {
+            carrier_id: ("counter" if carrier_id in counters else "margin") for carrier_id in targets
+        }
         self._outreach_next(forwarder_id, cargo, negotiation)
 
     def _dialog_title(self, cargo: Cargo) -> str:
@@ -526,8 +534,6 @@ class ForwarderAgent:
             "from": cargo.origin,
             "to": cargo.dest,
             "weight_t": cargo.weight_t,
-            "load_from": cargo.load_from.isoformat(),
-            "load_to": cargo.load_to.isoformat(),
             "round": negotiation.round,
         }
         route = self.world._route(cargo.origin, cargo.dest)
@@ -541,7 +547,16 @@ class ForwarderAgent:
         )
         negotiation.offered[carrier_id] = offer_id
 
-    def _send_offer(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation, rate: float) -> None:
+    def _send_offer(
+        self,
+        forwarder_id: str,
+        carrier_id: str,
+        cargo: Cargo,
+        negotiation: Negotiation,
+        rate: float,
+        *,
+        basis: str = "margin",
+    ) -> None:
         self.world._offer_seq += 1
         offer_id = f"O-{cargo.cargo_id}-{negotiation.round}-{self.world._offer_seq}"
         conversation_id = self._start_dialog(forwarder_id, carrier_id, cargo)
@@ -556,10 +571,9 @@ class ForwarderAgent:
             "from": cargo.origin,
             "to": cargo.dest,
             "weight_t": cargo.weight_t,
-            "load_from": cargo.load_from.isoformat(),
-            "load_to": cargo.load_to.isoformat(),
             "rate_rub": int(rate),
             "round": negotiation.round,
+            **self._offer_rate_parts(cargo, negotiation, int(rate), basis),
         }
         text = render(self._offer_text(conversation_id, cargo, envelope), envelope)
         self.world._post_message(
@@ -570,6 +584,30 @@ class ForwarderAgent:
             envelope=envelope,
         )
         negotiation.offered[carrier_id] = offer_id
+
+    def _offer_rate_parts(
+        self,
+        cargo: Cargo,
+        negotiation: Negotiation,
+        rate: int,
+        basis: str,
+    ) -> dict[str, Any]:
+        """Разбивка ставки экспедитора: цена груза, маржа и основание (своя / встречная ТК / потолок)."""
+        price = rubles(cargo.price_rub or 0)
+        policy = self.world._company(negotiation.forwarder_id).policy
+        if basis == "ceiling":
+            margin_pct = float(policy.margin_floor_pct)
+        elif basis == "counter":
+            margin_pct = round((price - rate) / price * 100, 1) if price else 0.0
+        else:
+            margin_pct = float(negotiation.margin_pct)
+            basis = "margin"
+        return {
+            "price_rub": price,
+            "margin_pct": margin_pct,
+            "margin_rub": price - rate,
+            "rate_basis": basis,
+        }
 
     def _previous_rate_message(self, conversation_id: str) -> dict[str, Any] | None:
         for message in reversed(self.world.bus.messages_in(conversation_id)):
@@ -589,7 +627,7 @@ class ForwarderAgent:
         rate = _money(envelope["rate_rub"])
         previous = self._previous_rate_message(conversation_id)
         if previous is not None:
-            static = ("from", "to", "weight_t", "load_from", "load_to")
+            static = ("from", "to", "weight_t")
             if all(previous.get(key) == envelope.get(key) for key in static):
                 if previous.get("type") == "ask_price" or "rate_rub" not in previous:
                     return f"Моя ставка {rate} ₽."

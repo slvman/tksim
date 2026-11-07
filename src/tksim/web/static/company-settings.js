@@ -124,9 +124,9 @@ function summarizeAnswer() {
   const high = numberAt(form, "carrier_offer_window_max");
   const stall = numberAt(form, "carrier_stall_max_min");
   setSum("#sum-answer", [
-    low != null && high != null && low > high ? "окно вариантов: «от» больше «до»" : null,
-    low != null && high != null && low <= high ? ["окно вариантов ", range(low, high, "мин")] : null,
-    stall != null ? ["молчит по сделке до ", `${stall} мин`] : null,
+    low != null && high != null && low > high ? "окно ожидания: «от» больше «до»" : null,
+    low != null && high != null && low <= high ? ["окно ожидания ", range(low, high, "мин")] : null,
+    stall != null ? ["пауза ради выгодного до ", `${stall} мин`] : null,
   ]);
 }
 

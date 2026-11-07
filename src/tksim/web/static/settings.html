@@ -94,26 +94,10 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="km-per-day">Пробег за рабочий день</label>
-                  <p class="field-hint">Скорость машины: километры делятся на длину рабочего дня.</p>
+                  <p class="field-hint">Скорость машины: километры делятся на длину рабочего дня. Погрузка и выгрузка мгновенны в любой момент рабочего дня, отдельного окна нет.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="km-per-day" name="km-per-day" type="number" min="1" step="1" data-key="movement.km_per_day" data-type="int" data-unit="км" required><i>км</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="load-hours">Погрузка</label>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="load-hours" name="load-hours" type="number" min="1" step="1" data-key="movement.load_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="unload-hours">Выгрузка</label>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="unload-hours" name="unload-hours" type="number" min="1" step="1" data-key="movement.unload_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
                 </div>
               </div>
               <div class="field">
@@ -180,19 +164,8 @@
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="window-min">Окно погрузки</label>
-                  <p class="field-hint">Окно погрузки в сутках: от и до, границы включены.</p>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><b>от</b><input id="window-min" name="window-min" type="number" min="1" step="1" aria-label="Окно погрузки, сутки, от" data-key="cargo.load_window_days_min" data-type="int" data-note="от" required></span>
-                  <span class="range-sep">–</span>
-                  <span class="unit-input"><b>до</b><input name="window-max" type="number" min="1" step="1" aria-label="Окно погрузки, сутки, до" data-key="cargo.load_window_days_max" data-type="int" data-note="до" data-unit="сут" required><i>сут</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
                   <label class="field-label" for="expire-days">Снять груз через</label>
-                  <p class="field-hint">Груз без сделки снимается через столько суток после появления.</p>
+                  <p class="field-hint">Сколько суток груз ждёт сделки, потом снимается.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="expire-days" name="expire-days" type="number" min="1" step="1" data-key="cargo.expire_days" data-type="int" data-unit="сут" required><i>сут</i></span>
