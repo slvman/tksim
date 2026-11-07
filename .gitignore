@@ -11,6 +11,9 @@ dist/
 *.sqlite3
 *.db
 secrets.toml
+.env
+.env.*
+!.env.example
 system_settings.json
 system_settings.json.tmp
 company_settings.json

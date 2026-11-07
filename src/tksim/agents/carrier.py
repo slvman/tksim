@@ -25,7 +25,7 @@ from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
 from tksim.sim.planner import TripPlan, idle_since, plan_trip
-from tksim.sim.types import LIVE_STATES, Board, Offer, _reply_text
+from tksim.sim.types import LIVE_STATES, Board, Booking, Offer, _reply_text
 from tksim.world.engine import Binding, TruckRuntime
 
 if TYPE_CHECKING:
@@ -72,6 +72,7 @@ class CarrierAgent:
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
         # новое предложение экспедитора или новая цена запускают проверку снова.
         self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime, datetime]] = {}
+        self._pair_context: dict[str, tuple[object, ...]] = {}
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -96,15 +97,14 @@ class CarrierAgent:
                 plan = self.world._best_plan(company.company_id, cargo, external=False)
                 if plan is None:
                     continue
-                partner = self.dependent_pair_cargo(company.company_id, cargo, cargo.price_rub, plan, negotiate=False)
-                if not self.world._commit(
+                if self.book_plan(
                     plan,
                     kind="own_fleet",
                     customer=company.company_id,
                     rate=None,
                     offer_id=None,
-                    pair_cargo_id=partner,
-                ):
+                    negotiate=False,
+                ) is not None:
                     continue
                 changed = True
         proposals: dict[str, list[tuple[Claim, TripPlan]]] = {}
@@ -136,17 +136,50 @@ class CarrierAgent:
             if winner is None:
                 continue
             plan = next(plan for claim, plan in rows if claim.company_id == winner.company_id)
-            partner = self.dependent_pair_cargo(winner.company_id, cargo, cargo.price_rub, plan, negotiate=False)
-            if cargo.cargo_id not in self.world.deals and self.world._commit(
+            if cargo.cargo_id not in self.world.deals and self.book_plan(
                 plan,
                 kind="own_fleet",
                 customer=winner.company_id,
                 rate=None,
                 offer_id=None,
-                pair_cargo_id=partner,
-            ):
+                negotiate=False,
+            ) is None:
                 changed = True
         return changed
+
+    def book_plan(
+        self,
+        plan: TripPlan,
+        *,
+        kind: str,
+        customer: str,
+        rate: float | None,
+        offer_id: str | None,
+        negotiate: bool,
+    ) -> str | None:
+        """Повторно проверить цену и обеспечить бронью оба зависимых плеча."""
+        cargo = self.world.cargos[plan.cargo_id]
+        truck = self.world.engine.trucks[plan.truck_id]
+        carrier_id = truck.company_id
+        price = cargo.price_rub if kind == "own_fleet" else rate
+        if price is not None and not self._rate_plans(carrier_id, cargo, price, [plan], negotiate=negotiate):
+            return "low_rate"
+        partner_id = self.dependent_pair_cargo(carrier_id, cargo, price, plan, negotiate=negotiate)
+        booking = Booking(plan, kind, customer, rate, offer_id, partner_id)
+        if partner_id is None or partner_id in self.world.deals:
+            return self.world._try_commit(
+                plan, kind=kind, customer=customer, rate=rate,
+                offer_id=offer_id, pair_cargo_id=partner_id,
+            )
+        partner = self.world.cargos[partner_id]
+        if partner.shared or partner.owner_company_id != carrier_id:
+            return "low_rate"
+        second = self._second_plan(truck, plan, partner)
+        if second is None:
+            return "late"
+        return self.world._try_commit_many([
+            booking, Booking(second, "own_fleet", carrier_id, None, None, cargo.cargo_id),
+        ])
 
     def _carriers(self) -> bool:
         changed = False
@@ -519,13 +552,16 @@ class CarrierAgent:
         return quotes
 
     def _open_pair_rates(self, carrier_id: str, cargo: Cargo) -> list[tuple[Cargo, float]]:
-        """Ещё не взятые свой груз и общий лот: их цену ТК уже знает, переспрашивать некого.
+        """Свой груз можно забронировать вместе с первым плечом.
 
         Предложение экспедитора сюда не подставляется. Оно лежит в памяти и закрывается
-        только после ответа, что ставка ещё в силе.
+        только после ответа, что ставка ещё в силе. Общий лот до победы в розыгрыше
+        не гарантирован: его нельзя учитывать в доходности другого рейса.
         """
         rates: list[tuple[Cargo, float]] = []
         for partner in self.world.cargos.values():
+            if partner.shared or partner.owner_company_id != carrier_id:
+                continue
             if partner.cargo_id == cargo.cargo_id or partner.cargo_id in self.world.deals:
                 continue
             if partner.state not in {"new", "searching"}:
@@ -565,6 +601,7 @@ class CarrierAgent:
             truck.bindings.pop()
 
     def _remember(self, offer: Offer) -> None:
+        self._solo_only = {key for key in self._solo_only if key[0] != offer.carrier_id}
         epoch = self._memory_epoch.get(offer.carrier_id, 0) + 1
         self._memory_epoch[offer.carrier_id] = epoch
         self.memory.setdefault(offer.carrier_id, {})[offer.cargo_id] = RememberedOffer(
@@ -578,6 +615,31 @@ class CarrierAgent:
 
     def _pair_waiting(self, carrier_id: str, cargo_id: str) -> bool:
         return any(item.carrier_id == carrier_id and item.new_cargo_id == cargo_id for item in self._pending.values())
+
+    def _invalidate_pair_cache(self, carrier_id: str) -> None:
+        scenario = self.world.engine.scenario
+        now = self.world.engine.clock.now
+        fleet = tuple(
+            (truck.truck_id, truck.city, truck.state, tuple(b for b in truck.bindings if b.end > now))
+            for truck in self.world._company_trucks(carrier_id)
+        )
+        context = (
+            self.world._company(carrier_id),
+            scenario.km_per_day,
+            scenario.load_hours,
+            scenario.unload_hours,
+            scenario.policy,
+            scenario.day_start,
+            scenario.day_end,
+            scenario.empty_cost_factor,
+            now.date(),
+            fleet,
+        )
+        if self._pair_context.get(carrier_id) == context:
+            return
+        self._pair_context[carrier_id] = context
+        self._pair_scanned = {key: value for key, value in self._pair_scanned.items() if key[0] != carrier_id}
+        self._solo_only = {key for key in self._solo_only if key[0] != carrier_id}
 
     def _ask_memory_pair(
         self,
@@ -606,6 +668,7 @@ class CarrierAgent:
         customer: str,
         offer_id: str | None,
     ) -> _RoundInquiry | None:
+        self._invalidate_pair_cache(carrier_id)
         if (
             rate is None
             or (carrier_id, cargo.cargo_id) in self._solo_only
@@ -892,15 +955,10 @@ class CarrierAgent:
             if cargo.cargo_id == inquiry.memory_cargo_id:
                 offer.rate_rub = memory_rate
             self._voice_pair_leg(offer, plan)
-        if (
-            self._commit_leg(inquiry, first_cargo, first_plan, memory_rate, pair_cargo_id=second_cargo.cargo_id)
-            is not None
-        ):
-            return False
-        if (
-            self._commit_leg(inquiry, second_cargo, second_plan, memory_rate, pair_cargo_id=first_cargo.cargo_id)
-            is not None
-        ):
+        if self.world._try_commit_many([
+            self._pair_booking(inquiry, first_cargo, first_plan, memory_rate, pair_cargo_id=second_cargo.cargo_id),
+            self._pair_booking(inquiry, second_cargo, second_plan, memory_rate, pair_cargo_id=first_cargo.cargo_id),
+        ]) is not None:
             return False
         self.world._link_pair(first_cargo.cargo_id, second_cargo.cargo_id)
         for cargo, plan in legs:
@@ -936,7 +994,7 @@ class CarrierAgent:
             ack=True,
         )
 
-    def _commit_leg(
+    def _pair_booking(
         self,
         inquiry: _RoundInquiry,
         cargo: Cargo,
@@ -944,7 +1002,7 @@ class CarrierAgent:
         memory_rate: float,
         *,
         pair_cargo_id: str,
-    ) -> str | None:
+    ) -> Booking:
         if cargo.cargo_id == inquiry.new_cargo_id:
             kind = inquiry.kind
             customer = inquiry.customer
@@ -955,7 +1013,7 @@ class CarrierAgent:
             customer = inquiry.memory_forwarder_id
             rate = memory_rate
             offer_id = inquiry.memory_offer_id
-        return self.world._try_commit(
+        return Booking(
             plan,
             kind=kind,
             customer=customer,

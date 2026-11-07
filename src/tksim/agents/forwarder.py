@@ -111,14 +111,13 @@ class ForwarderAgent:
         plan = self.world.carrier.plan_for_booking(offer, envelope.get("truck_id"))
         if plan is None:
             return True
-        partner = self.world.carrier.dependent_pair_cargo(offer.carrier_id, cargo, offer.rate_rub, plan, negotiate=True)
-        reason = self.world._try_commit(
+        reason = self.world.carrier.book_plan(
             plan,
             kind="carriage",
             customer=offer.forwarder_id,
             rate=offer.rate_rub,
             offer_id=offer.offer_id,
-            pair_cargo_id=partner,
+            negotiate=True,
         )
         if reason is not None:
             self.world.carrier.decline_unassigned(offer, reason)

@@ -14,6 +14,9 @@ import pytest
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+if CHROME is None and MAC_CHROME.is_file():
+    CHROME = str(MAC_CHROME)
 
 pytestmark = pytest.mark.skipif(CHROME is None, reason="нужен chrome")
 

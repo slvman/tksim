@@ -127,6 +127,8 @@ def test_settings_page_and_header_links(tmp_path: Path) -> None:
 
 def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_path: Path) -> None:
     toml_bytes = scenario_path().read_bytes()
+    local_path = scenario_path().with_name("system_settings.json")
+    local_bytes = local_path.read_bytes() if local_path.exists() else None
     path = tmp_path / "system_settings.json"
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False, settings_path=path)
     with TestClient(app) as client:
@@ -146,7 +148,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert body["cargo"]["carrier_per_day"] == 2
         assert body["cargo"]["forwarder_per_day"] == 3
         assert body["cargo"]["shared_per_day"] == 4
-        assert body["cargo"]["home_origin_bias"] == 2
+        assert "home_origin_bias" not in body["cargo"]
         assert body["cargo"]["shared_min"] == 2
         assert body["cargo"]["shared_max"] == 4
         assert body["cargo"]["expire_days"] == 7
@@ -220,7 +222,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert scenario.cargo.carrier_per_day == 2.5
         assert scenario.cargo.forwarder_per_day == 0.5
         assert scenario.cargo.shared_per_day == 3
-        assert scenario.cargo.home_origin_bias == 4
+        assert "home_origin_bias" not in saved.json()["cargo"]
         assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (1, 6)
         assert scenario.cargo.expire_days == 3
         assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (2, 5)
@@ -295,7 +297,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
     finally:
         fresh.close()
     assert scenario_path().read_bytes() == toml_bytes
-    assert not (scenario_path().parent / "system_settings.json").exists()
+    assert (local_path.read_bytes() if local_path.exists() else None) == local_bytes
 
 
 def test_default_speed_follows_only_while_it_is_still_the_default(tmp_path: Path) -> None:

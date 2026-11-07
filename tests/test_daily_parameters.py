@@ -291,6 +291,8 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         "empty_km",
         "deals",
         "dialogs",
+        "detail_window_start",
+        "omitted",
     }
     assert view["history"]
     day_keys = {

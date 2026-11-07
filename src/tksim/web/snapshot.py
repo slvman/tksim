@@ -333,7 +333,7 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
         cargo = sim.cargos.get(cargo_id)
         if cargo is None or cargo.state == "expired":
             continue
-        truck = sim.engine.trucks.get(plan.truck_id)
+        truck = sim.engine.trucks.get(plan.truck_id) or sim.engine.retired_trucks.get(plan.truck_id)
         company_id = None if truck is None else truck.company_id
         if cargo.state == "delivered":
             status = "delivered"

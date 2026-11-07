@@ -6,7 +6,7 @@ Panda и UI сюда не входят. Субподряд ТК→ТК не со
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from heapq import heappop, heappush
 from typing import Any
@@ -18,7 +18,7 @@ from tksim.agents.rules import deadline_seconds
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
 from tksim.cargo.model import Cargo, Claim
-from tksim.ledger import LedgerEntry, daily_fixed_rub, deal_profit_lines
+from tksim.ledger import LedgerEntry, ProfitLine, daily_fixed_rub, deal_profit_lines
 from tksim.money import rubles
 from tksim.rates.provider import RateProvider
 from tksim.rates.quote import mean_spread
@@ -27,6 +27,7 @@ from tksim.sim.planner import TripPlan
 from tksim.sim.types import (
     LIVE_STATES,
     Board,
+    Booking,
     Deal,
     Negotiation,
     Offer,
@@ -37,7 +38,7 @@ from tksim.sim.types import (
     _when,
 )
 from tksim.world.clock import MSK
-from tksim.world.engine import TruckRuntime, WorldEngine
+from tksim.world.engine import Binding, TruckRuntime, WorldEngine
 from tksim.world.movement import add_work, day_close, is_exact_end, next_opening, seconds_until_close, work_between
 
 __all__ = [
@@ -97,6 +98,7 @@ class WorldSim:
         self.daily_call: dict[str, str] | None = None
         self.during_daily_call: Callable[[Callable[[], str]], str] | None = None
         self.ledger: list[LedgerEntry] = []
+        self._recognized: dict[str, list[LedgerEntry]] = {}
         self._ledger_seq = 0
         self._fixed_days: set[tuple[str, int, int, int]] = set()
         # Срок годности и следующий шаг лестницы. Иначе каждый тик заново считает рабочие часы по всем грузам.
@@ -172,6 +174,7 @@ class WorldSim:
         if is_exact_end(moment, self.engine.scenario.day_end):
             if moment > self.engine.clock.now:
                 self.engine.advance_to(moment)
+            self._refresh()
             self._interrupt_dialogs(moment)
             # Настенные часы ждут ответ. Симулированное время стоит на конце дня,
             # новые параметры включаются только после прыжка на следующее утро.
@@ -613,31 +616,45 @@ class WorldSim:
         pair_cargo_id: str | None = None,
     ) -> str | None:
         """Бронирует машину в движке и создаёт сделку; возвращает None при успехе либо причину отказа."""
-        if kind == "subcontract" or self.engine.scenario.flags.subcontract:
+        return self._try_commit_many([Booking(plan, kind, customer, rate, offer_id, pair_cargo_id)])
+
+    def _try_commit_many(self, bookings: list[Booking]) -> str | None:
+        if any(item.kind == "subcontract" for item in bookings) or self.engine.scenario.flags.subcontract:
             return "no_truck"
-        result = self.engine.assign(
-            plan.truck_id,
-            plan.cargo_id,
-            origin=plan.origin_city,
-            dest=plan.dest_city,
-            window_from=plan.depart_at,
-            window_to=plan.unload_end,
+        ids = [item.plan.cargo_id for item in bookings]
+        if len(ids) != len(set(ids)) or any(
+            key in self.deals or self.cargos[key].state not in {"new", "searching"} for key in ids
+        ):
+            return "no_truck"
+        result = self.engine.assign_many(
+            [
+                (
+                    item.plan.truck_id,
+                    Binding(
+                        item.plan.cargo_id, item.plan.origin_city, item.plan.dest_city,
+                        item.plan.depart_at, item.plan.unload_end,
+                    ),
+                )
+                for item in bookings
+            ]
         )
         if not result.ok:
             return "late" if result.reason in {"bad_window", "late"} else "no_truck"
-        self.plans[plan.cargo_id] = plan
-        cargo = self.cargos[plan.cargo_id]
-        self._set_cargo_state(cargo, "assigned", self.engine.clock.now)
-        self._store_deal(
-            cargo,
-            kind=kind,
-            customer=customer,
-            carrier=self.engine.trucks[plan.truck_id].company_id,
-            truck_id=plan.truck_id,
-            rate=rate,
-            offer_id=offer_id,
-            pair_cargo_id=pair_cargo_id,
-        )
+        for item in bookings:
+            plan = item.plan
+            self.plans[plan.cargo_id] = plan
+            cargo = self.cargos[plan.cargo_id]
+            self._set_cargo_state(cargo, "assigned", self.engine.clock.now)
+            self._store_deal(
+                cargo,
+                kind=item.kind,
+                customer=item.customer,
+                carrier=self.engine.trucks[plan.truck_id].company_id,
+                truck_id=plan.truck_id,
+                rate=item.rate,
+                offer_id=item.offer_id,
+                pair_cargo_id=item.pair_cargo_id,
+            )
         return None
 
     def _link_pair(self, cargo_id: str, pair_cargo_id: str | None) -> None:
@@ -697,17 +714,21 @@ class WorldSim:
         deal = self.deals.get(cargo.cargo_id)
         if deal is None:
             return
-        if any(entry.cargo_id == cargo.cargo_id and entry.recognized for entry in self.ledger):
+        if cargo.cargo_id in self._recognized:
             return
+        plan = self.plans.get(cargo.cargo_id)
+        deal.loaded_cost_rub = self._cost(cargo, deal.carrier_id) or 0
+        deal.empty_cost_rub = self._empty_cost(deal.carrier_id, 0 if plan is None else plan.deadhead_km) or 0
         lines = deal_profit_lines(
             kind=deal.kind,
             customer_id=deal.customer_id,
             carrier_id=deal.carrier_id,
             customer_price_rub=deal.customer_price_rub,
             carrier_rate_rub=deal.carrier_rate_rub,
-            run_cost_rub=self._run_cost(cargo, deal.carrier_id),
+            run_cost_rub=deal.loaded_cost_rub + deal.empty_cost_rub,
         )
-        now = self.engine.clock.now
+        now = self.engine.clock.now if plan is None else plan.unload_end
+        entries: list[LedgerEntry] = []
         for line in lines:
             self._ledger_seq += 1
             entry = LedgerEntry(
@@ -724,6 +745,7 @@ class WorldSim:
                 sim_at=now,
             )
             self.ledger.append(entry)
+            entries.append(entry)
             self.engine.store.append_ledger(
                 self.engine.run_id,
                 entry_id=entry.entry_id,
@@ -737,6 +759,7 @@ class WorldSim:
                 cost_kind=entry.cost_kind,
                 sim_at=now,
             )
+        self._recognized[cargo.cargo_id] = entries
 
     def expected_profit(self, company_id: str) -> int:
         total = 0
@@ -774,12 +797,12 @@ class WorldSim:
             for company in self.engine.scenario.companies:
                 monthly = company.fixed_cost_rub_per_month
                 key = (company.company_id, day.year, day.month, day.day)
-                if monthly <= 0 or key in self._fixed_days:
+                if key in self._fixed_days:
                     continue
+                self._fixed_days.add(key)
                 amount = daily_fixed_rub(monthly, day.year, day.month)
                 if amount <= 0:
                     continue
-                self._fixed_days.add(key)
                 stamp = f"{day:%Y-%m-%d}"
                 when = start if day == start.date() else datetime(day.year, day.month, day.day, tzinfo=MSK)
                 self._ledger_seq += 1
@@ -819,6 +842,18 @@ class WorldSim:
         if cargo.state == "expired":
             return []
         recognized = cargo.state == "delivered"
+        lines: Sequence[ProfitLine | LedgerEntry]
+        if cargo_id in self._recognized:
+            lines = self._recognized[cargo_id]
+        else:
+            lines = deal_profit_lines(
+                kind=deal.kind,
+                customer_id=deal.customer_id,
+                carrier_id=deal.carrier_id,
+                customer_price_rub=deal.customer_price_rub,
+                carrier_rate_rub=deal.carrier_rate_rub,
+                run_cost_rub=self._run_cost(cargo, deal.carrier_id),
+            )
         return [
             {
                 "company_id": line.company_id,
@@ -829,14 +864,7 @@ class WorldSim:
                 "cost_kind": line.cost_kind,
                 "recognized": recognized,
             }
-            for line in deal_profit_lines(
-                kind=deal.kind,
-                customer_id=deal.customer_id,
-                carrier_id=deal.carrier_id,
-                customer_price_rub=deal.customer_price_rub,
-                carrier_rate_rub=deal.carrier_rate_rub,
-                run_cost_rub=self._run_cost(cargo, deal.carrier_id),
-            )
+            for line in lines
         ]
 
     def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:

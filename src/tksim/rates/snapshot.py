@@ -13,13 +13,14 @@ from typing import Any
 
 from tksim.rates.provider import FixtureRateProvider, RateProvider
 from tksim.rates.quote import LADDER_TONNAGE_T, RateQuote, gap_quote, parse_average_prices
+from tksim.resources import resource_path, runtime_dir
 
 DATE_NAME = re.compile(r"average_prices_(\d{4}-\d{2}-\d{2})\.json$")
-DEMO_FIXTURE = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "average_prices_demo.json"
+DEMO_FIXTURE = resource_path("average_prices_demo.json")
 
 
 def repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+    return runtime_dir()
 
 
 def data_dir(root: Path | None = None) -> Path:
@@ -113,6 +114,10 @@ class SnapshotRateProvider(RateProvider):
 
 def open_default_provider(directory: Path | None = None) -> RateProvider:
     path = latest_snapshot_path(directory)
+    if directory is None:
+        bundled = latest_snapshot_path(resource_path("data"))
+        if bundled is not None and (path is None or bundled.name > path.name):
+            path = bundled
     if path is None:
         provider = FixtureRateProvider.from_path(DEMO_FIXTURE)
         provider.demo = True

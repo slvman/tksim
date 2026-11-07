@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -102,9 +103,9 @@ class CompanyPatch:
 
 
 def company_settings_path() -> Path:
-    from tksim.scenario import scenario_path
+    from tksim.resources import runtime_dir
 
-    return scenario_path().with_name("company_settings.json")
+    return runtime_dir() / "company_settings.json"
 
 
 def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
@@ -305,6 +306,8 @@ def _float(value: Any, label: str, *, positive: bool = False) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SettingsError(f"{label}: нужно число ≥ 0")
     number = float(value)
+    if not math.isfinite(number):
+        raise SettingsError(f"{label}: нужно конечное число")
     if positive:
         if number <= 0:
             raise SettingsError(f"{label}: нужно число больше 0")

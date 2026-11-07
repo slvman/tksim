@@ -146,7 +146,7 @@ def create_app(
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
-            return session.update_system(payload)
+            return await asyncio.to_thread(session.update_system, payload)
         except SettingsError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -164,7 +164,7 @@ def create_app(
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
-            return session.update_company(company_id, payload)
+            return await asyncio.to_thread(session.update_company, company_id, payload)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="company not found") from exc
         except SettingsError as exc:

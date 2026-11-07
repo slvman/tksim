@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from tksim.labels import label
+from tksim.sim.planner import TripPlan
 from tksim.world.clock import MSK
 
 # Предложение живо, пока по нему не заключена сделка, не было отказа и снятия.
@@ -119,6 +120,19 @@ class Deal:
     created_at: datetime
     pair_cargo_id: str | None = None
     pair_deal_id: str | None = None
+    # Фактическая себестоимость фиксируется при доставке вместе с проводками.
+    loaded_cost_rub: int | None = None
+    empty_cost_rub: int | None = None
+
+
+@dataclass(frozen=True)
+class Booking:
+    plan: TripPlan
+    kind: str
+    customer: str
+    rate: float | None
+    offer_id: str | None
+    pair_cargo_id: str | None = None
 
 
 @dataclass
