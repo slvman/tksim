@@ -138,17 +138,47 @@
         </table>
       </div>
     </section>
-    <section class="panel" id="panel-trips-transit">
-      <h2>В пути</h2>
-      <ul id="trips-transit"></ul>
+    <section class="panel wide trip-panel" id="panel-trips-transit">
+      <div class="toolbar">
+        <h2>В пути</h2>
+        <span class="trip-count" id="trips-transit-count"></span>
+        <span class="panel-note">машина едет: порожний подгон или гружёный · суммы в ₽, прибыль ожидается</span>
+      </div>
+      <div class="table-scroll">
+        <table class="freight-table trip-table" id="trips-transit">
+          <thead></thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
     </section>
-    <section class="panel" id="panel-trips-waiting">
-      <h2>Ожидание</h2>
-      <ul id="trips-waiting"></ul>
+    <section class="panel wide trip-panel" id="panel-trips-waiting">
+      <div class="toolbar">
+        <h2>Ожидание</h2>
+        <span class="trip-count" id="trips-waiting-count"></span>
+        <span class="panel-note">стоит на погрузке, выгрузке или ещё не выехала · суммы в ₽, прибыль ожидается</span>
+      </div>
+      <div class="table-scroll">
+        <table class="freight-table trip-table" id="trips-waiting">
+          <thead></thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
     </section>
-    <section class="panel wide" id="panel-trips-done">
-      <h2>Завершённые</h2>
-      <ul id="trips-done"></ul>
+    <section class="panel wide trip-panel" id="panel-trips-done">
+      <div class="toolbar">
+        <h2>Завершённые</h2>
+        <span class="trip-count" id="trips-done-count"></span>
+        <span class="panel-note">доставлены, новые сверху · суммы в ₽, прибыль заработана</span>
+      </div>
+      <div class="table-scroll">
+        <table class="freight-table trip-table" id="trips-done">
+          <thead></thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
     </section>
   </main>
   <main class="report-board" id="view-report" role="tabpanel" aria-labelledby="tab-report" hidden>

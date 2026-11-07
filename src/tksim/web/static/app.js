@@ -995,103 +995,302 @@ function freightListIds(listId) {
   return uniqueIds(((trips && key && trips[key]) || []).map((trip) => trip.cargo_id));
 }
 
+/** Колонки таблиц рейсов — одни и те же у «В пути», «Ожидание» и «Завершённые», чтобы их можно было сравнить. */
+const TRIP_COLUMNS = [
+  ["Машина", ""],
+  ["Рейс", ""],
+  ["Ход рейса", ""],
+  ["Выезд", ""],
+  ["Прибытие", ""],
+  ["Сделка", ""],
+  ["Цена", "num"],
+  ["Ставка ТК", "num"],
+  ["Себестоимость", "num"],
+  ["Прибыль эксп.", "num"],
+  ["Прибыль ТК", "num"],
+  ["Круг", ""],
+];
+
 function renderFreightTrips(listId, rows, emptyText) {
-  const list = document.querySelector(`#${listId}`);
-  if (!list) return;
-  const sig = rows.map((trip) => [
-    trip.cargo_id,
-    trip.status,
-    trip.phase,
-    trip.customer_id,
-    trip.carrier_id,
-    trip.price_rub,
-    trip.rate_rub,
-    trip.pair_cargo_id,
-    trip.money,
-  ]);
-  if (unchanged(`freight-${listId}`, sig)) return;
-  if (!rows.length) {
-    const item = document.createElement("li");
-    item.className = "freight-empty";
-    item.textContent = emptyText;
-    list.replaceChildren(item);
-    return;
+  const table = document.querySelector(`#${listId}`);
+  if (!table) return;
+  const count = document.querySelector(`#${listId}-count`);
+  if (count) count.textContent = String(rows.length);
+  const head = table.querySelector("thead");
+  if (head && !head.children.length) {
+    const tr = document.createElement("tr");
+    for (const [title, className] of TRIP_COLUMNS) {
+      const th = document.createElement("th");
+      if (className) th.className = className;
+      th.textContent = title;
+      tr.append(th);
+    }
+    head.append(tr);
   }
-  list.replaceChildren(...rows.map((trip) => freightTripItem(trip, listId)));
-  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+  const body = table.querySelector("tbody");
+  const foot = table.querySelector("tfoot");
+  const now = tripNowMs();
+  // Этап зависит и от часов: «ждёт погрузки» сменяется «погрузкой» без нового статуса в снимке.
+  if (!unchanged(`freight-${listId}`, [rows, rows.map((trip) => tripStage(trip, now))])) {
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = cell(emptyText, "freight-empty");
+      td.colSpan = TRIP_COLUMNS.length;
+      tr.append(td);
+      body.replaceChildren(tr);
+      if (foot) foot.replaceChildren();
+    } else {
+      body.replaceChildren(...rows.map((trip) => freightTripRow(trip, listId, now)));
+      if (foot) foot.replaceChildren(tripTotalsRow(rows));
+    }
+    if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+  }
+  syncTripBars(table, now);
 }
 
-function freightNote(trip) {
-  if (trip.phase === "waiting" && trip.status === "to_pickup") {
-    return trip.empty ? "порожний, ещё не выехал" : "ещё не выехал";
-  }
-  if (trip.status === "loading") return "погрузка";
+function tripNowMs() {
+  return typeof simNowMs === "function" ? simNowMs() : Date.parse(state.clock.sim_now);
+}
+
+/**
+ * Этап одним словом. В какой из трёх таблиц рейс, видно и так; здесь — что с машиной сейчас.
+ * Статус loading начинается с приезда в город погрузки, а сама погрузка — с окна груза: до него машина ждёт.
+ */
+function tripStage(trip, nowMs) {
+  if (trip.status === "delivered") return "доставлен";
   if (trip.status === "unloading") return "выгрузка";
-  if (trip.empty || trip.status === "to_pickup") return "порожний";
+  if (trip.status === "loading") return Date.parse(trip.load_start) > nowMs ? "ждёт погрузки" : "погрузка";
+  if (trip.status === "in_transit") return "гружёный";
+  if (trip.status === "to_pickup") {
+    if (trip.phase === "waiting") return "не выехал";
+    return trip.empty ? "порожний подгон" : "к погрузке";
+  }
   return "";
 }
 
-function freightTripItem(trip, listId) {
-  const item = document.createElement("li");
-  item.className = "freight-trip";
-  const head = document.createElement("div");
-  head.className = "freight-trip-head";
+/** Деньги рейса по сторонам. У своего парка ставки ТК и экспедитора нет — только прибыль ТК. */
+function tripMoney(trip) {
+  const lines = trip.money || [];
+  const forwarder = lines.find((line) => line.role === "forwarder");
+  const carrier = lines.find((line) => line.role === "carrier");
+  return {
+    price: trip.price_rub ?? null,
+    rate: trip.kind === "own_fleet" ? null : (trip.rate_rub ?? null),
+    cost: carrier ? carrier.cost_rub : null,
+    forwarder: forwarder ? forwarder.profit_rub : null,
+    carrier: carrier ? carrier.profit_rub : null,
+  };
+}
+
+/** Суммы колонок; колонка без единого числа — null («—»), а не ноль. */
+function tripTotals(rows) {
+  const totals = { price: null, rate: null, cost: null, forwarder: null, carrier: null };
+  for (const trip of rows) {
+    const parts = tripMoney(trip);
+    for (const key of Object.keys(totals)) {
+      if (parts[key] == null) continue;
+      totals[key] = (totals[key] ?? 0) + Number(parts[key]);
+    }
+  }
+  return totals;
+}
+
+function tripDealText(trip) {
+  if (trip.kind === "own_fleet") return "свой парк";
+  if (trip.customer_id && trip.carrier_id) return `${trip.customer_id} → ${trip.carrier_id}`;
+  return "—";
+}
+
+/** «+12 000» / «−9 487»: знак всегда, рубли — в подписи панели. */
+function signedMoney(value) {
+  if (value == null || Number.isNaN(Number(value))) return "—";
+  const n = Math.round(Number(value));
+  if (n === 0) return "0";
+  return `${n > 0 ? "+" : "−"}${money(Math.abs(n))}`;
+}
+
+function profitCell(value) {
+  const n = Number(value);
+  const sign = value == null || Number.isNaN(n) || Math.round(n) === 0 ? "" : n > 0 ? " is-pos" : " is-neg";
+  return cell(signedMoney(value), `num${sign}`);
+}
+
+function moneyCells(parts, profit) {
+  return [
+    cell(money(parts.price), "num"),
+    cell(parts.rate == null ? "—" : money(parts.rate), "num"),
+    cell(parts.cost == null ? "—" : money(parts.cost), "num"),
+    profit(parts.forwarder),
+    profit(parts.carrier),
+  ];
+}
+
+function tripTotalsRow(rows) {
+  const tr = document.createElement("tr");
+  const caption = cell("Итого", "trip-total");
+  caption.colSpan = 6;
+  tr.append(caption, ...moneyCells(tripTotals(rows), profitCell), cell(""));
+  return tr;
+}
+
+/**
+ * Отрезки рейса как на диаграмме «Парк»: порожний подгон, погрузка, гружёный путь, выгрузка.
+ * Машина уже в городе погрузки — подгона нет, выезд совпадает с началом погрузки.
+ */
+function tripParts(trip) {
+  const depart = Date.parse(trip.depart_at);
+  const pickup = Date.parse(trip.arrive_pickup);
+  const loadEnd = Date.parse(trip.load_end);
+  const arrive = Date.parse(trip.arrive_at);
+  const unload = Date.parse(trip.unload_end);
+  if (![depart, pickup, loadEnd, arrive, unload].every(Number.isFinite)) return [];
+  const deadhead = Boolean(trip.from_city) && trip.from_city !== trip.origin;
+  return [
+    ["empty", depart, deadhead ? pickup : depart],
+    ["hold", Math.max(pickup, depart), loadEnd],
+    ["move", loadEnd, arrive],
+    ["hold", arrive, unload],
+  ].filter(([, start, end]) => end > start);
+}
+
+/** Длина отрезка — рабочее время: ночью машина стоит, и полоса это не растягивает. */
+function workSpan(startMs, endMs) {
+  if (endMs <= startMs) return 0;
+  const work = typeof movementElapsed === "function" ? movementElapsed(startMs, endMs) : 0;
+  return work > 0 ? work : (endMs - startMs) / 1000;
+}
+
+function tripBarSegments(parts, total) {
+  const box = document.createElement("span");
+  box.className = "trip-bar-layer";
+  for (const [kind, start, end] of parts) {
+    const seg = document.createElement("i");
+    seg.className = `seg-${kind}`;
+    seg.style.width = `${((100 * workSpan(start, end)) / total).toFixed(2)}%`;
+    box.append(seg);
+  }
+  return box;
+}
+
+function tripBarTip(trip) {
+  const lines = [`<b>${esc(trip.truck_id)} · ${esc(trip.cargo_id)}</b>`];
+  const km = [];
+  if (trip.deadhead_km) km.push(`<span class="t-mu">порожний</span> ${money(trip.deadhead_km)} км`);
+  if (trip.loaded_km != null) km.push(`<span class="t-mu">гружёный</span> ${money(trip.loaded_km)} км`);
+  if (km.length) lines.push(km.join(" · "));
+  lines.push(`<span class="t-mu">выезд</span> ${when(trip.depart_at)} · <span class="t-mu">погрузка до</span> ${when(trip.load_end)}`);
+  lines.push(`<span class="t-mu">прибытие</span> ${when(trip.arrive_at)} · <span class="t-mu">выгрузка до</span> ${when(trip.unload_end)}`);
+  return lines.join("<br>");
+}
+
+/** Полоса хода рейса: весь план бледно, пройденное до «сейчас» — цветом компании. */
+function tripBar(trip, color) {
+  const bar = document.createElement("span");
+  bar.className = "trip-bar";
+  bar.style.setProperty("--c", color);
+  const parts = tripParts(trip);
+  if (!parts.length) return bar;
+  const start = parts[0][1];
+  const end = parts[parts.length - 1][2];
+  const total = parts.reduce((sum, [, a, b]) => sum + workSpan(a, b), 0) || 1;
+  const done = tripBarSegments(parts, total);
+  done.classList.add("is-done");
+  const now = document.createElement("i");
+  now.className = "trip-bar-now";
+  now.hidden = true;
+  bar.append(tripBarSegments(parts, total), done, now);
+  bar.dataset.start = String(start);
+  bar.dataset.end = String(end);
+  if (trip.status === "delivered") {
+    bar.dataset.progress = "1";
+    bar.classList.add("is-past");
+  }
+  bar.dataset.tip = tripBarTip(trip);
+  return bar;
+}
+
+function tripProgress(startMs, endMs, nowMs) {
+  if (!(endMs > startMs) || nowMs <= startMs) return 0;
+  if (nowMs >= endMs) return 1;
+  const total = workSpan(startMs, endMs);
+  return total > 0 ? Math.min(1, workSpan(startMs, nowMs) / total) : 0;
+}
+
+/** Пройденная часть двигается с часами без пересборки строк: hover и выделение не сбиваются. */
+function syncTripBars(root, now) {
+  for (const bar of root.querySelectorAll(".trip-bar[data-start]")) {
+    const share = bar.dataset.progress === "1" ? 1 : tripProgress(Number(bar.dataset.start), Number(bar.dataset.end), now);
+    const done = bar.querySelector(".is-done");
+    if (done) done.style.clipPath = `inset(0 ${(100 - share * 100).toFixed(2)}% 0 0)`;
+    // Метка «сейчас» — только у идущего рейса: у не выехавшего и доставленного она стояла бы на краю.
+    const mark = bar.querySelector(".trip-bar-now");
+    if (mark) {
+      mark.hidden = !(share > 0 && share < 1);
+      mark.style.left = `${(share * 100).toFixed(2)}%`;
+    }
+  }
+}
+
+function freightTripRow(trip, listId, now) {
+  const tr = document.createElement("tr");
+  const company = companyById.get(trip.company_id);
+  const color = company ? company.color : "#8796a8";
+
+  const truck = cell("", "trip-truck");
+  const dot = document.createElement("i");
+  dot.className = "trip-dot";
+  dot.style.background = color;
+  truck.append(dot, document.createTextNode(trip.truck_id || "—"));
+
+  const route = document.createElement("td");
   const link = document.createElement("a");
   link.href = entityHref("trip", trip.cargo_id);
   link.className = `linkish trip-row trip-${trip.status || "ex"}`;
   link.dataset.key = trip.cargo_id;
-  const note = freightNote(trip);
-  const route = directionLabel(trip.origin, trip.dest);
-  link.textContent = `${trip.truck_id} ${route} · ${trip.cargo_id}`;
+  link.textContent = `${trip.cargo_id} · ${directionLabel(trip.origin, trip.dest)}`;
+  link.title = link.textContent;
   link.addEventListener("click", (event) => {
     if (!samePageEntityClick(event)) return;
     event.preventDefault();
     openTrip(trip.cargo_id, { getIds: () => freightListIds(listId) });
   });
-  head.append(link);
-  if (note) {
-    const mark = document.createElement("span");
-    mark.className = "freight-meta";
-    mark.textContent = note;
-    head.append(mark);
-  }
-  item.append(head);
-  const parties = [];
-  if (trip.customer_id) parties.push(`заказчик ${trip.customer_id}`);
-  if (trip.carrier_id) parties.push(`перевозчик ${trip.carrier_id}`);
-  if (trip.kind) parties.push(label(trip.kind));
-  const priceBits = [];
-  if (trip.price_rub != null) priceBits.push(`цена ${money(trip.price_rub)} ₽`);
-  if (trip.rate_rub != null) priceBits.push(`ставка ТК ${money(trip.rate_rub)} ₽`);
-  const meta = document.createElement("p");
-  meta.className = "freight-meta";
-  meta.textContent = [...parties, ...priceBits].join(" · ");
-  if (meta.textContent) item.append(meta);
-  const moneyRows = trip.money || [];
-  if (moneyRows.length) {
-    const economics = document.createElement("ul");
-    economics.className = "freight-money";
-    for (const row of moneyRows) {
-      const line = document.createElement("li");
-      const mark = row.recognized ? "заработано" : "ожидается";
-      line.textContent = `${row.company_id} · ${label(row.role)}: выручка ${money(row.revenue_rub)} ₽, ${label(row.cost_kind)} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ · ${mark}`;
-      economics.append(line);
-    }
-    item.append(economics);
-  }
+  route.append(link);
+
+  const stage = cell("", "trip-stage");
+  const word = document.createElement("span");
+  const idle =
+    (trip.status === "to_pickup" && trip.phase === "waiting") ||
+    (trip.status === "loading" && Date.parse(trip.load_start) > now);
+  word.className = `trip-stage-${trip.status || "ex"}${idle ? " is-idle" : ""}`;
+  word.textContent = tripStage(trip, now);
+  stage.append(tripBar(trip, color), word);
+
+  const pair = cell("", "trip-pair");
   if (trip.pair_cargo_id) {
-    const pair = document.createElement("a");
-    pair.href = entityHref("trip", trip.pair_cargo_id);
-    pair.className = "linkish";
-    pair.textContent = pairPhrase(trip);
-    pair.addEventListener("click", (event) => {
+    const back = document.createElement("a");
+    back.href = entityHref("trip", trip.pair_cargo_id);
+    back.className = "linkish";
+    back.textContent = trip.pair_cargo_id;
+    back.title = pairPhrase(trip);
+    back.addEventListener("click", (event) => {
       if (!samePageEntityClick(event)) return;
       event.preventDefault();
       openTrip(trip.pair_cargo_id, { getIds: () => freightListIds(listId) });
     });
-    item.append(pair);
+    pair.append(back);
   }
-  return item;
+
+  tr.append(
+    truck,
+    route,
+    stage,
+    cell(when(trip.depart_at), "trip-time"),
+    cell(when(trip.arrive_at), "trip-time"),
+    cell(tripDealText(trip), "trip-deal"),
+    ...moneyCells(tripMoney(trip), profitCell),
+    pair,
+  );
+  return tr;
 }
 
 const DASH_VIEWS = { map: "#view-map", freight: "#view-freight", report: "#view-report" };

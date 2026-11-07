@@ -322,6 +322,14 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
 
     going = board["in_transit_rows"][0]
     assert going["phase"] == "in_transit"
+    # Точки плана для полосы хода рейса на вкладке «Грузы и рейсы».
+    assert going["from_city"] == "vlg"
+    assert going["loaded_km"] == 820
+    assert going["deadhead_km"] == 0
+    plan = sim.plans["C-GO"]
+    assert going["arrive_pickup"] == plan.arrive_pickup.isoformat()
+    assert going["load_start"] == plan.load_start.isoformat()
+    assert going["load_end"] == plan.load_end.isoformat()
     assert going["customer_id"] == "Эксп1"
     assert going["carrier_id"] == "ТК1"
     assert going["pair_cargo_id"] == "C-DONE"
@@ -406,6 +414,13 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'id="trips-waiting"' in page
         assert 'id="trips-done"' in page
         assert ">В пути<" in page and ">Ожидание<" in page and ">Завершённые<" in page
+        # Рейсы — таблицы, строка на рейс, а не абзацы в списке.
+        for table_id in ("trips-transit", "trips-waiting", "trips-done"):
+            assert f'<table class="freight-table trip-table" id="{table_id}">' in page
+            assert f'id="{table_id}-count"' in page
+        assert '<ul id="trips-' not in page
+        assert "<tfoot></tfoot>" in page
+        assert "прибыль ожидается" in page and "прибыль заработана" in page
         assert 'id="panel-trips"' in page and 'id="panel-cargos"' in page
         assert "один груз" not in page
         assert "selectDash" in js
@@ -414,7 +429,10 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "один груз" in js
         assert "нет данных ATI" in js
         assert "средняя ATI" in js
-        assert "ещё не выехал" in js
+        assert "не выехал" in js
+        assert "ждёт погрузки" in js
+        assert "const TRIP_COLUMNS" in js
+        assert "function freightTripItem" not in js
         assert "function cargoStateRu" in js
         assert 'state === "in_transit") return "в пути"' in js
         assert "label(state)" in js
@@ -480,6 +498,58 @@ console.log(JSON.stringify({
 }));
 """
 
+TRIP_TABLE_HARNESS = r"""
+const src = require("fs").readFileSync(process.argv[2], "utf8");
+const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
+function money(value) { return String(Math.round(Number(value))); }
+eval(["tripStage", "tripMoney", "tripTotals", "tripDealText", "signedMoney", "tripParts", "workSpan", "tripProgress"].map(pick).join("\n"));
+const H = 3600000;
+const t0 = Date.parse("2026-11-04T09:00:00+03:00");
+const iso = (ms) => new Date(ms).toISOString();
+const own = {
+  kind: "own_fleet", customer_id: "ТК1", carrier_id: "ТК1", price_rub: 100000, rate_rub: 100000,
+  money: [{ company_id: "ТК1", role: "carrier", revenue_rub: 100000, cost_rub: 80000, profit_rub: 20000 }],
+};
+const carriage = {
+  kind: "carriage", customer_id: "Эксп1", carrier_id: "ТК2", price_rub: 60000, rate_rub: 50000,
+  money: [
+    { company_id: "Эксп1", role: "forwarder", revenue_rub: 60000, cost_rub: 50000, profit_rub: 10000 },
+    { company_id: "ТК2", role: "carrier", revenue_rub: 50000, cost_rub: 55000, profit_rub: -5000 },
+  ],
+};
+const plan = {
+  origin: "msk", from_city: "vlg",
+  depart_at: iso(t0), arrive_pickup: iso(t0 + 2 * H), load_start: iso(t0 + 3 * H),
+  load_end: iso(t0 + 5 * H), arrive_at: iso(t0 + 8 * H), unload_end: iso(t0 + 10 * H),
+};
+const local = { ...plan, from_city: "msk", depart_at: plan.load_start };
+console.log(JSON.stringify({
+  stages: {
+    notDeparted: tripStage({ status: "to_pickup", phase: "waiting", empty: true }, t0),
+    deadhead: tripStage({ status: "to_pickup", phase: "in_transit", empty: true }, t0),
+    loaded: tripStage({ status: "in_transit", phase: "in_transit" }, t0),
+    waitsLoad: tripStage({ status: "loading", phase: "waiting", load_start: plan.load_start }, t0 + 2.5 * H),
+    loading: tripStage({ status: "loading", phase: "waiting", load_start: plan.load_start }, t0 + 4 * H),
+    unloading: tripStage({ status: "unloading", phase: "waiting" }, t0),
+    delivered: tripStage({ status: "delivered", phase: "completed" }, t0),
+  },
+  own: tripMoney(own),
+  carriage: tripMoney(carriage),
+  noDeal: tripMoney({ kind: null, price_rub: null, rate_rub: null, money: [] }),
+  totals: tripTotals([own, carriage]),
+  emptyTotals: tripTotals([{ money: [] }]),
+  deals: [tripDealText(own), tripDealText(carriage), tripDealText({})],
+  signed: [signedMoney(12000), signedMoney(-9487), signedMoney(0), signedMoney(null)],
+  parts: tripParts(plan).map(([kind, a, b]) => [kind, (b - a) / H]),
+  localParts: tripParts(local).map(([kind, a, b]) => [kind, (b - a) / H]),
+  progress: [
+    tripProgress(t0, t0 + 10 * H, t0 - H),
+    tripProgress(t0, t0 + 10 * H, t0 + 5 * H),
+    tripProgress(t0, t0 + 10 * H, t0 + 11 * H),
+  ],
+}));
+"""
+
 LOAD_DAYS_RUN = r"""
 const src = require("fs").readFileSync(process.argv[2], "utf8");
 eval(src);
@@ -534,3 +604,40 @@ def test_load_column_shows_dates_without_times(tmp_path: Path) -> None:
     assert payload["whenStill"] == "04.11 14:55"
     assert ":" not in payload["same"]
     assert ":" not in payload["span"]
+
+
+@needs_node
+def test_trip_table_stage_money_and_bar(tmp_path: Path) -> None:
+    harness = tmp_path / "trip_table.js"
+    harness.write_text(TRIP_TABLE_HARNESS, encoding="utf-8")
+    out = subprocess.run(
+        ["node", str(harness), str(STATIC / "app.js")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout
+    payload = json.loads(out)
+    assert payload["stages"] == {
+        "notDeparted": "не выехал",
+        "deadhead": "порожний подгон",
+        "loaded": "гружёный",
+        "waitsLoad": "ждёт погрузки",
+        "loading": "погрузка",
+        "unloading": "выгрузка",
+        "delivered": "доставлен",
+    }
+    # Свой парк: ставки ТК и прибыли экспедитора нет, себестоимость — у ТК.
+    assert payload["own"] == {"price": 100000, "rate": None, "cost": 80000, "forwarder": None, "carrier": 20000}
+    assert payload["carriage"] == {"price": 60000, "rate": 50000, "cost": 55000, "forwarder": 10000, "carrier": -5000}
+    assert payload["noDeal"] == {"price": None, "rate": None, "cost": None, "forwarder": None, "carrier": None}
+    # Итого: суммы по тем, у кого число есть; пустая колонка — «—», не ноль.
+    assert payload["totals"] == {"price": 160000, "rate": 50000, "cost": 135000, "forwarder": 10000, "carrier": 15000}
+    assert payload["emptyTotals"]["forwarder"] is None
+    assert payload["deals"] == ["свой парк", "Эксп1 → ТК2", "—"]
+    assert payload["signed"] == ["+12000", "−9487", "0", "—"]
+    # Подгон, погрузка (с ожиданием окна), путь, выгрузка — как на диаграмме «Парк».
+    assert payload["parts"] == [["empty", 2], ["hold", 3], ["move", 3], ["hold", 2]]
+    # Машина уже в городе погрузки: подгона нет.
+    assert payload["localParts"] == [["hold", 2], ["move", 3], ["hold", 2]]
+    assert payload["progress"] == [0, 0.5, 1]

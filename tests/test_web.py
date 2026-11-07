@@ -761,9 +761,11 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert "cargo-row" in js
         assert "cargo-${stateKey}" in js or "cargo-" in js
         # Панели рейсов/грузов: без «в рейсе»/«поиск»/дат в строке списка.
+        # Даты есть только в таблицах рейсов вкладки «Грузы и рейсы», не в списке «Рейсы» на «Сейчас».
         assert "label(trip.status)" not in js
-        assert "when(trip.arrive_at)" not in js
-        assert "when(trip.unload_end)" not in js
+        trip_panel = js[js.index("function renderTrips()") : js.index("function renderCargos()")]
+        assert "when(trip.arrive_at)" not in trip_panel
+        assert "when(trip.unload_end)" not in trip_panel
         assert "погрузка ${windowText}" not in js
         assert "label(cargo.state)" not in js
         company_js = client.get("/static/company.js").text

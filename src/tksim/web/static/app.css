@@ -838,22 +838,105 @@ body.settings-page { overflow: hidden; }
 .freight-empty { color: var(--muted); }
 .vs-up { color: #9ec5e8; }
 .vs-down { color: var(--danger); }
-.freight-trip-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  align-items: baseline;
-}
-.freight-meta,
-.freight-money {
-  margin: 2px 0 0;
-  color: var(--muted);
+/* ---------- Таблицы рейсов: «В пути», «Ожидание», «Завершённые» ---------- */
+.trip-panel .toolbar { margin-bottom: 4px; }
+.trip-count {
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.freight-money li {
-  border: 0;
-  padding: 1px 0;
+/* Одни ширины у трёх таблиц: колонки стоят друг под другом. Свободное место берёт «Рейс». */
+.trip-table {
+  table-layout: fixed;
+  min-width: 1300px;
 }
+.trip-table th,
+.trip-table td {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trip-table td {
+  padding: 3px 10px 3px 0;
+  vertical-align: middle;
+}
+.trip-table th:nth-child(1) { width: 78px; }
+.trip-table th:nth-child(3) { width: 232px; }
+.trip-table th:nth-child(4),
+.trip-table th:nth-child(5) { width: 92px; }
+.trip-table th:nth-child(6) { width: 96px; }
+.trip-table th:nth-child(7),
+.trip-table th:nth-child(8) { width: 80px; }
+.trip-table th:nth-child(9),
+.trip-table th:nth-child(10),
+.trip-table th:nth-child(11) { width: 100px; }
+.trip-table th:nth-child(12) { width: 72px; }
+.trip-table tbody tr:hover { background: var(--panel-2); }
+.trip-table tfoot td {
+  border-top: 2px solid var(--line);
+  padding-top: 5px;
+  font-weight: 650;
+}
+.trip-table .trip-total { color: var(--muted); }
+.trip-table .trip-deal { color: var(--muted); }
+.trip-table .is-pos { color: var(--good); }
+.trip-table .is-neg { color: var(--loss); }
+.trip-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 0;
+}
+/* Полоса хода рейса — та же азбука, что у «Парка»: штриховка — подгон, светлее — погрузка и выгрузка. */
+.trip-bar {
+  position: relative;
+  display: inline-block;
+  width: 84px;
+  height: 9px;
+  margin-right: 8px;
+  border-radius: 2px;
+  background: var(--panel-2);
+  overflow: hidden;
+  vertical-align: -1px;
+}
+.trip-bar-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  opacity: 0.25;
+}
+.trip-bar-layer.is-done { opacity: 1; }
+.trip-bar.is-past { opacity: 0.6; }
+.trip-bar-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+}
+.trip-bar-now[hidden] { display: none; }
+.trip-bar-layer i { display: block; height: 100%; flex: none; }
+.trip-bar .seg-move { background: var(--c); }
+.trip-bar .seg-hold { background: color-mix(in srgb, var(--c) 45%, transparent); }
+.trip-bar .seg-empty {
+  background: repeating-linear-gradient(135deg, var(--c) 0 2px, color-mix(in srgb, var(--c) 22%, transparent) 2px 5px);
+}
+.trip-stage-to_pickup,
+.trip-stage-loading { color: var(--amber); }
+.trip-stage-unloading { color: #9ec5e8; }
+.trip-stage-delivered,
+.trip-stage-to_pickup.is-idle,
+.trip-stage-loading.is-idle { color: var(--muted); }
 
 /* ---------- Плитки показателей («Сейчас») ---------- */
 .kpis {
