@@ -307,6 +307,100 @@ def test_stall_is_bounded_and_the_carrier_decides_here(engine: WorldEngine) -> N
     assert sim.deals[cheap.cargo_id].carrier_id == "ТК1"
 
 
+def test_stall_duration_follows_carrier_stall_max_min(engine: WorldEngine) -> None:
+    """Пауза ради выгодного — явный параметр компании; дефолт 40, правка меняет срок."""
+    from dataclasses import replace
+
+    sim, _rich, _cheap, _a, b, _neg = _contested(engine)
+    assert (b.stall_until - engine.clock.now).total_seconds() == 40 * 60
+    company = sim._company("ТК1")
+    sim.engine.scenario = replace(
+        sim.engine.scenario,
+        companies=tuple(
+            replace(item, policy=replace(item.policy, carrier_stall_max_min=15))
+            if item.company_id == "ТК1"
+            else item
+            for item in sim.engine.scenario.companies
+        ),
+    )
+    sim._stop_stall(b)
+    assert sim._answer_proposal(b, patient=True)
+    assert (b.stall_until - engine.clock.now).total_seconds() == 15 * 60
+
+
+def test_carrier_stalls_for_a_round_trip_rival_even_when_solo_is_weaker(engine: WorldEngine) -> None:
+    """Соперник с меньшей соло-выгодой, но с кругом на уже взятом рейсе — ТК ждёт ``carrier_stall_max_min``."""
+    sim = _sim(engine, ("ТК1",))
+    now = engine.clock.now
+    for truck in sim._company_trucks("ТК1")[1:]:
+        _fill(sim, truck.truck_id)
+    truck = sim._company_trucks("ТК1")[0]
+    # Домашняя машина: Москва → Казань, затем оба кандидата грузятся в Казани после выгрузки.
+    first = _cargo(
+        now,
+        cargo_id="C-LEG1",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=100_000.0,
+        load_to=now + timedelta(days=5),
+    )
+    sim.add_cargo(first)
+    plan = plan_trip(engine, truck, first)
+    assert plan is not None
+    assert sim._commit(plan, kind="own_fleet", customer="ТК1", rate=100_000, offer_id=None)
+    late = plan.unload_end + timedelta(days=2)
+    # kzn→msk: соло слабее, чем у «дешёвого», но пара с C-LEG1 сильнее соло дешёвого.
+    round_back = _cargo(
+        now,
+        cargo_id="C-ROUND",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        load_from=plan.unload_end,
+        load_to=late,
+    )
+    # kzn→yar: соло выше, чем у C-ROUND, но ниже прибыли пары LEG1+ROUND.
+    solo_better = _cargo(
+        now,
+        cargo_id="C-SOLO",
+        owner_company_id="Эксп2",
+        visibility=("Эксп2",),
+        origin="kzn",
+        dest="yar",
+        origin_city_id=80,
+        dest_city_id=290,
+        load_from=plan.unload_end,
+        load_to=late,
+    )
+    sim.add_cargo(round_back)
+    sim.add_cargo(solo_better)
+    rival = _ready_offer(sim, round_back, "round", "ТК1", "Эксп1", 68_000)
+    cheap = _ready_offer(sim, solo_better, "solo", "ТК1", "Эксп2", 71_100)
+    assert rival.truck_id == cheap.truck_id == truck.truck_id
+    rival_plan = plan_trip(engine, truck, round_back)
+    cheap_plan = plan_trip(engine, truck, solo_better)
+    assert rival_plan is not None and cheap_plan is not None
+    rival_cost = sim._trip_cost(round_back, "ТК1", rival_plan.deadhead_km)
+    cheap_cost = sim._trip_cost(solo_better, "ТК1", cheap_plan.deadhead_km)
+    first_cost = sim._trip_cost(first, "ТК1", plan.deadhead_km)
+    assert rival_cost is not None and cheap_cost is not None and first_cost is not None
+    rival_solo = 68_000 - rival_cost
+    cheap_solo = 71_100 - cheap_cost
+    pair = 100_000 + 68_000 - first_cost - rival_cost
+    assert rival_solo < cheap_solo < pair
+    neg = _negotiation(sim, solo_better, "Эксп2", {"ТК1": "solo"})
+    assert sim._advance_negotiation("Эксп2", solo_better, neg)
+    assert cheap.state == "proposed"
+    sim._carriers()
+    assert cheap.state == "proposed" and cheap.stall_until is not None and "solo" in sim.stalled
+    assert (cheap.stall_until - engine.clock.now).total_seconds() == 40 * 60
+
+
 def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
     """Груз Эксп1 из Волгограда: ТК2 ближе и получает предложение первым, но молчит ради выгодного Y."""
     sim = _sim(engine, ("ТК2", "ТК1"))

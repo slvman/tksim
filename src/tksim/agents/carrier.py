@@ -1075,8 +1075,9 @@ class CarrierAgent:
 
         Машина-кандидат идёт первой, затем остальные по рангу. Машина «занята», если по ней
         уже подтверждена другая перевозка или (пока ``patient``) есть более выгодный живой
-        диалог по той же машине. Если свободной машины нет только из-за выгодного соперника —
-        ТК молчит до ``carrier_stall_max_min``; по истечении паузы решает здесь.
+        диалог по той же машине — соло или пара «в круг». Если свободной машины нет только
+        из-за такого соперника — ТК молчит до ``carrier_stall_max_min``; по истечении паузы
+        решает здесь.
         """
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
@@ -1114,7 +1115,12 @@ class CarrierAgent:
         return True
 
     def _rival(self, offer: Offer, truck_id: str, profit: float, *, patient: bool) -> Offer | None:
-        """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать."""
+        """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать.
+
+        Соперник выгоднее, если соло (ставка − себестоимость с порожним) выше, или если он
+        собирает пару «в круг» с уже взятым рейсом / своим грузом и общая прибыль пары выше.
+        Пауза — ``carrier_stall_max_min``.
+        """
         for other_id in list(self.world._engaged):
             other = self.world.offers.get(other_id)
             if other is None or other.state not in LIVE_STATES:
@@ -1128,21 +1134,36 @@ class CarrierAgent:
                 return other
             if not patient:
                 continue
-            other_cargo = self.world.cargos.get(other.cargo_id)
-            if other_cargo is None or other_cargo.state not in {"new", "searching"}:
-                continue
-            truck = self.world.engine.trucks.get(truck_id)
-            other_plan = None if truck is None else plan_trip(self.world.engine, truck, other_cargo)
-            other_cost = (
-                None
-                if other_plan is None
-                else self.world._trip_cost(other_cargo, other.carrier_id, other_plan.deadhead_km)
-            )
-            if other_cost is None:
-                continue
-            if other.rate_rub - other_cost > profit + 1e-6:
+            rival_profit = self._rival_profit(other, truck_id)
+            if rival_profit is not None and rival_profit > profit + 1e-6:
                 return other
         return None
+
+    def _rival_profit(self, other: Offer, truck_id: str) -> float | None:
+        """Выгода соперника: максимум из соло и прибыли пары «в круг», если она проходит порог."""
+        other_cargo = self.world.cargos.get(other.cargo_id)
+        if other_cargo is None or other_cargo.state not in {"new", "searching"}:
+            return None
+        truck = self.world.engine.trucks.get(truck_id)
+        if truck is None:
+            return None
+        other_plan = plan_trip(self.world.engine, truck, other_cargo)
+        other_cost = (
+            None if other_plan is None else self.world._trip_cost(other_cargo, other.carrier_id, other_plan.deadhead_km)
+        )
+        if other_plan is None or other_cost is None:
+            return None
+        best = other.rate_rub - other_cost
+        threshold = self.world._company(other.carrier_id).tuning.round_trip_margin_pct
+        for partner_rate, partner_cost, _partner, _booked in self._partner_quotes(
+            other.carrier_id, other_cargo, other_plan
+        ):
+            if not combined_margin_clears(
+                other.rate_rub, partner_rate, other_cost, partner_cost, threshold_pct=threshold
+            ):
+                continue
+            best = max(best, other.rate_rub + partner_rate - other_cost - partner_cost)
+        return best
 
     def _resolve_stalls(self, carrier_id: str) -> bool:
         """ТК на паузе возвращается к предложению, когда выгодный соперник решился или пауза вышла."""
