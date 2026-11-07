@@ -8,6 +8,9 @@
 (sent/ready/proposed/agreed). Следующая ТК из очереди получает ставку только после отказа,
 таймаута окна сбора или снятия. Так экспедитор реже снимает уже принятые предложения
 и реже роняет рейтинг у ТК.
+
+Отказ «не успеть к погрузке» (`late`) закрывает исходящие опросы этого груза этой ТК.
+Рост цены заказчика их не возобновляет. Входящий запрос самой ТК экспедитор по-прежнему отвечает.
 """
 
 from __future__ import annotations
@@ -369,10 +372,13 @@ class ForwarderAgent:
         """
         policy = self.world._company(forwarder_id).policy
         ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
+        late = self._late_carriers(forwarder_id, cargo.cargo_id)
         counters = self._counters(cargo, negotiation)
         batch: list[tuple[str, int]] = []
         exact: set[str] = set()
         for carrier_id, rate in counters.items():
+            if carrier_id in late:
+                continue
             if carrier_id in negotiation.countered or carrier_id in negotiation.awaiting_counter:
                 continue
             if carrier_id in negotiation.queue:
@@ -385,7 +391,7 @@ class ForwarderAgent:
             batch.append((carrier_id, rate))
             exact.add(carrier_id)
         for carrier_id, offer_id in negotiation.offered.items():
-            if carrier_id in negotiation.countered or carrier_id in exact:
+            if carrier_id in late or carrier_id in negotiation.countered or carrier_id in exact:
                 continue
             if carrier_id in negotiation.queue or carrier_id in negotiation.awaiting_counter:
                 continue
@@ -447,6 +453,7 @@ class ForwarderAgent:
         Ставка раунда не выше самой дешёвой приемлемой встречной; ТК со встречной получает ровно её.
         ТК, чья известная встречная выше потолка экспедитора, в раунд не попадает: её ответ заранее
         известен. Запрос ей уйдёт ровно по встречной, когда цена груза дорастёт до неё.
+        Отказ «не успеть к погрузке» в очередь не попадает и ростом цены не снимается.
         """
         now = self.world.engine.clock.now
         if not self.world._dialogs_allowed():
@@ -485,8 +492,11 @@ class ForwarderAgent:
         policy = self.world._company(forwarder_id).policy
         seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
         negotiation.collect_until = self.world._later(now, seconds)
+        late = self._late_carriers(forwarder_id, cargo.cargo_id)
         targets = [
-            carrier_id for carrier_id in self.world._targets(forwarder_id, cargo) if carrier_id not in priced_out
+            carrier_id
+            for carrier_id in self.world._targets(forwarder_id, cargo)
+            if carrier_id not in priced_out and carrier_id not in late
         ]
         if not targets:
             negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
@@ -518,8 +528,26 @@ class ForwarderAgent:
         )
         return None if conversation is None else conversation.conversation_id
 
+    def _late_carriers(self, forwarder_id: str, cargo_id: str) -> set[str]:
+        """ТК, которым этот груз экспедитор больше не предлагает.
+
+        Повод — уже полученный отказ ``late`` («не успеть к погрузке»). Рост цены заказчика
+        отказ не снимает. Другой груз и другая причина отказа здесь не учитываются.
+        Входящий запрос самой ТК (она пишет первой) этот набор не пополняет и не стирает.
+        """
+        return {
+            offer.carrier_id
+            for offer in self.world.offers.values()
+            if offer.forwarder_id == forwarder_id
+            and offer.cargo_id == cargo_id
+            and offer.state == "declined"
+            and offer.reason == "late"
+        }
+
     def _send_ask_price(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         """Первое сообщение диалога: описание груза и запрос ставки ТК, без ставки экспедитора."""
+        if carrier_id in self._late_carriers(forwarder_id, cargo.cargo_id):
+            return
         self.world._offer_seq += 1
         offer_id = f"O-{cargo.cargo_id}-{negotiation.round}-{self.world._offer_seq}"
         conversation_id = self._start_dialog(forwarder_id, carrier_id, cargo)
@@ -557,6 +585,8 @@ class ForwarderAgent:
         *,
         basis: str = "margin",
     ) -> None:
+        if carrier_id in self._late_carriers(forwarder_id, cargo.cargo_id):
+            return
         self.world._offer_seq += 1
         offer_id = f"O-{cargo.cargo_id}-{negotiation.round}-{self.world._offer_seq}"
         conversation_id = self._start_dialog(forwarder_id, carrier_id, cargo)
@@ -771,10 +801,16 @@ class ForwarderAgent:
         ordered = carriers[start:] + carriers[:start]
         slots = system.open_dialogs_max - self.world.bus.open_count(forwarder_id)
         limit = own.fanout_local
+        # Без груза отказ не к чему привязать: отбор только по рейтингу и свободным диалогам.
+        late: set[str] = set()
+        if cargo is not None:
+            late = self._late_carriers(forwarder_id, cargo.cargo_id)
         chosen: list[str] = []
         for carrier_id in ordered:
             if len(chosen) >= limit or len(chosen) >= slots:
                 break
+            if carrier_id in late:
+                continue
             if self.world.bus.open_count(carrier_id) >= system.open_dialogs_max:
                 continue
             chosen.append(carrier_id)
