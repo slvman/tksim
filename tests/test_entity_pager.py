@@ -66,10 +66,10 @@ def test_entity_pager_markup_and_wiring(tmp_path):
             assert page.count('height="28"') >= 6
             assert "stroke-width" in page
             assert "‹" not in page and "›" not in page
-            assert ("/static/app.css?v=f3a1" in page) or ("/static/app.css?v=553a" in page)
-        assert "/static/app.css?v=f3a1" in client.get("/").text
+            assert ("/static/app.css?v=etk136" in page) or ("/static/app.css?v=f3a1" in page) or ("/static/app.css?v=553a" in page)
+        assert "/static/app.css?v=etk136" in client.get("/").text
         assert client.get("/").headers["cache-control"] == "no-cache"
-        assert client.get("/static/app.css?v=f3a1").headers["cache-control"] == "no-cache"
+        assert client.get("/static/app.css?v=etk136").headers["cache-control"] == "no-cache"
 
         for name in ("app.js", "company.js"):
             js = client.get(f"/static/{name}").text
@@ -91,7 +91,7 @@ def test_entity_pager_markup_and_wiring(tmp_path):
         app_js = client.get("/static/app.js").text
         assert "getIds: tripCargoIds" in app_js or "openTrip(trip.cargo_id" in app_js
         assert "getIds: panelCargoIds" in app_js
-        assert "dialogRows.map((item) => item.id)" in app_js
+        assert "visibleDialogs().map((item) => item.id)" in app_js
         assert "openEvent(row, () => journalRows)" in app_js
 
         company_js = client.get("/static/company.js").text
