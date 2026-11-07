@@ -313,7 +313,6 @@ def test_stall_duration_follows_carrier_stall_max_min(engine: WorldEngine) -> No
 
     sim, _rich, _cheap, _a, b, _neg = _contested(engine)
     assert (b.stall_until - engine.clock.now).total_seconds() == 40 * 60
-    company = sim._company("ТК1")
     sim.engine.scenario = replace(
         sim.engine.scenario,
         companies=tuple(
