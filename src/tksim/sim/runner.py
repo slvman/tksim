@@ -871,10 +871,15 @@ class WorldSim:
         """Доход ТК с круга: оба плеча одной машины, по строкам ТК из ``deal_money``.
 
         Маржа — как в правиле пары: (сумма ставок ТК − сумма себестоимостей) / сумма себестоимостей.
-        Плечи по выезду. ``None`` — рейс не в круге или одно плечо уже без сделки.
+        Плечи по выезду. ``None`` — рейс не в круге, одно плечо уже без сделки или пара не взаимна:
+        ``_link_pair`` перевязывает ещё едущее плечо B к новому C, а у доставленного A ссылка на B остаётся.
+        Круг тогда — B+C, и плечо B не попадает в сумму дважды.
         """
         deal = self.deals.get(cargo_id)
         if deal is None or not deal.pair_cargo_id:
+            return None
+        partner = self.deals.get(deal.pair_cargo_id)
+        if partner is None or partner.pair_cargo_id != cargo_id:
             return None
         legs: list[tuple[datetime | None, dict[str, Any]]] = []
         for leg_id in (cargo_id, deal.pair_cargo_id):

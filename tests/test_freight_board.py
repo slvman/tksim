@@ -465,6 +465,39 @@ def test_trip_stats_stages_money_rounds_and_carriers(engine: WorldEngine) -> Non
     assert carriers["ТК3"]["profit_rub"] == 0 and carriers["ТК3"]["margin_pct"] is None
 
 
+def test_relinked_leg_is_counted_in_one_round_only(engine: WorldEngine) -> None:
+    """A+B, A доставлен, B перевязан к C: круг — B+C, у A суммы круга нет, B в доходе один раз."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    past = dict(
+        depart_at=now - timedelta(hours=6),
+        arrive_pickup=now - timedelta(hours=6),
+        load_start=now - timedelta(hours=6),
+        load_end=now - timedelta(hours=6),
+        arrive_dest=now - timedelta(hours=1),
+        unload_end=now - timedelta(hours=1),
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-A", state="delivered"))
+    sim.plans["C-A"] = _plan("C-A", now, **past)
+    sim.deals["C-A"] = _deal("C-A", now, pair_cargo_id="C-B", pair_deal_id="D-C-B")
+    sim.add_cargo(_cargo(now, cargo_id="C-B", state="in_transit"))
+    sim.plans["C-B"] = _plan("C-B", now)
+    sim.deals["C-B"] = _deal("C-B", now, pair_cargo_id="C-C", pair_deal_id="D-C-C")
+    sim.add_cargo(_cargo(now, cargo_id="C-C", state="assigned"))
+    sim.plans["C-C"] = _plan("C-C", now, depart_at=now + timedelta(hours=9), arrive_pickup=now + timedelta(hours=9),
+                             load_start=now + timedelta(hours=9), load_end=now + timedelta(hours=9),
+                             arrive_dest=now + timedelta(hours=14), unload_end=now + timedelta(hours=14))
+    sim.deals["C-C"] = _deal("C-C", now, pair_cargo_id="C-B", pair_deal_id="D-C-B")
+
+    assert sim.round_trip_money("C-A") is None
+    assert [leg["cargo_id"] for leg in sim.round_trip_money("C-B")["legs"]] == ["C-B", "C-C"]
+    rounds = build_snapshot(sim, pulse=None)["freight"]["trips"]["rounds"]
+    tk = {cid: next(line for line in sim.deal_money(cid) if line["role"] == "carrier") for cid in ("C-A", "C-B", "C-C")}
+    assert rounds["pairs"] == 1 and rounds["trips"] == 2 and rounds["single_trips"] == 1
+    assert rounds["profit_rub"] == tk["C-B"]["profit_rub"] + tk["C-C"]["profit_rub"]
+    assert rounds["single_profit_rub"] == tk["C-A"]["profit_rub"]
+
+
 def test_freight_lists_every_completed_trip_and_the_map_keeps_twenty(engine: WorldEngine) -> None:
     sim = _sim(engine)
     now = engine.clock.now
