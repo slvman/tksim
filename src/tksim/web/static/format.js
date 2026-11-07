@@ -15,7 +15,8 @@ const DETAIL_RU = {
   reason: "причина",
   round: "раунд",
   first_sent_at: "первая рассылка",
-  rate_rub: "ставка ТК, ₽",
+  rate_rub: "ставка, ₽",
+  min_rate_rub: "минимум ТК, ₽",
   truck_id: "машина",
   forwarder_id: "экспедитор",
   carrier_id: "перевозчик",
@@ -26,8 +27,13 @@ const DETAIL_RU = {
   customer_id: "заказчик",
   customer_price_rub: "цена заказчика, ₽",
   carrier_rate_rub: "ставка перевозчику, ₽",
-  margin_rub: "маржа экспедитора, ₽",
-  margin_pct: "маржа экспедитора, %",
+  loaded_cost_rub: "гружёное плечо, ₽",
+  empty_km: "порожний, км",
+  empty_cost_rub: "порожний, ₽",
+  margin_rub: "маржа, ₽",
+  margin_pct: "маржа, %",
+  rate_basis: "основание ставки",
+  via_round: "через круг",
   city: "город",
   empty_from: "откуда порожний",
   hold_cargo_id: "бронь на груз",
@@ -74,6 +80,17 @@ function money(value) {
   return Math.round(Number(value)).toLocaleString("ru-RU");
 }
 
+const RATE_BASIS_RU = { margin: "своя маржа", counter: "ставка ТК", ceiling: "потолок маржи" };
+
+function detailValue(key, value) {
+  if (key === "rate_basis") return RATE_BASIS_RU[value] || label(value);
+  if (key.endsWith("rub") || key === "price_rub") return money(value);
+  if (key === "margin_pct" && value != null && value !== "") return `${String(value).replace(/\.0$/, "")} %`;
+  if (isStamp(value)) return when(value);
+  if (typeof cityByCode !== "undefined" && cityByCode.has(value)) return cityName(value);
+  return label(value);
+}
+
 function isStamp(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value);
 }
@@ -111,15 +128,6 @@ function day(value) {
   if (parts == null) return "—";
   if (typeof parts === "string") return parts;
   return `${pickPart(parts, "day")}.${pickPart(parts, "month")}`;
-}
-
-/** Окно погрузки без часов: «04.11» или «04.11–06.11». */
-function loadDays(from, to) {
-  const start = day(from);
-  const end = day(to);
-  if (start === end || end === "—") return start;
-  if (start === "—") return end;
-  return `${start}–${end}`;
 }
 
 function throttle(fn, ms = 1000) {
@@ -316,7 +324,8 @@ function signedMoney(value) {
 /** «5,2 %», всегда один знак: 5,04 % — «5,0 %», а не «5 %», что читалось бы как ровно порог круга. */
 function pctOne(value) {
   if (value == null || Number.isNaN(Number(value))) return "—";
-  return `${Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 1 })} %`;
+  const text = Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  return `${text.replace(/^-/, "−")} %`;
 }
 
 function signClass(value) {
@@ -337,7 +346,10 @@ function lineMarginPct(line) {
 
 /* ---------- Карточка груза: шапка и сводка (главная и страница компании) ---------- */
 
-/** Шапка одной строкой: состояние, ставка, вес, когда создан и окно погрузки — днями, без времени, кто видит. */
+/**
+ * Шапка одной строкой: состояние, ставка, вес, когда создан и погрузка — днями, без времени, кто видит.
+ * Окна погрузки нет: есть рейс — день погрузки по плану, нет — до какого дня груз ещё можно погрузить.
+ */
 function cargoHeadText(card) {
   // У снятого груза подписи состояния и причины совпадают («срок вышел»): «снят: срок вышел», а не дважды.
   const state = card.state === "expired" ? `снят${card.close_reason ? `: ${label(card.close_reason)}` : ""}` : label(card.state);
@@ -346,7 +358,11 @@ function cargoHeadText(card) {
     card.price_rub == null ? "без ставки" : `${money(card.price_rub)} ₽`,
     card.weight_t == null ? null : `${card.weight_t} т`,
     `создан ${day(card.created_at)}`,
-    `погрузка ${loadDays(card.load_from, card.load_to)}`,
+    card.trip && card.trip.load_start
+      ? `погрузка ${day(card.trip.load_start)}`
+      : card.load_deadline
+        ? `погрузка до ${day(card.load_deadline)}`
+        : null,
   ];
   if (card.visibility && card.visibility.length) bits.push(`видят ${card.visibility.join(", ")}`);
   return bits.filter(Boolean).join(" · ");
@@ -364,7 +380,8 @@ function cardDealText(card) {
 
 function cardTripText(trip) {
   const km = `${money(trip.loaded_km)} км${trip.deadhead_km ? ` + ${money(trip.deadhead_km)} км порожний` : ""}`;
-  return [trip.truck_id, km, `выезд ${when(trip.depart_at)}`, `выгрузка до ${when(trip.unload_end)}`].join(" · ");
+  // Погрузка и выгрузка мгновенны: прибытие и есть выгрузка.
+  return [trip.truck_id, km, `выезд ${when(trip.depart_at)}`, `прибытие ${when(trip.arrive_dest)}`].join(" · ");
 }
 
 function cardCell(tag, text, className) {

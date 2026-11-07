@@ -96,13 +96,22 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert 'id="panel-cargos"' in page.text
         assert 'id="panel-journal"' in page.text
         assert 'id="panel-dialogs"' in page.text
+        assert 'id="view-log"' in page.text
+        assert 'id="tab-log"' in page.text
+        assert 'id="dialog-search"' in page.text
+        assert 'id="dialog-status"' in page.text
+        assert "panel-journal" in page.text.split('id="view-log"', 1)[1]
+        assert "panel-dialogs" in page.text.split('id="view-log"', 1)[1]
+        assert "panel-journal" not in page.text.split('id="view-map"', 1)[1].split('id="view-log"', 1)[0]
         assert 'id="companies"' in page.text
         js = client.get("/static/app.js").text
         assert "/company/" in js
         assert "dialogs_in" in js and "↓" in js
         assert "open_cargos" in js and "active_trips" in js and "is-zero" in js
         assert "showPane" not in js
-        assert "tab-journal" not in js
+        assert 'log: "#view-log"' in js
+        assert "visibleDialogs" in js
+        assert 'with_deal: "true"' not in js
         for truck in state["trucks"]:
             assert "lat" not in truck
             for segment in truck["segments"]:
@@ -438,7 +447,8 @@ def test_cargo_card_journal_has_every_event(tmp_path):
             deal = ids.index(next(row["id"] for row in rows if row["type"] == "deal"))
             assert deal > ids.index(next(row["id"] for row in rows if row["detail"].get("kind") == "scheduled"))
             trips += any(row["type"] == "truck" and row["detail"]["state"] == "in_transit" for row in rows)
-            assert {"loading", "in_transit", "delivered"} <= set(states)
+            # Погрузка мгновенна: состояние loading в журнале может не появиться.
+            assert {"in_transit", "delivered"} <= set(states)
             assert rows[[row["detail"].get("state") for row in rows].index("delivered")]["card_title"].startswith("Доставлен")
         # Рейс встык за предыдущим не меняет state машины, такой записи «в рейсе» нет в журнале и в карточке.
         assert trips
@@ -639,8 +649,6 @@ def test_company_page_caps_cargos_deals_and_history(tmp_path):
                 dest_city_id=80,
                 weight_t=20.0,
                 body_type="tent",
-                load_from=now,
-                load_to=now + timedelta(days=1),
                 created_at=now,
                 price_rub=10_000.0,
                 source="average_prices",
@@ -741,13 +749,14 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert "paddingBottomRight" in js
         assert "/api/sim/step" in js
         assert "/api/sim/reset" in js
-        assert "with_deal" in js
+        assert "visibleDialogs" in js
         assert "Все компании" in page.text
         css = client.get("/static/app.css").text
         assert "border-radius: 0" in css
         assert ".card-earned" in css
         assert "is-neg" in css
         assert ".side-grid" in css
+        assert ".log-board" in css
         assert ".dialog-pulse" in css
         assert "aspect-ratio" in css
         assert "0.58fr" in css

@@ -94,6 +94,8 @@ class Negotiation:
     # Очередь последовательного опроса со ставкой: следующий offer — после отказа / таймаута / снятия.
     queue: list[str] = field(default_factory=list)
     pending_rates: dict[str, float] = field(default_factory=dict)
+    # Откуда ставка в очереди: margin | counter | ceiling — для разбивки в карточке.
+    pending_basis: dict[str, str] = field(default_factory=dict)
     awaiting_counter: set[str] = field(default_factory=set)
 
 

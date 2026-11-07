@@ -51,8 +51,6 @@ def _cargo(now, **overrides) -> Cargo:
         dest_city_id=80,
         weight_t=20.0,
         body_type="tent",
-        load_from=now,
-        load_to=now + timedelta(days=2),
         created_at=now,
         updated_at=now,
         price_rub=10_000.0,
@@ -203,6 +201,7 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
     assert [row["state"] for row in live] == ["searching", "new", "new", "new"]
+    assert all(row["carrier_id"] is None for row in live)
     assert live[0]["avg_rub"] == msk_kzn
     assert live[0]["vs_avg_pct"] == (30_000 - msk_kzn) / msk_kzn * 100
     assert "avg_samples" not in live[0]
@@ -353,6 +352,14 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
     assert waiting["status"] == "to_pickup"
     assert waiting["phase"] == "waiting"
 
+    live_by_id = {row["id"]: row for row in snap["freight"]["live"]}
+    assert live_by_id["C-GO"]["carrier_id"] == "ТК1"
+    assert live_by_id["C-WAIT"]["carrier_id"] == "ТК2"
+    assert live_by_id["C-ROLL"]["carrier_id"] is None
+    assert live_by_id["C-HOLD"]["carrier_id"] is None
+    assert "C-DONE" not in live_by_id
+    assert "C-GONE" not in live_by_id
+
     # Этап — ключ для подписи в таблице и полосы статистики.
     stages = {row["cargo_id"]: row["stage"] for row in snap["trips"]}
     assert stages == {
@@ -399,19 +406,19 @@ def test_trip_stats_stages_money_rounds_and_carriers(engine: WorldEngine) -> Non
     sim.add_cargo(_cargo(now, cargo_id="C-B", state="in_transit", origin="kzn", dest="msk", origin_city_id=80, dest_city_id=3611))
     sim.plans["C-B"] = _plan("C-B", now, origin_city="kzn", dest_city="msk")
     sim.deals["C-B"] = _deal("C-B", now, pair_cargo_id="C-A", pair_deal_id="D-C-A", carrier_rate_rub=9_000)
-    # Одиночный рейс ТК2: машина уже в городе погрузки, окно погрузки позже — «ждёт погрузки».
+    # Одиночный рейс ТК2: машина ещё не выехала.
     sim.add_cargo(_cargo(now, cargo_id="C-S", state="assigned", origin="msk", dest="yar"))
     sim.plans["C-S"] = _plan(
         "C-S",
         now,
         truck_id="ТК2-1",
         dest_city="yar",
-        depart_at=now - timedelta(hours=1),
-        arrive_pickup=now - timedelta(hours=1),
+        depart_at=now + timedelta(hours=2),
+        arrive_pickup=now + timedelta(hours=2),
         load_start=now + timedelta(hours=2),
-        load_end=now + timedelta(hours=5),
-        arrive_dest=now + timedelta(hours=9),
-        unload_end=now + timedelta(hours=12),
+        load_end=now + timedelta(hours=2),
+        arrive_dest=now + timedelta(hours=8),
+        unload_end=now + timedelta(hours=8),
     )
     sim.deals["C-S"] = _deal("C-S", now, carrier_id="ТК2", truck_id="ТК2-1", deal_id="D-C-S")
 
@@ -419,10 +426,10 @@ def test_trip_stats_stages_money_rounds_and_carriers(engine: WorldEngine) -> Non
     assert trips["trips_total"] == 3
     assert trips["stages"]["delivered"] == 1
     assert trips["stages"]["loaded"] == 1
-    assert trips["stages"]["waits_load"] == 1
+    assert trips["stages"]["not_departed"] == 1
     assert sum(trips["stages"].values()) == 3
     waiting = next(row for row in trips["waiting_rows"] if row["cargo_id"] == "C-S")
-    assert waiting["status"] == "loading" and waiting["stage"] == "waits_load"
+    assert waiting["status"] == "to_pickup" and waiting["stage"] == "not_departed"
 
     lines = {cargo_id: {line["role"]: line for line in sim.deal_money(cargo_id)} for cargo_id in ("C-A", "C-B", "C-S")}
     done = trips["money"]["completed"]
@@ -508,7 +515,13 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
         live_head = page[page.index('id="live-cargos"') : page.index('id="trips-transit"')]
         assert "<th>Статус</th>" in live_head
-        assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index("<th>Погрузка</th>")
+        assert "<th>Перевозчик</th>" in live_head
+        assert (
+            live_head.index("<th>Направление</th>")
+            < live_head.index("<th>Статус</th>")
+            < live_head.index("<th>Перевозчик</th>")
+            < live_head.index('<th class="num">Ставка</th>')
+        )
         assert "Ожидаемая доля" in page
         assert "Средняя ATI" in page
         assert "Средняя в прогоне" in page
@@ -541,15 +554,17 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'state === "in_transit") return "в пути"' in js
         assert "label(state)" in js
         assert "cell(cargoStateRu(row.state))" in js
+        assert "cell(row.carrier_id || \"—\")" in js
         assert "td.colSpan = 8" in js
-        assert "loadDays(row.load_from, row.load_to)" in js
-        assert "when(row.load_from)" not in js
-        assert "when(row.load_to)" not in js
+        assert "loadDays" not in js
+        assert "Погрузка" not in page
         fmt = client.get("/static/format.js").text
-        assert "function loadDays(" in fmt
+        assert "function loadDays(" not in fmt
         assert "function day(" in fmt
         assert "showPane" not in js
-        assert "tab-journal" not in js
+        assert 'id="tab-log"' in page
+        assert 'data-dash="log"' in page
+        assert 'id="view-log"' in page
         state = client.get("/api/state").json()
         assert "freight" in state
         assert state["freight"]["live"] == []
@@ -651,18 +666,6 @@ console.log(JSON.stringify({
 }));
 """
 
-LOAD_DAYS_RUN = r"""
-const src = require("fs").readFileSync(process.argv[2], "utf8");
-eval(src);
-console.log(JSON.stringify({
-  same: loadDays("2026-11-04T14:55:00+03:00", "2026-11-04T23:00:00+03:00"),
-  span: loadDays("2026-11-04T14:55:00+03:00", "2026-11-06T11:51:00+03:00"),
-  mskMidnight: loadDays("2026-11-04T21:00:00Z", "2026-11-04T22:30:00Z"),
-  empty: loadDays(null, null),
-  whenStill: when("2026-11-04T14:55:00+03:00"),
-}));
-"""
-
 
 @needs_node
 def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
@@ -683,28 +686,6 @@ def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
     assert payload["gap"][-1] == "—"
     assert payload["one"][-1] == "5000 ₽, один груз"
     assert "нет данных ATI" not in payload["one"][-1]
-
-
-@needs_node
-def test_load_column_shows_dates_without_times(tmp_path: Path) -> None:
-    script = tmp_path / "load_days.js"
-    script.write_text(LOAD_DAYS_RUN, encoding="utf-8")
-    static = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static" / "format.js"
-    out = subprocess.run(
-        ["node", str(script), str(static)],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    ).stdout
-    payload = json.loads(out)
-    assert payload["same"] == "04.11"
-    assert payload["span"] == "04.11–06.11"
-    assert payload["mskMidnight"] == "05.11"
-    assert payload["empty"] == "—"
-    assert payload["whenStill"] == "04.11 14:55"
-    assert ":" not in payload["same"]
-    assert ":" not in payload["span"]
 
 
 @needs_node
@@ -739,7 +720,7 @@ def test_trip_table_stage_money_and_bar(tmp_path: Path) -> None:
     assert payload["emptyTotals"]["forwarder"] is None
     assert payload["deals"] == ["свой парк", "Эксп1 → ТК2", "—"]
     assert payload["signed"] == ["+12\xa0000", "−9\xa0487", "0", "—"]
-    # Подгон, погрузка (с ожиданием окна), путь, выгрузка — как на диаграмме «Парк».
+    # Подгон, стоянка до погрузки, путь, выгрузка — как на диаграмме «Парк»; пустые отрезки отбрасываются.
     assert payload["parts"] == [["empty", 2], ["hold", 3], ["move", 3], ["hold", 2]]
     # Машина уже в городе погрузки: подгона нет.
     assert payload["localParts"] == [["hold", 2], ["move", 3], ["hold", 2]]

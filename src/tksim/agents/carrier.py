@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -67,11 +67,13 @@ class CarrierAgent:
         self.world = world
         self.memory: dict[str, dict[str, RememberedOffer]] = {}
         self._pending: dict[str, _RoundInquiry] = {}
+        # Ответ «груз в силе» по номеру запроса: (подтверждён, ставка). Пока запрос и ставка те же, второй круг не нужен.
+        self._answered: dict[tuple[str, str], tuple[bool, float]] = {}
         self._solo_only: set[tuple[str, str]] = set()
         self._memory_epoch: dict[str, int] = {}
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
         # новое предложение экспедитора или новая цена запускают проверку снова.
-        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime, datetime]] = {}
+        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime]] = {}
         self._pair_context: dict[str, tuple[object, ...]] = {}
 
     def _own_and_shared(self) -> bool:
@@ -239,14 +241,14 @@ class CarrierAgent:
         if reason is not None and reason != "low_rate":
             self._decline(offer, reason)
             return True
-        counter = self._min_rate(carrier_id, cargo)
-        if counter is None:
+        detail = self._min_rate_detail(carrier_id, cargo)
+        if detail is None:
             self._decline(offer, "low_rate")
             return True
-        offer.counter_rate_rub = counter
+        offer.counter_rate_rub = int(detail["rate_rub"])
         offer.state = "quoted"
         self.world._offer_epoch += 1
-        self._reply(offer, "quote", {"rate_rub": int(counter), "min_rate_rub": int(counter)})
+        self._reply(offer, "quote", detail)
         return True
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
@@ -434,33 +436,55 @@ class CarrierAgent:
         return accepted
 
     def _min_rate(self, carrier_id: str, cargo: Cargo) -> int | None:
-        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз.
+        """Минимальная целая ставка по машинам, которые успевают и не удержаны под свой груз."""
+        detail = self._min_rate_detail(carrier_id, cargo)
+        return None if detail is None else int(detail["rate_rub"])
 
-        Учитывается и пара «в круг»: встречная не выше ставки, с которой общая маржа уже выше порога компании.
+    def _min_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
+        """Минимум и разбивка выбранной машины: гружёное, порожний, маржа, круг.
+
+        Учитывается пара «в круг»: ставка не выше той, с которой общая маржа уже выше порога компании.
         Шаг уступки снижает обычный порог, но не порог пары.
         """
-        if self.world._cost(cargo, carrier_id) is None:
+        loaded = self.world._cost(cargo, carrier_id)
+        if loaded is None:
             return None
         plans = [plan for plan in self._ranked_plans(carrier_id, cargo) if not self._blocks_own(carrier_id, plan)]
         if not plans:
             return None
         trucks = self.world.engine.trucks
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
-        best: int | None = None
+        best: dict[str, Any] | None = None
         for plan in plans:
+            empty = self.world._empty_cost(carrier_id, plan.deadhead_km)
             trip = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
-            if trip is None:
+            if empty is None or trip is None:
                 continue
             truck = trucks[plan.truck_id]
-            candidate = minimum_rate(trip, self._negotiated_margin(carrier_id, cargo, truck))
+            margin = self._negotiated_margin(carrier_id, cargo, truck)
+            ordinary = minimum_rate(trip, margin)
+            candidate = ordinary
+            via_round = False
             for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
                 if not booked and not self._fits_after(truck, plan, partner):
                     continue
-                candidate = min(
-                    candidate,
-                    minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold),
-                )
-            best = candidate if best is None else min(best, candidate)
+                combined = minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold)
+                if combined < candidate:
+                    candidate = combined
+                    via_round = True
+            detail = {
+                "rate_rub": int(candidate),
+                "min_rate_rub": int(candidate),
+                "truck_id": plan.truck_id,
+                "loaded_cost_rub": int(loaded),
+                "empty_km": int(plan.deadhead_km),
+                "empty_cost_rub": int(empty),
+                "margin_pct": float(margin),
+                "margin_rub": int(candidate) - int(trip),
+                "via_round": via_round,
+            }
+            if best is None or int(candidate) < int(best["rate_rub"]):
+                best = detail
         return best
 
     def _round_pair(
@@ -626,8 +650,7 @@ class CarrierAgent:
         context = (
             self.world._company(carrier_id),
             scenario.km_per_day,
-            scenario.load_hours,
-            scenario.unload_hours,
+            scenario.cargo.expire_days,
             scenario.policy,
             scenario.day_start,
             scenario.day_end,
@@ -651,7 +674,19 @@ class CarrierAgent:
         customer: str,
         offer_id: str | None,
     ) -> bool:
-        """Спросить экспедитора о запомненном плече, если пара уже выглядит проходной. True — вопрос ушёл."""
+        """Пара по памяти. True — новое плечо ушло в круг или экспедитору ушёл вопрос.
+
+        Уже подтверждённая ставка повторно не спрашивается: пара закрывается сразу,
+        а если пара не собралась, но ставка проходит порог одного рейса — сделка предлагается.
+        """
+        confirmed = self._best_memory_pair(
+            carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id, confirmed_only=True,
+        )
+        if confirmed is not None:
+            stored = self._held_rate(confirmed.carrier_id, confirmed.memory_offer_id)
+            if stored is not None and self._close_answered_pair(confirmed, stored) != "miss":
+                return True
+        self._propose_confirmed_solos(carrier_id, except_cargo=cargo.cargo_id)
         inquiry = self._best_memory_pair(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id)
         if inquiry is None or not self._send_round_ask(inquiry):
             return False
@@ -667,6 +702,7 @@ class CarrierAgent:
         kind: str,
         customer: str,
         offer_id: str | None,
+        confirmed_only: bool = False,
     ) -> _RoundInquiry | None:
         self._invalidate_pair_cache(carrier_id)
         if (
@@ -677,9 +713,9 @@ class CarrierAgent:
             return None
         epoch = self._memory_epoch.get(carrier_id, 0)
         skip_key = (carrier_id, cargo.cargo_id)
-        stamp = (rate, cargo.load_from, cargo.load_to)
+        stamp = (rate, cargo.created_at)
         seen = self._pair_scanned.get(skip_key)
-        if seen is not None and seen[0] == epoch and seen[1:] == stamp:
+        if not confirmed_only and seen is not None and seen[0] == epoch and seen[1:] == stamp:
             return None
         from_epoch = 0 if seen is None or seen[1:] != stamp else seen[0]
         best_key: tuple[object, ...] | None = None
@@ -690,19 +726,29 @@ class CarrierAgent:
             if cargo_id == cargo.cargo_id or cargo_id in self.world.deals:
                 continue
             remembered = self.memory[carrier_id][cargo_id]
-            if remembered.epoch <= from_epoch:
+            if not confirmed_only and remembered.epoch <= from_epoch:
                 continue
             partner = self.world.cargos.get(cargo_id)
             if partner is None or partner.state not in {"new", "searching"}:
                 continue
             if self.world.offers.get(remembered.offer_id) is None:
                 continue
+            held = self._held_rate(carrier_id, remembered.offer_id)
+            if confirmed_only:
+                if held is None:
+                    continue
+                partner_rate = held
+            elif held is not None:
+                # Экспедитор эту ставку уже назвал. Второй круг по тому же запросу не нужен.
+                continue
+            else:
+                partner_rate = float(remembered.rate_rub)
             # Порожний только увеличивает себестоимость: без него пара уже не проходит — план не нужен.
             loaded_partner = None if loaded_new is None else self.world._cost(partner, carrier_id)
             if loaded_new is None or loaded_partner is None:
                 continue
             if not combined_margin_clears(
-                rate, remembered.rate_rub, loaded_new, loaded_partner, threshold_pct=threshold
+                rate, partner_rate, loaded_new, loaded_partner, threshold_pct=threshold
             ):
                 continue
             for truck in self.world._company_trucks(carrier_id):
@@ -713,7 +759,7 @@ class CarrierAgent:
                         cargo,
                         rate,
                         partner,
-                        remembered.rate_rub,
+                        partner_rate,
                         memory_first=memory_first,
                         loaded_new=loaded_new,
                         loaded_partner=loaded_partner,
@@ -725,7 +771,7 @@ class CarrierAgent:
                         cargo,
                         rate,
                         partner,
-                        remembered.rate_rub,
+                        partner_rate,
                         truck_id=truck.truck_id,
                         memory_first=memory_first,
                     )
@@ -757,8 +803,8 @@ class CarrierAgent:
                         truck_id=truck.truck_id,
                         memory_first=memory_first,
                     )
-        if best is None:
-            self._pair_scanned[skip_key] = (epoch, rate, cargo.load_from, cargo.load_to)
+        if best is None and not confirmed_only:
+            self._pair_scanned[skip_key] = (epoch, rate, cargo.created_at)
         return best
 
     def _free_city(self, truck: TruckRuntime) -> str:
@@ -784,7 +830,7 @@ class CarrierAgent:
     ) -> bool:
         """Грубая маржа до плана: порожний от города освобождения и от выгрузки первого плеча.
 
-        Километры совпадают с планом. Окно погрузки здесь не проверяется.
+        Километры совпадают с планом. Срок снятия груза здесь не проверяется.
         """
         first_origin = memory_cargo.origin if memory_first else new_cargo.origin
         first_dest = memory_cargo.dest if memory_first else new_cargo.dest
@@ -905,10 +951,180 @@ class CarrierAgent:
         if inquiry is None or inquiry.carrier_id != carrier_id:
             return False
         self._pending.pop(inquiry.round_id, None)
-        rate = envelope.get("rate_rub")
-        if not envelope.get("valid") or rate is None or not self._close_memory_pair(inquiry, float(rate)):
+        raw = envelope.get("rate_rub")
+        if not envelope.get("valid") or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            self._give_up(inquiry)
+            return True
+        rate = float(raw)
+        # Экспедитор уже назвал ставку. Пока запрос тот же, второй round_ask не нужен.
+        self._answered[(carrier_id, inquiry.memory_offer_id)] = (True, rate)
+        status = self._close_answered_pair(inquiry, rate)
+        if status != "closed":
+            # Пара не собралась. Та же ставка может проходить порог одного рейса —
+            # тогда сделка предлагается, даже если новый раунд уже успел снять запрос.
+            if status != "voiced":
+                self._propose_confirmed_solo(carrier_id, inquiry.memory_offer_id, rate, allow_released=True)
             self._give_up(inquiry)
         return True
+
+    def _held_rate(self, carrier_id: str, offer_id: str) -> float | None:
+        """Ставка из ответа «в силе», если запрос и число не менялись и груз ещё можно взять."""
+        record = self._answered.get((carrier_id, offer_id))
+        if record is None or not record[0]:
+            return None
+        offer = self.world.offers.get(offer_id)
+        if offer is None or offer.state in {"released", "confirmed"} or float(offer.rate_rub) != record[1]:
+            return None
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+            return None
+        return record[1]
+
+    def _close_answered_pair(self, inquiry: _RoundInquiry, memory_rate: float) -> str:
+        """Закрыть пару по ответу. Сначала машина из вопроса, затем другая машина этой ТК.
+
+        ``closed`` — обе сделки есть. ``voiced`` — реплики уже ушли, бронь не встала.
+        ``miss`` — плана пары нет.
+        """
+        status = self._close_memory_pair(inquiry, memory_rate)
+        if status != "miss":
+            return status
+        for alternative in self._other_pair_inquiries(inquiry, memory_rate):
+            status = self._close_memory_pair(alternative, memory_rate)
+            if status != "miss":
+                return status
+        return "miss"
+
+    def _other_pair_inquiries(self, inquiry: _RoundInquiry, memory_rate: float) -> list[_RoundInquiry]:
+        """Другие машины и порядок плеч, на которых названная ставка всё ещё собирает пару."""
+        new_cargo = self.world.cargos.get(inquiry.new_cargo_id)
+        memory_cargo = self.world.cargos.get(inquiry.memory_cargo_id)
+        if new_cargo is None or memory_cargo is None:
+            return []
+        loaded_new = self.world._cost(new_cargo, inquiry.carrier_id)
+        loaded_partner = self.world._cost(memory_cargo, inquiry.carrier_id)
+        if loaded_new is None or loaded_partner is None:
+            return []
+        threshold = self.world._company(inquiry.carrier_id).tuning.round_trip_margin_pct
+        if not combined_margin_clears(
+            inquiry.new_rate, memory_rate, loaded_new, loaded_partner, threshold_pct=threshold
+        ):
+            return []
+        found: list[tuple[tuple[object, ...], _RoundInquiry]] = []
+        for truck in self.world._company_trucks(inquiry.carrier_id):
+            for memory_first in (False, True):
+                if truck.truck_id == inquiry.truck_id and memory_first == inquiry.memory_first:
+                    continue
+                if not self._money_clears(
+                    inquiry.carrier_id,
+                    truck,
+                    new_cargo,
+                    inquiry.new_rate,
+                    memory_cargo,
+                    memory_rate,
+                    memory_first=memory_first,
+                    loaded_new=loaded_new,
+                    loaded_partner=loaded_partner,
+                    threshold=threshold,
+                ):
+                    continue
+                planned = self._plan_memory_pair(
+                    inquiry.carrier_id,
+                    new_cargo,
+                    inquiry.new_rate,
+                    memory_cargo,
+                    memory_rate,
+                    truck_id=truck.truck_id,
+                    memory_first=memory_first,
+                )
+                if planned is None:
+                    continue
+                first, second = planned
+                alt = replace(inquiry, truck_id=truck.truck_id, memory_first=memory_first)
+                found.append(
+                    (
+                        (
+                            first.deadhead_km,
+                            second.deadhead_km,
+                            idle_since(self.world.engine, truck),
+                            truck.truck_id,
+                            memory_first,
+                        ),
+                        alt,
+                    )
+                )
+        found.sort(key=lambda item: item[0])
+        return [item[1] for item in found]
+
+    def _propose_confirmed_solos(self, carrier_id: str, *, except_cargo: str | None = None) -> None:
+        """Подтверждённая ставка, которая уже проходит порог одного рейса, не ждёт нового вопроса."""
+        pending = {item.memory_offer_id for item in self._pending.values() if item.carrier_id == carrier_id}
+        for cargo_id in sorted(self.memory.get(carrier_id, {})):
+            if cargo_id == except_cargo or cargo_id in self.world.deals:
+                continue
+            remembered = self.memory[carrier_id][cargo_id]
+            if remembered.offer_id in pending:
+                continue
+            rate = self._held_rate(carrier_id, remembered.offer_id)
+            if rate is None:
+                continue
+            self._propose_confirmed_solo(carrier_id, remembered.offer_id, rate)
+
+    def _propose_confirmed_solo(
+        self,
+        carrier_id: str,
+        offer_id: str,
+        rate: float,
+        *,
+        allow_released: bool = False,
+    ) -> bool:
+        """Предложение сделки по названной ставке, если она устраивает ТК без пары.
+
+        ``allow_released`` — только сразу после ответа «в силе»: новый раунд экспедитора
+        мог снять запрос в том же проходе, уже после подтверждения.
+        """
+        offer = self.world.offers.get(offer_id)
+        if offer is None or offer.carrier_id != carrier_id:
+            return False
+        if offer.state in {"proposed", "agreed", "confirmed"}:
+            return False
+        if offer.state == "released" and not allow_released:
+            return False
+        if offer.state not in {"sent", "quoted", "ready", "declined", "released"}:
+            return False
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+            return False
+        if self._proposal_count(offer) > 0:
+            return False
+        offer.rate_rub = rate
+        plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))[1]
+        if plan is None:
+            return False
+        self._voice_pair_leg(offer, plan)
+        if self._proposal_count(offer) == 0:
+            return False
+        if self.world._try_commit(
+            plan,
+            kind="carriage",
+            customer=offer.forwarder_id,
+            rate=rate,
+            offer_id=offer.offer_id,
+        ) is not None:
+            return False
+        self.world.forwarder.announce_closed(offer, plan)
+        return True
+
+    def _proposal_count(self, offer: Offer) -> int:
+        if not offer.conversation_id:
+            return 0
+        return sum(
+            1
+            for message in self.world.bus.messages_in(offer.conversation_id)
+            if message.envelope
+            and message.envelope.get("type") == "propose_deal"
+            and message.envelope.get("offer_id") == offer.offer_id
+        )
 
     def _give_up(self, inquiry: _RoundInquiry) -> None:
         """Пара не собралась: новое предложение идёт как один рейс."""
@@ -920,15 +1136,16 @@ class CarrierAgent:
         if offer is not None:
             self._finish_single(offer)
 
-    def _close_memory_pair(self, inquiry: _RoundInquiry, memory_rate: float) -> bool:
+    def _close_memory_pair(self, inquiry: _RoundInquiry, memory_rate: float) -> str:
+        """``closed`` / ``voiced`` / ``miss``. См. ``_close_answered_pair``."""
         new_cargo = self.world.cargos.get(inquiry.new_cargo_id)
         memory_cargo = self.world.cargos.get(inquiry.memory_cargo_id)
         if new_cargo is None or memory_cargo is None:
-            return False
+            return "miss"
         if new_cargo.cargo_id in self.world.deals or memory_cargo.cargo_id in self.world.deals:
-            return False
+            return "miss"
         if new_cargo.state not in {"new", "searching"} or memory_cargo.state not in {"new", "searching"}:
-            return False
+            return "miss"
         planned = self._plan_memory_pair(
             inquiry.carrier_id,
             new_cargo,
@@ -939,7 +1156,7 @@ class CarrierAgent:
             memory_first=inquiry.memory_first,
         )
         if planned is None:
-            return False
+            return "miss"
         first, second = planned
         order = (
             (memory_cargo, first, new_cargo, second)
@@ -959,7 +1176,7 @@ class CarrierAgent:
             self._pair_booking(inquiry, first_cargo, first_plan, memory_rate, pair_cargo_id=second_cargo.cargo_id),
             self._pair_booking(inquiry, second_cargo, second_plan, memory_rate, pair_cargo_id=first_cargo.cargo_id),
         ]) is not None:
-            return False
+            return "voiced"
         self.world._link_pair(first_cargo.cargo_id, second_cargo.cargo_id)
         for cargo, plan in legs:
             offer = self._pair_dialog_offer(inquiry, cargo.cargo_id)
@@ -968,7 +1185,7 @@ class CarrierAgent:
             if cargo.cargo_id == inquiry.memory_cargo_id:
                 offer.rate_rub = memory_rate
             self.world.forwarder.announce_closed(offer, plan)
-        return True
+        return "closed"
 
     def _pair_dialog_offer(self, inquiry: _RoundInquiry, cargo_id: str) -> Offer | None:
         """Запрос экспедитора по плечу. Свой груз и общий лот диалога не ведут."""
@@ -1056,10 +1273,10 @@ class CarrierAgent:
         fields: dict[str, Any] = {"reason": reason}
         if reason == "low_rate":
             cargo = self.world.cargos.get(offer.cargo_id)
-            counter = self._min_rate(offer.carrier_id, cargo) if cargo is not None else None
-            if counter is not None:
-                offer.counter_rate_rub = counter
-                fields["min_rate_rub"] = counter
+            detail = self._min_rate_detail(offer.carrier_id, cargo) if cargo is not None else None
+            if detail is not None:
+                offer.counter_rate_rub = int(detail["rate_rub"])
+                fields.update(detail)
         self._reply(offer, "decline", fields)
         if offer.conversation_id:
             self.world.bus.close(offer.conversation_id)
@@ -1075,8 +1292,9 @@ class CarrierAgent:
 
         Машина-кандидат идёт первой, затем остальные по рангу. Машина «занята», если по ней
         уже подтверждена другая перевозка или (пока ``patient``) есть более выгодный живой
-        диалог по той же машине. Если свободной машины нет только из-за выгодного соперника —
-        ТК молчит до ``carrier_stall_max_min``; по истечении паузы решает здесь.
+        диалог по той же машине — соло или пара «в круг». Если свободной машины нет только
+        из-за такого соперника — ТК молчит до ``carrier_stall_max_min``; по истечении паузы
+        решает здесь.
         """
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
@@ -1092,8 +1310,13 @@ class CarrierAgent:
             if not self._blocks_own(carrier_id, plan)
         ]
         if not plans:
-            unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
-            self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
+            # Кандидата из «Готов» уже забрала другая сделка — это «машина занята», даже если
+            # на другой машине ставка просто не проходит порог (без окна погрузки так бывает чаще).
+            if self._taken_since_ready(offer):
+                self._decline(offer, "truck_busy")
+            else:
+                unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
+                self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
             return True
         plans.sort(key=lambda plan: plan.truck_id != offer.truck_id)
         for plan in plans:
@@ -1114,7 +1337,12 @@ class CarrierAgent:
         return True
 
     def _rival(self, offer: Offer, truck_id: str, profit: float, *, patient: bool) -> Offer | None:
-        """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать."""
+        """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать.
+
+        Соперник выгоднее, если соло (ставка − себестоимость с порожним) выше, или если он
+        собирает пару «в круг» с уже взятым рейсом / своим грузом и общая прибыль пары выше.
+        Пауза — ``carrier_stall_max_min``.
+        """
         for other_id in list(self.world._engaged):
             other = self.world.offers.get(other_id)
             if other is None or other.state not in LIVE_STATES:
@@ -1128,21 +1356,36 @@ class CarrierAgent:
                 return other
             if not patient:
                 continue
-            other_cargo = self.world.cargos.get(other.cargo_id)
-            if other_cargo is None or other_cargo.state not in {"new", "searching"}:
-                continue
-            truck = self.world.engine.trucks.get(truck_id)
-            other_plan = None if truck is None else plan_trip(self.world.engine, truck, other_cargo)
-            other_cost = (
-                None
-                if other_plan is None
-                else self.world._trip_cost(other_cargo, other.carrier_id, other_plan.deadhead_km)
-            )
-            if other_cost is None:
-                continue
-            if other.rate_rub - other_cost > profit + 1e-6:
+            rival_profit = self._rival_profit(other, truck_id)
+            if rival_profit is not None and rival_profit > profit + 1e-6:
                 return other
         return None
+
+    def _rival_profit(self, other: Offer, truck_id: str) -> float | None:
+        """Выгода соперника: максимум из соло и прибыли пары «в круг», если она проходит порог."""
+        other_cargo = self.world.cargos.get(other.cargo_id)
+        if other_cargo is None or other_cargo.state not in {"new", "searching"}:
+            return None
+        truck = self.world.engine.trucks.get(truck_id)
+        if truck is None:
+            return None
+        other_plan = plan_trip(self.world.engine, truck, other_cargo)
+        other_cost = (
+            None if other_plan is None else self.world._trip_cost(other_cargo, other.carrier_id, other_plan.deadhead_km)
+        )
+        if other_plan is None or other_cost is None:
+            return None
+        best = other.rate_rub - other_cost
+        threshold = self.world._company(other.carrier_id).tuning.round_trip_margin_pct
+        for partner_rate, partner_cost, _partner, _booked in self._partner_quotes(
+            other.carrier_id, other_cargo, other_plan
+        ):
+            if not combined_margin_clears(
+                other.rate_rub, partner_rate, other_cost, partner_cost, threshold_pct=threshold
+            ):
+                continue
+            best = max(best, other.rate_rub + partner_rate - other_cost - partner_cost)
+        return best
 
     def _resolve_stalls(self, carrier_id: str) -> bool:
         """ТК на паузе возвращается к предложению, когда выгодный соперник решился или пауза вышла."""
@@ -1165,9 +1408,9 @@ class CarrierAgent:
 
     def _refusal(self, offer: Offer, cargo: Cargo) -> str:
         """Честная причина отказа на предложение сделки; «машина занята» — если кандидата забрала сделка после «Готов»."""
-        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
-        if reason in {None, "late", "no_truck"} and self._taken_since_ready(offer):
+        if self._taken_since_ready(offer):
             return "truck_busy"
+        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
         return reason or "no_truck"
 
     def _taken_since_ready(self, offer: Offer) -> bool:

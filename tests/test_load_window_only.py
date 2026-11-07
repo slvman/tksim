@@ -1,4 +1,4 @@
-"""Срока доставки нет: груз ограничен только окном погрузки."""
+"""Срока доставки и окна погрузки нет: погрузка/выгрузка мгновенны до снятия груза."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from tksim.cargo.ladder import Ladder
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import FixtureRateProvider
 from tksim.scenario import Scenario
-from tksim.sim.planner import plan_trip
+from tksim.sim.planner import load_deadline, plan_trip
 from tksim.sim.runner import WorldSim
 from tksim.web.app import create_app
 from tksim.world.engine import WorldEngine
@@ -33,8 +33,6 @@ def _far_cargo(now) -> Cargo:
         dest_city_id=120,
         weight_t=20.0,
         body_type="tent",
-        load_from=now,
-        load_to=now + timedelta(hours=2),
         created_at=now,
         price_rub=10_000.0,
         source="average_prices",
@@ -44,25 +42,36 @@ def _far_cargo(now) -> Cargo:
     )
 
 
-def test_cargo_has_no_delivery_deadline() -> None:
-    assert "deliver_by" not in {field.name for field in dataclasses.fields(Cargo)}
+def test_cargo_has_no_delivery_or_load_window() -> None:
+    names = {field.name for field in dataclasses.fields(Cargo)}
+    assert "deliver_by" not in names
+    assert "load_from" not in names
+    assert "load_to" not in names
 
 
-def test_far_trip_is_planned_when_loading_fits_the_window(engine: WorldEngine) -> None:
+def test_far_trip_is_planned_with_instant_load_and_unload(engine: WorldEngine) -> None:
     cargo = _far_cargo(engine.clock.now)
     plan = plan_trip(engine, engine.trucks["ТК3-1"], cargo)
     assert plan is not None
-    assert cargo.load_from <= plan.load_start <= cargo.load_to
-    assert plan.unload_end - cargo.load_to > timedelta(days=1)
+    assert plan.load_end == plan.load_start
+    assert plan.unload_end == plan.arrive_dest
+    assert plan.load_start <= load_deadline(engine, cargo)
+    assert plan.unload_end - plan.load_start > timedelta(days=1)
 
 
-def test_truck_that_misses_the_loading_window_gets_no_plan(engine: WorldEngine) -> None:
+def test_truck_that_misses_expire_gets_no_plan(engine: WorldEngine) -> None:
+    """Короткий срок снятия: машина из Москвы не успевает к Казани до снятия."""
     cargo = _far_cargo(engine.clock.now)
+    engine.scenario = dataclasses.replace(
+        engine.scenario,
+        cargo=dataclasses.replace(engine.scenario.cargo, expire_days=1),
+    )
+    # 1 рабочий сутки — для дальнего плеча из Москвы мало.
     assert engine.trucks["ТК1-1"].city == "msk"
     assert plan_trip(engine, engine.trucks["ТК1-1"], cargo) is None
 
 
-def test_offer_envelope_has_no_deliver_by(scenario: Scenario, tmp_path) -> None:
+def test_offer_envelope_has_no_load_window(scenario: Scenario, tmp_path) -> None:
     engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "offers.sqlite")
     try:
         sim = WorldSim(engine, FixtureRateProvider.from_path(FIXTURE), seed=4)
@@ -75,15 +84,18 @@ def test_offer_envelope_has_no_deliver_by(scenario: Scenario, tmp_path) -> None:
         if message.envelope and message.envelope.get("type") == "offer"
     ]
     assert offers
-    assert all("deliver_by" not in envelope and "load_to" in envelope for envelope in offers)
+    assert all(
+        "deliver_by" not in envelope and "load_from" not in envelope and "load_to" not in envelope
+        for envelope in offers
+    )
 
 
-def test_cargo_card_has_no_deliver_by(tmp_path) -> None:
+def test_cargo_card_has_no_load_window(tmp_path) -> None:
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         client.app.state.session.set_speed(3600)
         client.app.state.session.tick(10)
         cargo_id = next(iter(client.app.state.session.sim.cargos))
         card = client.get(f"/api/cargos/{cargo_id}").json()
-    assert card["load_from"] and card["load_to"]
+    assert "load_from" not in card and "load_to" not in card
     assert "deliver_by" not in card

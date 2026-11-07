@@ -1,11 +1,10 @@
-"""Пробелы ревью: два прогона, устаревшее плечо круга, свой парк без убытка, случайный старт, начало окна."""
+"""Пробелы ревью: два прогона, устаревшее плечо круга, свой парк без убытка, случайный старт."""
 
 from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
 
-from tksim.cargo.generator import window_start_days
 from tksim.rates.provider import GapRateProvider
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import load_scenario
@@ -14,15 +13,7 @@ from tksim.sim.runner import WorldSim
 from tksim.world.engine import Binding, WorldEngine
 
 
-def test_window_start_days_are_zero_one_two_three() -> None:
-    assert window_start_days(0) == 0
-    assert window_start_days(0.25) == 1
-    assert window_start_days(0.5) == 2
-    assert window_start_days(0.99) == 3
-    assert window_start_days(1) == 3
-
-
-def test_generated_window_starts_zero_to_three_days_after_the_cargo(tmp_path: Path) -> None:
+def test_generated_cargos_have_no_load_window(tmp_path: Path) -> None:
     engine = WorldEngine(load_scenario(), seed=4, db_path=tmp_path / "windows.sqlite")
     try:
         sim = WorldSim(engine, open_default_provider(), seed=4)
@@ -30,10 +21,9 @@ def test_generated_window_starts_zero_to_three_days_after_the_cargo(tmp_path: Pa
     finally:
         engine.close()
     assert sim.cargos
-    allowed = {timedelta(days=day) for day in (0, 1, 2, 3)}
     for cargo in sim.cargos.values():
-        assert cargo.load_from - cargo.created_at in allowed
-        assert cargo.load_to > cargo.load_from
+        assert not hasattr(cargo, "load_from")
+        assert not hasattr(cargo, "load_to")
 
 
 def test_two_worlds_with_one_seed_match(tmp_path: Path) -> None:

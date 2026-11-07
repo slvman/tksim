@@ -9,7 +9,7 @@ from tksim.bus.envelope import PREFIX
 from tksim.bus.local import BusMessage
 from tksim.cargo.model import Cargo
 from tksim.labels import label
-from tksim.sim.planner import TripPlan
+from tksim.sim.planner import TripPlan, load_deadline
 from tksim.sim.runner import LIVE_STATES, Deal, WorldSim, _money, _when
 from tksim.world.clock import MSK
 
@@ -131,11 +131,11 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
         "visibility": list(cargo.visibility),
         "shared": cargo.shared,
         "created_at": cargo.created_at.isoformat(),
+        # Окна погрузки нет: до этого момента груз ещё можно погрузить, дальше — снятие.
+        "load_deadline": load_deadline(sim.engine, cargo).isoformat(),
         "weight_t": cargo.weight_t,
         "volume_m3": cargo.volume_m3,
         "price_rub": cargo.price_rub,
-        "load_from": cargo.load_from.isoformat(),
-        "load_to": cargo.load_to.isoformat(),
         "offers": offers,
         "ready": ready,
         "claims": [
@@ -164,6 +164,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
         else {
             "truck_id": plan.truck_id,
             "depart_at": plan.depart_at.isoformat(),
+            "load_start": plan.load_start.isoformat(),
             "load_end": plan.load_end.isoformat(),
             "arrive_dest": plan.arrive_dest.isoformat(),
             "unload_end": plan.unload_end.isoformat(),
@@ -284,7 +285,20 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
                 if envelope.get("valid") and rate is not None
                 else "Уже не предлагаю."
             )
+        note = _rate_breakdown_note(envelope)
+        if note:
+            short = f"{short.rstrip('.')} · {note}."
         offer = sim.offers.get(envelope.get("offer_id") or "")
+        detail: dict[str, Any] = {
+            "cargo_id": cargo_id,
+            "kind": kind,
+            "offer_id": envelope.get("offer_id"),
+            "round": None if offer is None else offer.round,
+            "sender": message.sender,
+            "recipient": message.recipient,
+            "conversation_id": message.conversation_id,
+        }
+        detail.update(_rate_breakdown_fields(envelope))
         rows.append(
             {
                 "id": message.message_id,
@@ -292,15 +306,7 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
                 "type": "message",
                 "companies": [message.sender, message.recipient],
                 "title": f"{message.sender} → {message.recipient}: {text}",
-                "detail": {
-                    "cargo_id": cargo_id,
-                    "kind": kind,
-                    "offer_id": envelope.get("offer_id"),
-                    "round": None if offer is None else offer.round,
-                    "sender": message.sender,
-                    "recipient": message.recipient,
-                    "conversation_id": message.conversation_id,
-                },
+                "detail": detail,
                 "card_title": f"{message.sender} → {message.recipient}: {short}",
             }
         )
@@ -348,6 +354,10 @@ def _attach_reply(ask: dict[str, Any], reply_row: dict[str, Any]) -> None:
     ask["reply_id"] = reply_row["id"]
     asked["reply"] = reply
     asked["reply_kind"] = reply_row["detail"]["kind"]
+    # Разбивка ставки ответа («откуда ставка») — в окне события склеенной строки; поля запроса не перетираются.
+    for key, value in reply_row["detail"].items():
+        if key in _RATE_DETAIL_KEYS and key not in asked:
+            asked[key] = value
     if reply_row["sim_at"] != ask["sim_at"]:
         asked["reply_at"] = reply_row["sim_at"]
 
@@ -356,6 +366,54 @@ def _lower_tail(text: str) -> str:
     """«Отказ: низкая ставка.» → «отказ: низкая ставка»: кусок строки, а не отдельная фраза."""
     text = text.rstrip(".")
     return f"{text[:1].lower()}{text[1:]}"
+
+
+_RATE_DETAIL_KEYS = (
+    "rate_rub",
+    "min_rate_rub",
+    "price_rub",
+    "loaded_cost_rub",
+    "empty_km",
+    "empty_cost_rub",
+    "margin_pct",
+    "margin_rub",
+    "rate_basis",
+    "via_round",
+    "truck_id",
+)
+
+
+def _rate_breakdown_fields(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Поля разбивки ставки из конверта сообщения — в detail карточки груза."""
+    return {key: envelope[key] for key in _RATE_DETAIL_KEYS if key in envelope}
+
+
+def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
+    """Короткая подпись «откуда ставка»: база + порожний + маржа или цена − маржа."""
+    kind = envelope.get("type")
+    if kind in {"quote", "decline"} and "loaded_cost_rub" in envelope and "margin_rub" in envelope:
+        bits = [f"база {_money(envelope['loaded_cost_rub'])} ₽"]
+        empty_km = int(envelope.get("empty_km") or 0)
+        if empty_km > 0:
+            bits.append(f"порожний {empty_km} км / {_money(envelope.get('empty_cost_rub') or 0)} ₽")
+        margin_pct = envelope.get("margin_pct")
+        margin = f"{margin_pct:g}%" if isinstance(margin_pct, (int, float)) else "—"
+        bits.append(f"маржа {margin} ({_money(envelope['margin_rub'])} ₽)")
+        if envelope.get("via_round"):
+            bits.append("круг")
+        return " + ".join(bits)
+    if kind == "offer" and "price_rub" in envelope and "margin_rub" in envelope:
+        price = _money(envelope["price_rub"])
+        margin_pct = envelope.get("margin_pct")
+        margin = f"{margin_pct:g}%" if isinstance(margin_pct, (int, float)) else "—"
+        margin_rub = _money(envelope["margin_rub"])
+        basis = envelope.get("rate_basis")
+        if basis == "counter":
+            return f"ставка ТК · цена {price} ₽ − {margin_rub} ₽ ({margin})"
+        if basis == "ceiling":
+            return f"потолок · цена {price} ₽ − маржа {margin} ({margin_rub} ₽)"
+        return f"цена {price} ₽ − маржа {margin} ({margin_rub} ₽)"
+    return None
 
 
 def _card_title(sim: WorldSim, row: dict[str, Any]) -> str:

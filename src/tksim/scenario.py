@@ -128,8 +128,6 @@ class CargoParams:
     forwarder_per_day: float
     weight_t: float
     volume_m3: int
-    load_window_days_min: int
-    load_window_days_max: int
     shared_min: int
     shared_max: int
     expire_days: int
@@ -172,8 +170,6 @@ class Scenario:
     day_end: time
     dialog_cutoff_min: int
     km_per_day: int
-    load_hours: int
-    unload_hours: int
     empty_cost_factor: float
 
     def city(self, sim_code: str) -> City:
@@ -261,8 +257,6 @@ def load_scenario(path: Path | None = None) -> Scenario:
         day_end=day_end,
         dialog_cutoff_min=dialog_cutoff_min,
         km_per_day=_positive_int(raw["movement"]["km_per_day"], "movement.km_per_day"),
-        load_hours=_positive_int(raw["movement"]["load_hours"], "movement.load_hours"),
-        unload_hours=_positive_int(raw["movement"]["unload_hours"], "movement.unload_hours"),
         empty_cost_factor=_non_negative_float(raw["movement"]["empty_cost_factor"], "movement.empty_cost_factor"),
     )
 
@@ -498,8 +492,6 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         forwarder_per_day=_non_negative_float(row["forwarder_per_day"], "cargo.forwarder_per_day"),
         weight_t=_full_truck_weight(row["weight_t"]),
         volume_m3=_full_truck_volume(row["volume_m3"]),
-        load_window_days_min=int(row["load_window_days_min"]),
-        load_window_days_max=int(row["load_window_days_max"]),
         shared_min=int(row["shared_min"]),
         shared_max=int(row["shared_max"]),
         expire_days=int(row["expire_days"]),

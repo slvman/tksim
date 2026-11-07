@@ -1,4 +1,4 @@
-"""План рейса: порожний подгон, погрузка, путь по рабочим часам, выгрузка."""
+"""План рейса: порожний подгон, мгновенная погрузка, путь по рабочим часам, мгновенная выгрузка."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from datetime import datetime
 
 from tksim.cargo.model import Cargo
 from tksim.world.engine import TruckRuntime, WorldEngine
-from tksim.world.routing import add_hours, arrive_at
+from tksim.world.movement import add_work
+from tksim.world.routing import arrive_at
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,21 +27,34 @@ class TripPlan:
     unload_end: datetime
 
 
+def load_deadline(engine: WorldEngine, cargo: Cargo) -> datetime:
+    """До какого момента груз ещё можно погрузить: срок снятия от появления."""
+    scenario = engine.scenario
+    return add_work(
+        cargo.created_at,
+        scenario.cargo.expire_days * scenario.day_seconds,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
+    )
+
+
 def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPlan | None:
     slot = _free_slot(engine, truck)
     if slot is None:
         return None
     location, free_at = slot
     scenario = engine.scenario
+    deadline = load_deadline(engine, cargo)
     arrive_pickup = arrive_at(scenario, free_at, location, cargo.origin)
-    if arrive_pickup > cargo.load_to:
+    if arrive_pickup > deadline:
         return None
-    load_start = max(arrive_pickup, cargo.load_from, engine.clock.now)
-    if load_start > cargo.load_to:
+    # Погрузка и выгрузка мгновенны: целиком в любой момент рабочего дня до 18:00, без окна.
+    load_start = max(arrive_pickup, engine.clock.now)
+    if load_start > deadline:
         return None
-    load_end = add_hours(scenario, load_start, scenario.load_hours)
+    load_end = load_start
     arrive_dest = arrive_at(scenario, load_end, cargo.origin, cargo.dest)
-    unload_end = add_hours(scenario, arrive_dest, scenario.unload_hours)
+    unload_end = arrive_dest
     if location == cargo.origin:
         depart_at = load_start
     else:

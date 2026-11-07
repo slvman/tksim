@@ -60,10 +60,13 @@ out.summary = roundSummary;
 
 const base = {
   id: "C-1", state: "searching", close_reason: null, price_rub: 100, weight_t: 20, visibility: ["Эксп1"],
-  created_at: "2026-11-04T09:53:00+03:00", load_from: "2026-11-04T10:00:00+03:00", load_to: "2026-11-06T11:00:00+03:00",
+  created_at: "2026-11-04T09:53:00+03:00", load_deadline: "2026-11-13T09:53:00+03:00",
 };
 const deal = { id: "D-1", kind: "carriage", customer_id: "Э", carrier_id: "Т", truck_id: "Т-1", money: [], pair_cargo_id: "C-2", pair_deal_id: "D-2" };
-const trip = { truck_id: "Т-1", loaded_km: 626, deadhead_km: 120, depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-05T16:26:00+03:00" };
+const trip = {
+  truck_id: "Т-1", loaded_km: 626, deadhead_km: 120, depart_at: "2026-11-04T10:00:00+03:00",
+  load_start: "2026-11-05T09:30:00+03:00", arrive_dest: "2026-11-05T16:26:00+03:00",
+};
 const msg = (id, round, kind, extra = {}) => ({ id, type: "message", card_time: "10:00", detail: { round, kind, ...extra } });
 const plain = (id) => ({ id, type: "cargo", card_time: "10:00", detail: {} });
 const events = [plain("a"), msg("m1", 1, "offer"), msg("m2", 1, "decline"), plain("b"), msg("m3", 3, "offer"), msg("m4", 3, "ready"), msg("m5", 1, "decline"), msg("m6", null, "offer")];
@@ -75,6 +78,7 @@ const asks = [
 ];
 console.log(JSON.stringify({
   head: cargoHeadText(base),
+  headPlanned: cargoHeadText({ ...base, trip }),
   expired: cargoHeadText({ ...base, state: "expired", close_reason: "expired" }),
   dealPaired: cardDealText({ deal, trip }),
   dealRound: cardDealText({ deal: { ...deal, round_trip: { legs: [] } }, trip }),
@@ -85,7 +89,7 @@ console.log(JSON.stringify({
     lineMarginPct({ role: "carrier", revenue_rub: 150, cost_rub: 120, profit_rub: 30 }),
     lineMarginPct({ role: "carrier", revenue_rub: 0, cost_rub: 0, profit_rub: 0 }),
   ],
-  pct: [pctOne(5.04), pctOne(12), pctOne(null)],
+  pct: [pctOne(5.04), pctOne(12), pctOne(-31.1), pctOne(null)],
   grouped: grouped.map((item) => (item.row ? item.row.id : { round: item.round, ids: item.rows.map((row) => row.id) })),
   summary: out.summary(grouped[1]),
   summaryReady: out.summary(grouped[3]),
@@ -147,19 +151,22 @@ def _node(tmp_path, script: str) -> dict:
 @needs_node
 def test_card_head_facts_and_rounds(tmp_path):
     result = _node(tmp_path, HARNESS)
-    # «Создан» и «Погрузка» — в шапке, днями, без времени.
-    assert result["head"] == "поиск · 100 ₽ · 20 т · создан 04.11 · погрузка 04.11–06.11 · видят Эксп1"
-    assert not re.search(r"\d\d:\d\d", result["head"])
+    # «Создан» и «Погрузка» — в шапке, днями, без времени. Окна погрузки нет: без рейса — до какого дня
+    # груз ещё можно погрузить, с рейсом — день погрузки по плану.
+    assert result["head"] == "поиск · 100 ₽ · 20 т · создан 04.11 · погрузка до 13.11 · видят Эксп1"
+    assert result["headPlanned"] == "поиск · 100 ₽ · 20 т · создан 04.11 · погрузка 05.11 · видят Эксп1"
+    for head in (result["head"], result["headPlanned"]):
+        assert not re.search(r"\d\d:\d\d", head)
     assert result["expired"].startswith("снят: срок вышел · ")
     # Пара словами — только если суммы круга нет; машина — в строке рейса.
     assert result["dealPaired"] == "D-1 · перевозка Э → Т · в круг с C-2, сделка D-2"
     assert result["dealRound"] == "D-1 · перевозка Э → Т"
     assert result["dealOwn"] == "D-1 · свой парк Т · Т-1"
     assert result["trip"].startswith("Т-1 · 626 км + 120 км порожний · выезд ")
-    assert result["trip"].endswith(" · выгрузка до 05.11 16:26")
+    assert result["trip"].endswith(" · прибытие 05.11 16:26")
     # Маржа как в правилах: экспедитор — к цене, ТК — к себестоимости.
     assert result["margins"] == [25, 25, None]
-    assert result["pct"] == ["5,0 %", "12,0 %", "—"]
+    assert result["pct"] == ["5,0 %", "12,0 %", "−31,1 %", "—"]
     assert result["grouped"] == [
         "a",
         {"round": 1, "ids": ["m1", "m2", "m5"]},
