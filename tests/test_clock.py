@@ -79,7 +79,7 @@ def test_workday_is_08_to_18_and_the_clock_jumps(scenario: Scenario) -> None:
     assert in_work(datetime(2026, 11, 3, 7, 59, tzinfo=MSK), scenario.day_start, scenario.day_end) is False
     assert in_work(datetime(2026, 11, 3, 8, 0, tzinfo=MSK), scenario.day_start, scenario.day_end) is True
 
-    day = movement_seconds(600, scenario.km_per_day, scenario.day_seconds)
+    day = movement_seconds(700, scenario.speed_kmh)
     assert day == 10 * 3600
     kwargs = {"day_start": scenario.day_start, "day_end": scenario.day_end}
     assert add_movement(START, day, **kwargs) == datetime(2026, 11, 2, 18, 0, tzinfo=MSK)

@@ -116,7 +116,7 @@ def test_pending_cost_still_tracks_live_settings(engine):
 
 
 def test_delivery_at_close_is_in_that_days_model_input(engine):
-    engine.scenario = replace(engine.scenario, km_per_day=820)  # путь msk→kzn ровно 10 ч = 18:00 при мгновенной погрузке/выгрузке
+    engine.scenario = replace(engine.scenario, speed_kmh=82)  # msk→kzn 820 км ровно 10 ч = 18:00 при мгновенной погрузке/выгрузке
     sim = _sim(engine)
     sim.generator._streams.clear()
     cargo = _cargo(engine.clock.now, owner_company_id="ТК1", price_rub=12000)

@@ -71,20 +71,20 @@ def test_default_settings_path_sits_beside_scenario() -> None:
 def test_loader_ignores_overlay_session_reads_it(tmp_path: Path) -> None:
     path = tmp_path / "system_settings.json"
     path.write_text("{не json", encoding="utf-8")
-    assert load_scenario().km_per_day == 600
+    assert load_scenario().speed_kmh == 70
     assert load_scenario().cargo.ladder_step_hours == 1
     path.unlink()
     app = create_app(db_path=tmp_path / "read.sqlite", seed=4, autostart=False, settings_path=path)
     with TestClient(app) as client:
         body = client.get("/api/settings").json()
-        body["movement"]["km_per_day"] = 510
+        body["movement"]["speed_kmh"] = 510
         saved = client.post("/api/settings", json=body)
         assert saved.status_code == 200
-    assert load_scenario().km_per_day == 600
+    assert load_scenario().speed_kmh == 70
     fresh = LiveSession(tmp_path / "again.sqlite", seed=4, settings_path=path)
     try:
-        assert fresh.engine.scenario.km_per_day == 510
-        assert fresh.system.km_per_day == 510
+        assert fresh.engine.scenario.speed_kmh == 510
+        assert fresh.system.speed_kmh == 510
     finally:
         fresh.close()
 
@@ -122,7 +122,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert body["day"] == {"start": "08:00", "end": "18:00", "dialog_cutoff_min": 20}
         assert body["speed"]["default_local"] == 60
         assert body["movement"] == {
-            "km_per_day": 600,
+            "speed_kmh": 70,
             "empty_cost_factor": 0.8,
         }
         assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
@@ -161,7 +161,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         ]
 
         body["day"] = {"start": "07:00", "end": "19:00", "dialog_cutoff_min": 30}
-        body["movement"] = {"km_per_day": 480, "empty_cost_factor": 0.5}
+        body["movement"] = {"speed_kmh": 480, "empty_cost_factor": 0.5}
         body["policy"] = {"open_dialogs_max": 7, "start_trucks": "home"}
         body["cargo"].update(
             carrier_per_day=2.5,
@@ -182,10 +182,10 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         body["sim_hour_seconds"] = 1800
         saved = client.post("/api/settings", json=body)
         assert saved.status_code == 200, saved.text
-        assert saved.json()["movement"]["km_per_day"] == 480
+        assert saved.json()["movement"]["speed_kmh"] == 480
 
         scenario = session.engine.scenario
-        assert scenario.km_per_day == 480
+        assert scenario.speed_kmh == 480
         assert scenario.empty_cost_factor == 0.5
         assert scenario.day_start.strftime("%H:%M") == "07:00"
         assert scenario.day_end.strftime("%H:%M") == "19:00"
@@ -226,7 +226,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert "events" not in company
         assert "dialogs" in company
         stored = json.loads(path.read_text(encoding="utf-8"))
-        assert stored["movement"]["km_per_day"] == 480
+        assert stored["movement"]["speed_kmh"] == 480
         assert stored["policy"]["start_trucks"] == "home"
         assert scenario_path().read_bytes() == toml_bytes
 
@@ -234,7 +234,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert broken.status_code == 422
         assert "JSON" in broken.json()["detail"]
         assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
-        assert session.engine.scenario.km_per_day == 480
+        assert session.engine.scenario.speed_kmh == 480
 
         denied = client.post(
             "/api/settings",
@@ -245,10 +245,10 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
 
         flagged = json.loads(json.dumps(body))
-        flagged["movement"]["km_per_day"] = True
+        flagged["movement"]["speed_kmh"] = True
         boolean = client.post("/api/settings", json=flagged)
         assert boolean.status_code == 422
-        assert "Километров в сутки" in boolean.json()["detail"]
+        assert "Скорость, км/ч" in boolean.json()["detail"]
         assert path.read_text(encoding="utf-8") == json.dumps(stored, ensure_ascii=False, indent=2) + "\n"
 
         wide = json.loads(json.dumps(body))
@@ -258,14 +258,14 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert "Общий лот" in too_wide.json()["detail"]
 
         client.app.state.session.reset()
-        assert client.app.state.session.engine.scenario.km_per_day == 480
+        assert client.app.state.session.engine.scenario.speed_kmh == 480
         assert {
             truck_id: truck.city for truck_id, truck in client.app.state.session.engine.trucks.items()
         } == homes
 
     fresh = LiveSession(tmp_path / "other.sqlite", seed=9, settings_path=path)
     try:
-        assert fresh.engine.scenario.km_per_day == 480
+        assert fresh.engine.scenario.speed_kmh == 480
         assert fresh.engine.scenario.policy.start_trucks == "home"
         assert fresh.pulse.window == timedelta(seconds=1800)
         assert fresh.system.journal_cap == 4

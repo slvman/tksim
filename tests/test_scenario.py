@@ -105,7 +105,7 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.speed.default_local == 60
     assert scenario.speed.default_panda == 300
     assert scenario.speed.local_only == {3600}
-    assert scenario.km_per_day == 600
+    assert scenario.speed_kmh == 70
     assert not hasattr(scenario, "load_hours")
     assert not hasattr(scenario, "unload_hours")
     assert scenario.empty_cost_factor == 0.8

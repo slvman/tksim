@@ -52,7 +52,7 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
             "dialog_cutoff_min": scenario.dialog_cutoff_min,
         },
         "movement": {
-            "km_per_day": scenario.km_per_day,
+            "speed_kmh": scenario.speed_kmh,
             "empty_cost_factor": scenario.empty_cost_factor,
         },
         "cargo": {

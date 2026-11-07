@@ -12,7 +12,7 @@ from typing import Any, cast
 
 from tksim.resources import resource_path
 from tksim.world.clock import SPEED_PRESETS, ensure_msk
-from tksim.world.movement import clock_seconds, day_length_seconds, in_work
+from tksim.world.movement import DEFAULT_TRUCK_SPEED_KMH, clock_seconds, day_length_seconds, in_work
 
 START_TRUCKS = ("random", "home")
 
@@ -169,7 +169,7 @@ class Scenario:
     day_start: time
     day_end: time
     dialog_cutoff_min: int
-    km_per_day: int
+    speed_kmh: int
     empty_cost_factor: float
 
     def city(self, sim_code: str) -> City:
@@ -256,7 +256,7 @@ def load_scenario(path: Path | None = None) -> Scenario:
         day_start=day_start,
         day_end=day_end,
         dialog_cutoff_min=dialog_cutoff_min,
-        km_per_day=_positive_int(raw["movement"]["km_per_day"], "movement.km_per_day"),
+        speed_kmh=_speed_kmh(raw),
         empty_cost_factor=_non_negative_float(raw["movement"]["empty_cost_factor"], "movement.empty_cost_factor"),
     )
 
@@ -589,6 +589,14 @@ def _non_negative_int(value: object, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ScenarioError(f"{label} must be an integer >= 0")
     return value
+
+
+def _speed_kmh(raw: dict[str, Any]) -> int:
+    """Нет ключа — 70 км/ч. Явное неположительное число отвергает сценарий."""
+    row = raw["movement"]
+    if "speed_kmh" not in row:
+        return DEFAULT_TRUCK_SPEED_KMH
+    return _positive_int(row["speed_kmh"], "movement.speed_kmh")
 
 
 def _positive_int(value: object, label: str) -> int:

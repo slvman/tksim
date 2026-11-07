@@ -1,4 +1,4 @@
-"""Длительность рейса: километры сценария за рабочие часы дня."""
+"""Длительность рейса: километры сценария на скорости машины, только рабочие часы."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ def travel_seconds(scenario: Scenario, origin: str, dest: str) -> int:
     if origin == dest:
         return 0
     km = scenario.lane(origin, dest).km
-    return movement_seconds(km, scenario.km_per_day, scenario.day_seconds)
+    return movement_seconds(km, scenario.speed_kmh)
 
 
 def arrive_at(scenario: Scenario, depart: datetime, origin: str, dest: str) -> datetime:

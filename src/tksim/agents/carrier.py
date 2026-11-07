@@ -649,7 +649,7 @@ class CarrierAgent:
         )
         context = (
             self.world._company(carrier_id),
-            scenario.km_per_day,
+            scenario.speed_kmh,
             scenario.cargo.expire_days,
             scenario.policy,
             scenario.day_start,

@@ -64,11 +64,10 @@ function summarizeDay() {
 }
 
 function summarizeMove() {
-  const day = dayLength();
-  const km = numberAt(form, "movement.km_per_day");
+  const speed = numberAt(form, "movement.speed_kmh");
   const empty = numberAt(form, "movement.empty_cost_factor");
   setSum("#sum-move", [
-    km != null && day ? ["", `${number(km / ((day.end - day.start) / 60), 1)} км/ч`, " в рабочие часы"] : null,
+    speed != null && speed > 0 ? ["", `${number(speed, 0)} км/ч`, " в рабочие часы"] : null,
     "погрузка и выгрузка мгновенны",
     empty != null ? ["порожний км — ", `${number(empty * 100, 1)} %`, " ₽/км ТК"] : null,
   ]);

@@ -52,7 +52,7 @@ def _offer(cargo: Cargo, offer_id: str, carrier_id: str, rate: float) -> dict:
 
 
 def test_workday_jump_replaces_the_night_skip(scenario: Scenario) -> None:
-    seconds = movement_seconds(600, scenario.km_per_day, scenario.day_seconds)
+    seconds = movement_seconds(700, scenario.speed_kmh)
     assert seconds == scenario.day_seconds == 10 * 3600
     arrival = add_movement(
         scenario.clock_start,

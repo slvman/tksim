@@ -388,7 +388,7 @@ class WorldEngine:
         if origin == dest:
             return 0
         km = self.scenario.lane(origin, dest).km
-        return movement_seconds(km, self.scenario.km_per_day, self.scenario.day_seconds)
+        return movement_seconds(km, self.scenario.speed_kmh)
 
     def _schedule(self, when: datetime, kind: str, truck_id: str, cargo_id: str) -> None:
         self._heap_n += 1
