@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from tksim.ledger import daily_fixed_rub
 from tksim.rates.provider import FixtureRateProvider
 from tksim.scenario import Scenario
+from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import Offer
 from tksim.web.app import create_app
@@ -22,6 +23,7 @@ from tksim.web.snapshot import build_snapshot
 from tksim.web.stats import FLEET_AHEAD, FLEET_BACK, _truck_order, build_stats
 from tksim.world.clock import MSK
 from tksim.world.engine import WorldEngine
+from tksim.world.movement import add_work
 
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
 STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
@@ -138,6 +140,7 @@ def test_fleet_window_and_utilization(ran: WorldSim) -> None:
     seen = set()
     for truck in fleet["trucks"]:
         assert 0.0 <= truck["utilization_pct"] <= 100.0
+        assert 0.0 <= truck["loaded_share_pct"] <= 100.0
         for trip in truck["trips"]:
             plan = ran.plans[trip["cargo_id"]]
             assert plan.truck_id == truck["id"]
@@ -163,6 +166,143 @@ def test_fleet_window_and_utilization(ran: WorldSim) -> None:
     assert any(truck["utilization_pct"] > 0 for truck in fleet["trucks"])
 
 
+def test_fleet_loading_counts_only_loaded_mileage(engine: WorldEngine) -> None:
+    """Загрузка растёт только от пробега с грузом. Простой и порожний её не поднимают.
+
+    Рядом «с грузом» = гружёные / (гружёные + порожние). Простой в эту долю не входит.
+    Нулевой пробег — 0%, без деления на ноль.
+    """
+    sim = _sim(engine)
+    scenario = engine.scenario
+    start = engine.clock.start
+    day = scenario.day_seconds
+    half = day // 2
+    quarter = day // 4
+    mid = add_work(start, half, day_start=scenario.day_start, day_end=scenario.day_end)
+    end = add_work(start, day, day_start=scenario.day_start, day_end=scenario.day_end)
+    later = add_work(end, half, day_start=scenario.day_start, day_end=scenario.day_end)
+    ids = sorted(engine.trucks)
+
+    def plan(truck_id: str, cargo_id: str, **overrides: object) -> None:
+        fields: dict[str, object] = dict(
+            cargo_id=cargo_id,
+            truck_id=truck_id,
+            origin_city="msk",
+            dest_city="kzn",
+            deadhead_km=0,
+            loaded_km=0,
+            depart_at=start,
+            arrive_pickup=start,
+            load_start=start,
+            load_end=start,
+            arrive_dest=start,
+            unload_end=start,
+        )
+        fields.update(overrides)
+        sim.plans[cargo_id] = TripPlan(**fields)  # type: ignore[arg-type]
+
+    # Половина дня с грузом, потом простой. Порожнего нет.
+    plan(ids[0], "C-HALF", loaded_km=400, arrive_dest=mid, unload_end=mid)
+    # Весь день с грузом.
+    plan(ids[1], "C-FULL", loaded_km=700, arrive_dest=end, unload_end=end)
+    # Весь день порожний, груза нет. Раньше бронь подняла бы загрузку до 100%.
+    plan(
+        ids[2],
+        "C-EMPTY",
+        deadhead_km=200,
+        arrive_pickup=end,
+        load_start=end,
+        load_end=end,
+        arrive_dest=end,
+        unload_end=end,
+    )
+    # Сначала порожний, потом столько же времени с грузом, сколько у C-HALF.
+    plan(
+        ids[3],
+        "C-MIX",
+        deadhead_km=100,
+        loaded_km=300,
+        arrive_pickup=mid,
+        load_start=mid,
+        load_end=mid,
+        arrive_dest=end,
+        unload_end=end,
+    )
+    # Простой до середины дня (ожидание погрузки), затем путь с грузом. Порожнего нет.
+    plan(
+        ids[4],
+        "C-WAIT",
+        loaded_km=250,
+        load_start=mid,
+        load_end=mid,
+        arrive_dest=end,
+        unload_end=end,
+    )
+    # Рейс ещё не начался: километры в плане есть, машина не ехала.
+    plan(
+        ids[5],
+        "C-FUTURE",
+        deadhead_km=80,
+        loaded_km=500,
+        depart_at=end,
+        arrive_pickup=later,
+        load_start=later,
+        load_end=later,
+        arrive_dest=add_work(later, half, day_start=scenario.day_start, day_end=scenario.day_end),
+        unload_end=add_work(later, half, day_start=scenario.day_start, day_end=scenario.day_end),
+    )
+    idle = ids[6]
+
+    def column(moment: object) -> dict[str, dict[str, float]]:
+        rows = build_stats(sim, moment)["fleet"]["trucks"]  # type: ignore[arg-type]
+        return {row["id"]: row for row in rows}
+
+    parked = column(start)
+    for truck_id in ids:
+        assert parked[truck_id]["utilization_pct"] == 0.0
+        assert parked[truck_id]["loaded_share_pct"] == 0.0
+
+    done = column(end)
+    assert done[ids[0]]["utilization_pct"] == pytest.approx(50.0)
+    assert done[ids[1]]["utilization_pct"] == pytest.approx(100.0)
+    assert done[ids[1]]["utilization_pct"] > done[ids[0]]["utilization_pct"] > done[idle]["utilization_pct"]
+    # Порожний и простой не поднимают загрузку выше такого же пробега с грузом.
+    assert done[ids[2]]["utilization_pct"] == 0.0
+    assert done[ids[3]]["utilization_pct"] == pytest.approx(done[ids[0]]["utilization_pct"])
+    assert done[ids[4]]["utilization_pct"] == pytest.approx(done[ids[0]]["utilization_pct"])
+    assert done[ids[5]]["utilization_pct"] == 0.0
+    assert done[idle]["utilization_pct"] == 0.0
+
+    def share(loaded: float, deadhead: float) -> float:
+        driven = loaded + deadhead
+        return 0.0 if driven == 0 else 100.0 * loaded / driven
+
+    assert done[ids[0]]["loaded_share_pct"] == pytest.approx(share(400, 0))
+    assert done[ids[1]]["loaded_share_pct"] == pytest.approx(share(700, 0))
+    assert done[ids[2]]["loaded_share_pct"] == pytest.approx(share(0, 200))
+    assert done[ids[3]]["loaded_share_pct"] == pytest.approx(share(300, 100))
+    # Простой до погрузки в долю не входит: знаменатель — только километры.
+    assert done[ids[4]]["loaded_share_pct"] == pytest.approx(share(250, 0))
+    assert done[ids[5]]["loaded_share_pct"] == 0.0
+    assert done[idle]["loaded_share_pct"] == 0.0
+
+    # Середина гружёного плеча: в долю попадает только уже пройденное, не весь план.
+    moment = add_work(start, half + quarter, day_start=scenario.day_start, day_end=scenario.day_end)
+    partial = column(moment)
+    assert partial[ids[3]]["loaded_share_pct"] == pytest.approx(share(150, 100))
+    assert partial[ids[3]]["utilization_pct"] == pytest.approx(100.0 * quarter / (half + quarter))
+    # Тот же гружёный кусок после простоя, не после порожнего: загрузка та же, доля — нет.
+    assert partial[ids[4]]["utilization_pct"] == pytest.approx(partial[ids[3]]["utilization_pct"])
+    assert partial[ids[4]]["loaded_share_pct"] == pytest.approx(share(125, 0))
+    assert partial[ids[2]]["utilization_pct"] == 0.0
+    assert partial[ids[2]]["loaded_share_pct"] == 0.0
+    # Дальше по часам машина C-HALF уже стоит: простой снижает загрузку, долю пробега не трогает.
+    assert done[ids[0]]["utilization_pct"] < partial[ids[0]]["utilization_pct"]
+    assert partial[ids[0]]["loaded_share_pct"] == pytest.approx(done[ids[0]]["loaded_share_pct"])
+    assert partial[idle]["loaded_share_pct"] == 0.0
+    assert partial[ids[5]]["loaded_share_pct"] == 0.0
+
+
 def test_truck_order_is_numeric() -> None:
     assert _truck_order("ТК1-9") < _truck_order("ТК1-10")
     assert _truck_order("Т") == ("Т", 0)
@@ -185,6 +325,9 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert stats_js.headers["cache-control"] == "no-cache"
     for name in ("renderStats", "renderCargoFunnel", "companyPlHtml", "fleetSvg", "renderReport"):
         assert f"function {name}(" in stats_js.text
+    assert 'class="ax">загрузка</text>' in stats_js.text
+    assert 'class="ax">с грузом</text>' in stats_js.text
+    assert "loaded_share_pct" in stats_js.text
     stats = state["stats"]
     assert stats["days"] and all(len(row["cum_rub"]) == len(stats["days"]) for row in stats["companies"])
     assert stats["offers"] == {} and stats["ratings"] == []
@@ -241,6 +384,6 @@ def test_utilization_counts_loaded_time_against_deadhead_and_idle(ran: WorldSim)
     assert summary.deadhead_time_share > 0.0
     loaded = deadhead = span = 0
     for truck in ran.engine.trucks.values():
-        truck_loaded, truck_deadhead, truck_span = ran.truck_time(truck)
+        truck_loaded, truck_deadhead, truck_span = ran.truck_time(truck.truck_id)
         loaded, deadhead, span = loaded + truck_loaded, deadhead + truck_deadhead, span + truck_span
     assert summary.utilization == loaded / span

@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from tksim.cargo.ladder import raise_ceiling_rub, unclaimed_max_raise_pct
 from tksim.ledger import daily_fixed_rub
+from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 from tksim.world.clock import MSK
+from tksim.world.movement import work_between
 
 # Окно диаграммы парка с запасом: страница рисует 3 дня назад и 2 вперёд от своих часов.
 FLEET_BACK = timedelta(days=4)
@@ -155,32 +158,55 @@ def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
     return rows
 
 
-def _ladder(sim: WorldSim) -> dict[str, int]:
-    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в потолок."""
+def _ladder(sim: WorldSim) -> dict[str, int | float]:
+    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в свой потолок."""
+    params = sim.engine.scenario.cargo
     climbing = 0
     ceiling = 0
     for cargo in sim.cargos.values():
         if cargo.state not in {"new", "searching"} or cargo.ladder is None or cargo.price_rub is None:
             continue
         climbing += 1
-        if cargo.price_rub >= cargo.ladder.ceiling_rub - 1:
+        cap_pct = unclaimed_max_raise_pct(
+            shared=cargo.shared,
+            owner_kind=sim._owner_kind(cargo),
+            carrier_pct=params.unclaimed_raise_max_carrier_pct,
+            group_pct=params.unclaimed_raise_max_group_pct,
+        )
+        cap = raise_ceiling_rub(cargo.ladder.average_rub, cap_pct)
+        if cargo.price_rub >= cap - 1:
             ceiling += 1
-    return {"live": climbing, "at_ceiling": ceiling}
+    return {
+        "live": climbing,
+        "at_ceiling": ceiling,
+        "max_raise_carrier_pct": params.unclaimed_raise_max_carrier_pct,
+        "max_raise_group_pct": params.unclaimed_raise_max_group_pct,
+    }
 
 
 def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
-    """Рейсы каждой машины в окне вокруг «сейчас» и её загрузка с начала прогона.
+    """Рейсы каждой машины в окне вокруг «сейчас», загрузка и доля гружёного пробега.
 
-    Загрузка — как в сводке прогона: рабочее время с грузом (погрузка — выгрузка) к рабочему времени
-    со старта; порожний подгон и простой — отдельными долями. Машина уже в городе погрузки выезжает
-    в начале погрузки: arrive_pickup у неё раньше depart_at.
+    Загрузка — рабочее время с грузом (от начала погрузки до конца выгрузки) к рабочему времени
+    со старта; порожний подгон и простой (в том числе ожидание погрузки) — отдельными долями,
+    втроём 100 %. Считает WorldSim.truck_time, как сводка прогона.
+    «С грузом» — уже пройденные гружёные километры к сумме гружёных и порожних.
+    Простой в эту долю не входит. Если машина ещё не ехала, доля 0.
+    Машина уже в городе погрузки выезжает в начале погрузки: arrive_pickup у неё раньше depart_at.
     """
     window_from = now - FLEET_BACK
     window_to = now + FLEET_AHEAD
+    scenario = sim.engine.scenario
+    start = sim.engine.clock.start
+    day_start, day_end = scenario.day_start, scenario.day_end
     trips: dict[str, list[dict[str, Any]]] = {}
+    mileage: dict[str, list[TripPlan]] = {}
     for cargo_id, plan in sim.plans.items():
         cargo = sim.cargos.get(cargo_id)
-        if cargo is None or cargo.state == "expired":
+        if cargo is not None and cargo.state == "expired":
+            continue
+        mileage.setdefault(plan.truck_id, []).append(plan)
+        if cargo is None:
             continue
         if plan.unload_end < window_from or plan.depart_at > window_to:
             continue
@@ -203,7 +229,17 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
         )
     trucks: list[dict[str, Any]] = []
     for truck in sim.engine.trucks.values():
-        loaded_s, deadhead_s, truck_span = sim.truck_time(truck)
+        loaded_s, deadhead_s, span = sim.truck_time(truck.truck_id, now)
+        loaded_km = 0.0
+        deadhead_km = 0.0
+        for plan in mileage.get(truck.truck_id, ()):
+            loaded_km += _driven_km(
+                plan.load_end, plan.arrive_dest, start, now, plan.loaded_km, day_start=day_start, day_end=day_end
+            )
+            deadhead_km += _driven_km(
+                plan.depart_at, plan.arrive_pickup, start, now, plan.deadhead_km, day_start=day_start, day_end=day_end
+            )
+        driven = loaded_km + deadhead_km
         rows = trips.get(truck.truck_id, [])
         rows.sort(key=lambda row: row["depart_at"])
         trucks.append(
@@ -212,14 +248,52 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
                 "company_id": truck.company_id,
                 "city": truck.city,
                 "state": truck.state,
-                "utilization_pct": 100.0 * loaded_s / truck_span if truck_span > 0 else 0.0,
-                "deadhead_time_pct": 100.0 * deadhead_s / truck_span if truck_span > 0 else 0.0,
-                "idle_pct": 100.0 * (truck_span - loaded_s - deadhead_s) / truck_span if truck_span > 0 else 0.0,
+                "utilization_pct": 100.0 * loaded_s / span if span > 0 else 0.0,
+                "deadhead_time_pct": 100.0 * deadhead_s / span if span > 0 else 0.0,
+                "idle_pct": 100.0 * (span - loaded_s - deadhead_s) / span if span > 0 else 0.0,
+                "loaded_share_pct": 100.0 * loaded_km / driven if driven > 0 else 0.0,
                 "trips": rows,
             }
         )
     trucks.sort(key=lambda row: (row["company_id"], _truck_order(row["id"])))
     return {"from": window_from.isoformat(), "to": window_to.isoformat(), "trucks": trucks}
+
+
+def _overlap_work(
+    start: datetime,
+    end: datetime,
+    left: datetime,
+    right: datetime,
+    *,
+    day_start: time,
+    day_end: time,
+) -> int:
+    """Рабочие секунды отрезка [start, end), попавшие в окно [left, right)."""
+    a = start if start > left else left
+    b = end if end < right else right
+    if b <= a:
+        return 0
+    return work_between(a, b, day_start=day_start, day_end=day_end)
+
+
+def _driven_km(
+    start: datetime,
+    end: datetime,
+    left: datetime,
+    right: datetime,
+    total_km: int,
+    *,
+    day_start: time,
+    day_end: time,
+) -> float:
+    """Километры плеча, уже пройденные к правому краю окна. Будущий путь не считается."""
+    if total_km <= 0:
+        return 0.0
+    whole = work_between(start, end, day_start=day_start, day_end=day_end)
+    part = _overlap_work(start, end, left, right, day_start=day_start, day_end=day_end)
+    if whole <= 0:
+        return float(total_km) if left <= start < right else 0.0
+    return total_km * part / whole
 
 
 def _truck_order(truck_id: str) -> tuple[str, int]:

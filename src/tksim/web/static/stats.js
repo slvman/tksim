@@ -226,7 +226,7 @@ function renderKpis() {
   ].join("");
 }
 
-/* ---------- состав грузов (вкладка «Грузы и рейсы») ---------- */
+/* ---------- состав грузов (вкладка «Грузы») ---------- */
 
 function renderCargoFunnel(cargo) {
   const box = document.querySelector("#cargo-stats");
@@ -248,7 +248,7 @@ function renderCargoFunnel(cargo) {
     <div class="funnel-legend">${legend}</div>`;
 }
 
-/* ---------- рейсы (вкладка «Грузы и рейсы») ---------- */
+/* ---------- рейсы (вкладка «Рейсы») ---------- */
 
 // Этапы по ходу рейса; подписи — те же, что в таблицах рейсов (TRIP_STAGE_RU в app.js).
 const TRIP_STAGE_BAR = [
@@ -374,18 +374,18 @@ function tripCarrierTable(trips) {
       return `<tr>
         <th><i class="sw round" style="background:${color}"></i>${esc(row.id)}</th>
         <td class="num">${absNum(row.active)} · ${absNum(row.completed)}</td>
-        <td data-tip="${esc(kmTip)}"><span class="ts-km"><i style="width:${loadedW.toFixed(1)}%;background:${color}"></i><i class="is-empty" style="width:${emptyW.toFixed(1)}%;--c:${color}"></i></span><span class="ts-km-n">${absNum(km)}</span><span class="t-mu">${pctText(row.empty_share_pct)}</span></td>
-        <td><span class="ts-util">${timeShareBar(row.utilization_pct, row.deadhead_time_pct, color)}</span><span class="ts-km-n">${pctText(row.utilization_pct)}</span></td>
+        <td class="num ts-bar-cell" data-tip="${esc(kmTip)}">${absNum(km)}<span class="t-mu">${pctText(row.empty_share_pct)}</span><span class="ts-km"><i style="width:${loadedW.toFixed(1)}%;background:${color}"></i><i class="is-empty" style="width:${emptyW.toFixed(1)}%;--c:${color}"></i></span></td>
+        <td class="num ts-bar-cell">${pctText(row.utilization_pct)}<span class="ts-util">${timeShareBar(row.utilization_pct, row.deadhead_time_pct, color)}</span></td>
         <td class="num" data-tip="${esc(profitTip)}">${signedSpan(row.profit_rub, signedMoney(row.profit_rub))}</td>
         <td class="num">${marginText(row.margin_pct)}</td>
         <td class="num">${absNum(row.rounds)}</td>
       </tr>`;
     })
     .join("");
-  return `<table class="ts-table ts-carriers">
-    <thead><tr><th>ТК</th><th class="num">в деле · заверш.</th><th>пробег, км · доля порожнего</th><th>загрузка</th><th class="num">прибыль, ₽</th><th class="num">маржа</th><th class="num">круги</th></tr></thead>
+  return `<div class="ts-scroll"><table class="ts-table ts-carriers">
+    <thead><tr><th>ТК</th><th class="num">в деле · заверш.</th><th class="num">пробег, км · доля порожнего</th><th class="num">загрузка</th><th class="num">прибыль, ₽</th><th class="num">маржа</th><th class="num">круги</th></tr></thead>
     <tbody>${body}</tbody>
-  </table>`;
+  </table></div>`;
 }
 
 function renderTripStats(trips) {
@@ -396,12 +396,18 @@ function renderTripStats(trips) {
   box.innerHTML = `
     ${tripStageBar(trips)}
     ${tripTiles(trips)}
-    <h3>Деньги рейсов</h3>
-    ${tripMoneyTable(trips)}
-    <h3>Маржа ТК: круг и одиночный рейс</h3>
-    ${tripRoundCompare(trips)}
-    <h3>По ТК</h3>
-    ${tripCarrierTable(trips)}`;
+    <div class="ts-cols">
+      <div>
+        <h3>Деньги рейсов</h3>
+        ${tripMoneyTable(trips)}
+        <h3>Маржа ТК: круг и одиночный рейс</h3>
+        ${tripRoundCompare(trips)}
+      </div>
+      <div>
+        <h3>По ТК</h3>
+        ${tripCarrierTable(trips)}
+      </div>
+    </div>`;
 }
 
 /* ---------- итог в карточке компании ---------- */
@@ -606,7 +612,12 @@ function fleetSvg(w, fleet, now) {
   const groupGap = rowH >= 13 ? 5 : 3;
   const fontStyle = rowH >= 13 ? (rowH >= 20 ? ' style="font-size:12px"' : "") : ` style="font-size:${rowH - 0.5}px"`;
   const labelW = 50;
-  const utilW = 62;
+  // Справа две колонки: «загрузка» (полоса и процент к возможному пробегу) и «с грузом» (доля в уже пройденном).
+  const barW = 22;
+  const pctW = 32;
+  const pctGap = 4;
+  const colGap = 12;
+  const shareW = 56;
   const carriers = state.companies.filter((company) => company.kind === "carrier").map((company) => company.id);
   const order = new Map(carriers.map((id, i) => [id, i]));
   const trucks = [...fleet.trucks].sort((a, b) => (order.get(a.company_id) ?? 99) - (order.get(b.company_id) ?? 99));
@@ -621,7 +632,10 @@ function fleetSvg(w, fleet, now) {
   }
   const h = y + 4;
   const x0 = labelW;
-  const x1 = w - utilW - 8;
+  const shareRight = w - 2;
+  const utilRight = shareRight - shareW - colGap;
+  const utilBarX = utilRight - pctW - pctGap - barW;
+  const x1 = utilBarX - 8;
   const X = (t) => x0 + ((t - from) / (to - from)) * (x1 - x0);
   const startSec = typeof dayStartSec === "number" ? dayStartSec : 8 * 3600;
   const endSec = typeof dayEndSec === "number" ? dayEndSec : 18 * 3600;
@@ -679,18 +693,21 @@ function fleetSvg(w, fleet, now) {
     const util = Math.max(0, Math.min(100, truck.utilization_pct || 0));
     const dead = Math.max(0, Math.min(100 - util, truck.deadhead_time_pct || 0));
     const idle = Math.max(0, 100 - util - dead);
-    const bw = utilW - 30;
-    const ux = w - utilW;
+    const share = Math.max(0, Math.min(100, truck.loaded_share_pct || 0));
     const barY = f1(rowY + rowH * 0.3);
     const barH = f1(Math.min(rowH * 0.4, 10));
-    const utilTip = `<b>${esc(truck.id)}</b>: с грузом ${pctText(util)} рабочего времени с начала прогона<br>порожний подгон ${pctText(dead)} · простой ${pctText(idle)}`;
+    const textY = f1(rowY + rowH / 2 + 4);
+    const utilTip = `<b>${esc(truck.id)}</b>: пробег с грузом ${pctText(util)} рабочего времени с начала прогона<br>порожний подгон ${pctText(dead)} · простой ${pctText(idle)}`;
     s += `<g data-tip="${esc(utilTip)}">`;
-    s += `<rect x="${ux}" y="${barY}" width="${bw}" height="${barH}" rx="2" fill="${CH.track}"/>`;
-    s += `<rect x="${f1(ux + (bw * util) / 100)}" y="${barY}" width="${f1((bw * dead) / 100)}" height="${barH}" fill="${hatch}"/>`;
-    s += `<rect x="${ux}" y="${barY}" width="${f1((bw * util) / 100)}" height="${barH}" rx="2" fill="${CH.amber}"/>`;
-    s += `<text x="${w - 2}" y="${f1(rowY + rowH / 2 + 4)}" text-anchor="end" class="lb"${fontStyle}>${Math.round(util)}%</text></g>`;
+    s += `<rect x="${utilBarX}" y="${barY}" width="${barW}" height="${barH}" rx="2" fill="${CH.track}"/>`;
+    s += `<rect x="${f1(utilBarX + (barW * util) / 100)}" y="${barY}" width="${f1((barW * dead) / 100)}" height="${barH}" fill="${hatch}"/>`;
+    s += `<rect x="${utilBarX}" y="${barY}" width="${f1((barW * util) / 100)}" height="${barH}" rx="2" fill="${CH.amber}"/>`;
+    s += `<text x="${utilRight}" y="${textY}" text-anchor="end" class="lb"${fontStyle}>${Math.round(util)}%</text></g>`;
+    s += `<g data-tip="${esc(`<b>${esc(truck.id)}</b>: гружёные ${pctText(share)} пробега. Порожний входит, простой нет.`)}">`;
+    s += `<text x="${shareRight}" y="${textY}" text-anchor="end" class="lb"${fontStyle}>${Math.round(share)}%</text></g>`;
   }
-  s += `<text x="${w - 2}" y="${top - 6}" text-anchor="end" class="ax">загрузка</text>`;
+  s += `<text x="${utilRight}" y="${top - 6}" text-anchor="end" class="ax">загрузка</text>`;
+  s += `<text x="${shareRight}" y="${top - 6}" text-anchor="end" class="ax">с грузом</text>`;
   const xn = X(now);
   s += `<line x1="${f1(xn)}" x2="${f1(xn)}" y1="${top - 4}" y2="${h}" stroke="${CH.amber}" stroke-width="2"/>`;
   const stamp = when(new Date(now).toISOString()).slice(-5);
@@ -863,7 +880,13 @@ function directionsNote() {
   const ladder = state.stats.ladder || { live: 0, at_ceiling: 0 };
   const parts = [];
   if (deltas.length) parts.push(`Живые грузы со ставкой: в среднем <b>${signedPct(sum(deltas) / deltas.length)}</b> к ATI по ${deltas.length}.`);
-  if (ladder.live) parts.push(`На потолке лестницы (+40 % к ATI) уже <b>${ladder.at_ceiling} из ${ladder.live}</b>: ставку поднимать некуда, а машины нет.`);
+  if (ladder.live) {
+    const carrier = Number(ladder.max_raise_carrier_pct);
+    const group = Number(ladder.max_raise_group_pct);
+    const carrierText = pctText(Number.isFinite(carrier) ? carrier : 20, Number.isInteger(carrier) ? 0 : 1);
+    const groupText = pctText(Number.isFinite(group) ? group : 40, Number.isInteger(group) ? 0 : 1);
+    parts.push(`На потолке лестницы (прямой груз ТК +${carrierText} к ATI, экспедитор и группа +${groupText}) уже <b>${ladder.at_ceiling} из ${ladder.live}</b>: ставку поднимать некуда, а машины нет.`);
+  }
   return parts.join(" ");
 }
 

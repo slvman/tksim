@@ -84,8 +84,8 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
 
     До сделки все машины ТК2 стоят в Волгограде: к грузу из Москвы входит порожний подгон.
     После рейса Казань → Москва эта машина забирает груз из Москвы без порожнего, и круг
-    с уже взятым плечом опускает её встречную ниже обычного порога. Остальные машины порожний
-    по-прежнему платят.
+    с уже взятым плечом опускает её встречную до себестоимости, но не ниже. Остальные машины
+    порожний по-прежнему платят.
     """
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
@@ -114,12 +114,12 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
     partner = sim._trip_cost(back, "ТК2", plan.deadhead_km)
     circle = minimum_combined_rate(back_rate, loaded, partner)
     solo = minimum_rate(loaded, 13)
-    assert circle < solo < before
-    assert sim._min_rate("ТК2", cargo) == circle
+    assert circle < loaded < solo < before
+    assert sim._min_rate("ТК2", cargo) == loaded
     plans = sim._ranked_plans("ТК2", cargo)
-    at_pair = sim._rate_plans("ТК2", cargo, circle, plans)
-    assert [item.truck_id for item in at_pair] == [truck.truck_id]
-    assert sim._rate_plans("ТК2", cargo, circle - 1, plans) == []
+    assert sim._rate_plans("ТК2", cargo, circle, plans) == []
+    at_cost = sim._rate_plans("ТК2", cargo, loaded, plans)
+    assert [item.truck_id for item in at_cost] == [truck.truck_id]
     assert truck.truck_id in [item.truck_id for item in sim._rate_plans("ТК2", cargo, solo, plans)]
     idle_plan = next(item for item in plans if item.truck_id != truck.truck_id)
     idle_rate = minimum_rate(sim._trip_cost(cargo, "ТК2", idle_plan.deadhead_km), 10)

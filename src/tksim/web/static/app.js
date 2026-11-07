@@ -1122,7 +1122,7 @@ function freightTripRow(trip, listId) {
   return tr;
 }
 
-const DASH_VIEWS = { map: "#view-map", log: "#view-log", freight: "#view-freight", report: "#view-report" };
+const DASH_VIEWS = { map: "#view-map", log: "#view-log", cargo: "#view-cargo", freight: "#view-freight", report: "#view-report" };
 
 function selectDash(name) {
   const pick = DASH_VIEWS[name] ? name : "map";

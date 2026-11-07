@@ -916,6 +916,9 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 /* ---------- Статистика рейсов ---------- */
 .trip-stats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-variant-numeric: tabular-nums; }
 .trip-stats h3 { margin: 6px 0 0; }
+/* Панель на всю ширину: деньги и «По ТК» рядом, на узком экране — друг под другом. */
+.ts-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 8px 24px; align-items: start; }
+.ts-cols > div { display: grid; gap: 8px; min-width: 0; }
 .trip-stats .funnel-legend { margin-top: 0; }
 .ts-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .ts-tiles .kpi { background: transparent; }
@@ -935,22 +938,25 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 .trip-stats .is-neg { color: var(--loss); }
 .ts-carriers tbody th { color: var(--text); }
 .ts-carriers .sw { margin-right: 6px; }
+/* Узкая колонка «Рейсы»: полосы под числами, а не рядом, чтобы таблица не шире панели; совсем узко — прокрутка. */
+.ts-scroll { overflow-x: auto; }
+.ts-carriers tbody td { vertical-align: top; }
+.ts-bar-cell { padding-bottom: 5px; }
 .ts-km,
 .ts-util {
-  display: inline-flex;
-  width: 64px;
-  height: 8px;
-  vertical-align: middle;
+  display: flex;
+  width: 100%;
+  height: 4px;
+  margin-top: 3px;
   border-radius: 2px;
   background: var(--panel-2);
   overflow: hidden;
 }
 .ts-km i { display: block; height: 100%; }
 .ts-km i.is-empty {
-  background: repeating-linear-gradient(135deg, var(--c) 0 2px, color-mix(in srgb, var(--c) 22%, transparent) 2px 5px);
+  background: repeating-linear-gradient(135deg, var(--c) 0 2px, color-mix(in srgb, var(--c) 22%, transparent) 2px 4px);
 }
-.ts-util .meter { width: 100%; height: 100%; margin: 0; }
-.ts-km-n { margin-left: 5px; }
+.ts-util .meter { width: 100%; height: 100%; margin: 0; border-radius: 2px; }
 .ts-cmp { display: grid; gap: 4px; }
 .ts-cmp-row { display: grid; grid-template-columns: 70px minmax(60px, 120px) minmax(0, 1fr); align-items: center; gap: 8px; }
 .ts-cmp-name { color: var(--muted); }
@@ -1216,7 +1222,7 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 #fleet .fleet-trip { cursor: pointer; }
 #fleet .fleet-trip:hover rect { stroke: var(--text); stroke-width: 1; }
 
-/* ---------- Состав грузов («Грузы и рейсы») ---------- */
+/* ---------- Состав грузов («Грузы») ---------- */
 .funnel-head {
   margin-bottom: 6px;
   color: var(--muted);

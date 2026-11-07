@@ -1,4 +1,4 @@
-"""Вкладка «Грузы и рейсы»: доли направлений прогона, живые грузы и три списка рейсов."""
+"""Вкладки «Грузы» и «Рейсы»: доли направлений прогона, живые грузы и три списка рейсов."""
 
 from __future__ import annotations
 
@@ -321,7 +321,7 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
 
     going = board["in_transit_rows"][0]
     assert going["phase"] == "in_transit"
-    # Точки плана для полосы хода рейса на вкладке «Грузы и рейсы».
+    # Точки плана для полосы хода рейса на вкладке «Рейсы».
     assert going["from_city"] == "vlg"
     assert going["loaded_km"] == 820
     assert going["deadhead_km"] == 0
@@ -511,7 +511,16 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'id="view-map"' in page
         assert 'id="view-freight"' in page
         assert 'id="tab-freight"' in page
-        assert "Грузы и рейсы" in page
+        assert 'id="view-cargo"' in page
+        assert 'id="tab-cargo"' in page
+        assert 'cargo: "#view-cargo"' in js
+        assert "Грузы и рейсы" not in page
+        # Грузы — своя вкладка; «Рейсы» на вкладке рейсов на всю ширину.
+        cargo_view = page[page.index('id="view-cargo"') : page.index('id="view-freight"')]
+        freight_view = page[page.index('id="view-freight"') : page.index('id="view-report"')]
+        assert 'id="panel-cargo-stats"' in cargo_view and 'id="panel-live-cargos"' in cargo_view
+        assert 'id="panel-cargo-stats"' not in freight_view and 'id="panel-live-cargos"' not in freight_view
+        assert '<section class="panel wide" id="panel-trip-stats">' in freight_view
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
         live_head = page[page.index('id="live-cargos"') : page.index('id="trips-transit"')]
         assert "<th>Статус</th>" in live_head

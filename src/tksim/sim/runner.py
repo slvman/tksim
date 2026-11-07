@@ -7,6 +7,7 @@ Panda и UI сюда не входят. Субподряд ТК→ТК не со
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from heapq import heappop, heappush
 from typing import Any
@@ -17,6 +18,7 @@ from tksim.agents.forwarder import ForwarderAgent
 from tksim.agents.rules import deadline_seconds
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
+from tksim.cargo.ladder import raise_ceiling_rub, raise_step_pct, unclaimed_max_raise_pct
 from tksim.cargo.model import Cargo, Claim
 from tksim.ledger import LedgerEntry, ProfitLine, daily_fixed_rub, deal_profit_lines
 from tksim.money import rubles
@@ -54,6 +56,14 @@ __all__ = [
     "_money",
     "_when",
 ]
+
+
+@dataclass
+class _LadderProgress:
+    step_pct: float
+    base_rub: float
+    steps: int = 0
+    base_step: int = 0
 
 
 class WorldSim:
@@ -104,6 +114,8 @@ class WorldSim:
         # Срок годности и следующий шаг лестницы. Иначе каждый тик заново считает рабочие часы по всем грузам.
         self._expire_at: dict[str, datetime] = {}
         self._ladder_due: dict[str, datetime] = {}
+        # Пройденные ступени живут отдельно от очереди событий, которую забирает журнал.
+        self._ladder_progress: dict[str, _LadderProgress] = {}
         self._schedule_stamp: tuple[object, ...] | None = None
         # Живые ставки опросов. Круг читает их пачкой; номер растёт при смене опроса.
         self._offer_epoch = 0
@@ -203,7 +215,7 @@ class WorldSim:
         moved = loaded + empty
         loaded_s = deadhead_s = span = 0
         for truck in self.engine.trucks.values():
-            truck_loaded, truck_deadhead, truck_span = self.truck_time(truck)
+            truck_loaded, truck_deadhead, truck_span = self.truck_time(truck.truck_id)
             loaded_s += truck_loaded
             deadhead_s += truck_deadhead
             span += truck_span
@@ -350,49 +362,70 @@ class WorldSim:
         cargo.state = state
         self._mark_cargo(cargo, when)
 
+    def _owner_kind(self, cargo: Cargo) -> str | None:
+        if cargo.owner_company_id is None:
+            return None
+        try:
+            return self.engine.scenario.find_company(cargo.owner_company_id).kind
+        except KeyError:
+            return None
+
+    def _unclaimed_limits(self, cargo: Cargo) -> tuple[float, float]:
+        """Процент шага и потолок в рублях. Прямой груз ТК и остальные — разные потолки."""
+        ladder = cargo.ladder
+        if ladder is None:
+            return 0.0, 0.0
+        params = self.engine.scenario.cargo
+        step = raise_step_pct(ladder.step_pct, params.unclaimed_raise_pct)
+        cap = unclaimed_max_raise_pct(
+            shared=cargo.shared,
+            owner_kind=self._owner_kind(cargo),
+            carrier_pct=params.unclaimed_raise_max_carrier_pct,
+            group_pct=params.unclaimed_raise_max_group_pct,
+        )
+        ceiling = raise_ceiling_rub(ladder.average_rub, cap)
+        return step, float(ceiling)
+
     def _apply_ladder(self, cargo: Cargo, hours: int, *, now: datetime) -> None:
-        """Записать ступень лестницы. Время обновления — момент последнего реального роста ставки."""
+        """Пройти только новые ступени; смена процента не пересчитывает прошлую цену."""
         ladder = cargo.ladder
         if ladder is None:
             return
-        previous = cargo.price_rub
-        self._record_price_steps(cargo, hours)
-        price = ladder.price_after(hours)
-        cargo.price_rub = price
-        changed = previous is None or round(float(price), 2) != round(float(previous), 2)
-        if not changed:
-            return
-        stamped = [item.sim_at for item in self.price_raises if item.cargo_id == cargo.cargo_id]
-        self._mark_cargo(cargo, stamped[-1] if stamped else now)
-
-    def _record_price_steps(self, cargo: Cargo, hours: int) -> None:
-        """Каждый шаг лестницы, где ставка реально выросла, — отдельное событие журнала."""
-        ladder = cargo.ladder
-        old = cargo.price_rub
-        if ladder is None or ladder.step_pct <= 0 or old is None or hours <= 0:
-            return
-        if old >= ladder.ceiling_rub - 1e-6:
-            return
-        step = ladder.average_rub * (ladder.step_pct / 100)
-        if step <= 0:
-            return
-        prev_h = int(round((old - ladder.start_rub) / step))
-        if prev_h < 0:
-            prev_h = 0
-        step_hours = self.engine.scenario.cargo.ladder_step_hours
-        for hour in range(prev_h + 1, hours + 1):
-            previous = ladder.price_after(hour - 1)
-            price = ladder.price_after(hour)
-            if round(price, 2) <= round(previous, 2):
+        step_pct, ceiling = self._unclaimed_limits(cargo)
+        progress = self._ladder_progress.get(cargo.cargo_id)
+        if progress is None:
+            progress = _LadderProgress(step_pct=step_pct, base_rub=ladder.start_rub)
+            self._ladder_progress[cargo.cargo_id] = progress
+        if cargo.price_rub is None:
+            cargo.price_rub = ladder.start_rub
+            self._mark_cargo(cargo, now)
+        if progress.step_pct != step_pct:
+            progress.base_step = progress.steps
+            progress.base_rub = cargo.price_rub
+            progress.step_pct = step_pct
+        step_rub = ladder.average_rub * (step_pct / 100)
+        for hour in range(progress.steps + 1, hours + 1):
+            previous = cargo.price_rub
+            # Округляем накопленный рост, как price_after, а не каждый рублёвый шаг отдельно.
+            grown = progress.base_rub + step_rub * (hour - progress.base_step)
+            price = max(previous, min(rubles(grown), ceiling))
+            progress.steps = hour  # Нулевой шаг и время у потолка тоже уже пройдены.
+            if price >= ceiling:
+                progress.base_step = hour
+                progress.base_rub = price
+            cargo.price_rub = price
+            if price <= previous:
                 continue
+            moment = self._later(cargo.created_at, hour * self._ladder_step_seconds())
             self.price_raises.append(
                 PriceRaise(
                     cargo_id=cargo.cargo_id,
                     previous_rub=previous,
                     price_rub=price,
-                    sim_at=self._later(cargo.created_at, hour * step_hours * 3600),
+                    sim_at=moment,
                 )
             )
+            self._mark_cargo(cargo, moment)
 
     def _city_name(self, code: str) -> str:
         try:
@@ -1084,6 +1117,15 @@ class WorldSim:
         stamp = self._schedule_stamp_now()
         if stamp == self._schedule_stamp:
             return
+        old_stamp = self._schedule_stamp
+        if old_stamp is not None and (stamp[:3] != old_stamp[:3] or stamp[4] != old_stamp[4]):
+            # При новом расписании номера прошлых ступеней имеют другой смысл.
+            for cargo in self.cargos.values():
+                progress = self._ladder_progress.get(cargo.cargo_id)
+                if progress is not None and cargo.price_rub is not None:
+                    steps = self._elapsed(cargo.created_at, self.engine.clock.now) // self._ladder_step_seconds()
+                    progress.steps = progress.base_step = steps
+                    progress.base_rub = cargo.price_rub
         self._expire_at.clear()
         self._ladder_due.clear()
         self._schedule_stamp = stamp
@@ -1154,15 +1196,15 @@ class WorldSim:
                 negotiation.next_round_at = morning
         self._dirty = True
 
-    def truck_time(self, truck: TruckRuntime) -> tuple[int, int, int]:
-        """Рабочие секунды машины со старта прогона: с грузом, порожним подгоном и всего.
+    def truck_time(self, truck_id: str, now: datetime | None = None) -> tuple[int, int, int]:
+        """Рабочие секунды машины со старта прогона до now: с грузом, порожним подгоном и всего.
 
-        С грузом — от начала погрузки до конца выгрузки рейса; подгон — от выезда до прибытия
-        к погрузке (у машины, уже стоящей в городе погрузки, его нет). Остальное — простой,
-        в том числе ожидание погрузки на месте. Считаются только брони машины: снятые рейсы не входят.
+        С грузом — от начала погрузки до конца выгрузки; подгон — от выезда до прибытия к погрузке
+        (у машины, уже стоящей в городе погрузки, его нет). Остальное — простой, в том числе
+        ожидание погрузки на месте. Рейсы снятых грузов не входят, будущий путь — тоже.
         """
         start = self.engine.clock.start
-        end = self.engine.clock.now
+        end = self.engine.clock.now if now is None else now
         span = self._elapsed(start, end) if end > start else 0
 
         def clipped(left: datetime, right: datetime) -> int:
@@ -1171,10 +1213,11 @@ class WorldSim:
             return self._elapsed(left, right) if right > left else 0
 
         loaded = deadhead = 0
-        for binding in truck.bindings:
-            plan = self.plans.get(binding.cargo_id)
-            if plan is None or plan.truck_id != truck.truck_id:
-                loaded += clipped(binding.start, binding.end)
+        for plan in self.plans.values():
+            if plan.truck_id != truck_id:
+                continue
+            cargo = self.cargos.get(plan.cargo_id)
+            if cargo is not None and cargo.state == "expired":
                 continue
             loaded += clipped(plan.load_start, plan.unload_end)
             if plan.arrive_pickup > plan.depart_at:

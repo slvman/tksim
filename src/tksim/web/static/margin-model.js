@@ -78,6 +78,15 @@
     return (rateA + rateB) * 100 > total * (100 + thresholdPct);
   }
 
+  function legCoversCost(rate, cost) {
+    return rate + 1e-6 >= cost;
+  }
+
+  function roundPairAllowed(rateA, rateB, costA, costB, thresholdPct = 5.0) {
+    if (!legCoversCost(rateA, costA) || !legCoversCost(rateB, costB)) return false;
+    return combinedMarginClears(rateA, rateB, costA, costB, thresholdPct);
+  }
+
   function minimumCombinedRate(partnerRate, cost, partnerCost, thresholdPct = 5.0) {
     const need = (cost + partnerCost) * (100 + thresholdPct) - partnerRate * 100;
     if (need <= 0) return 0;
@@ -381,6 +390,7 @@
     passesMargin,
     minimumRate,
     combinedMarginClears,
+    roundPairAllowed,
     minimumCombinedRate,
     makeLadder,
     ladderPrice,

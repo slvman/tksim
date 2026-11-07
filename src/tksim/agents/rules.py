@@ -126,11 +126,36 @@ def combined_margin_clears(
 
     Общая маржа = (ставка₁ + ставка₂ − себестоимость₁ − себестоимость₂) / (себестоимость₁ + себестоимость₂).
     Порог по умолчанию 5 %. Ровно порог не проходит. Обычный порог каждого плеча здесь не проверяется.
+    Убыточное плечо эта функция не отсекает: это делает ``round_pair_allowed``.
     """
     total_cost = cost_a + cost_b
     if total_cost <= 0:
         return False
     return (rate_a + rate_b) * 100 > total_cost * (100 + threshold_pct)
+
+
+def leg_covers_cost(rate: float, cost: float) -> bool:
+    """Плечо не убыточно: ставка не ниже своей себестоимости."""
+    return rate + 1e-6 >= cost
+
+
+def round_pair_allowed(
+    rate_a: float,
+    rate_b: float,
+    cost_a: float,
+    cost_b: float,
+    *,
+    threshold_pct: float = ROUND_COMBINED_MARGIN_PCT,
+) -> bool:
+    """Круг: общая маржа строго выше порога, и ни одно плечо не ниже своей себестоимости.
+
+    Рейс, который сам в плюсе, не дополняется убыточным. Из города разгрузки
+    машина ищет следующий груз или новый круг. Плечо может быть ниже порога
+    своей машины, если свою себестоимость оно покрывает.
+    """
+    if not leg_covers_cost(rate_a, cost_a) or not leg_covers_cost(rate_b, cost_b):
+        return False
+    return combined_margin_clears(rate_a, rate_b, cost_a, cost_b, threshold_pct=threshold_pct)
 
 
 def minimum_combined_rate(
