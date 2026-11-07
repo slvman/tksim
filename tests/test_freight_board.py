@@ -427,7 +427,9 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "function loadDays(" in fmt
         assert "function day(" in fmt
         assert "showPane" not in js
-        assert "tab-journal" not in js
+        assert 'id="tab-log"' in page
+        assert 'data-dash="log"' in page
+        assert 'id="view-log"' in page
         state = client.get("/api/state").json()
         assert "freight" in state
         assert state["freight"]["live"] == []

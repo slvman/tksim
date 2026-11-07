@@ -17,9 +17,11 @@ const filterType = document.querySelector("#filter-type");
 const cargoList = document.querySelector("#cargo-list");
 const tripList = document.querySelector("#trip-list");
 const dialogsEl = document.querySelector("#dialogs");
+const dialogSearch = document.querySelector("#dialog-search");
 const dialogCompany = document.querySelector("#dialog-company");
 const dialogCargo = document.querySelector("#dialog-cargo");
 const dialogCargos = document.querySelector("#dialog-cargos");
+const dialogStatus = document.querySelector("#dialog-status");
 const dialog = document.querySelector("#event-dialog");
 const eventTitle = document.querySelector("#event-title");
 const eventTime = document.querySelector("#event-time");
@@ -1094,7 +1096,7 @@ function freightTripItem(trip, listId) {
   return item;
 }
 
-const DASH_VIEWS = { map: "#view-map", freight: "#view-freight", report: "#view-report" };
+const DASH_VIEWS = { map: "#view-map", log: "#view-log", freight: "#view-freight", report: "#view-report" };
 
 function selectDash(name) {
   const pick = DASH_VIEWS[name] ? name : "map";
@@ -1321,11 +1323,12 @@ function fillSelect(select, blankLabel, pairs) {
 }
 
 async function loadDialogs() {
-  const params = new URLSearchParams({ with_deal: "true" });
+  const params = new URLSearchParams();
   if (dialogCompany.value) params.set("company", dialogCompany.value);
   const cargo = dialogCargo.value.trim().toUpperCase();
   if (cargo) params.set("cargo", cargo);
-  const response = await api(`/api/dialogs?${params}`);
+  const query = params.toString();
+  const response = await api(`/api/dialogs${query ? `?${query}` : ""}`);
   if (!response || !response.ok) return;
   dialogRows = await response.json();
   renderDialogs();
@@ -1338,23 +1341,51 @@ async function loadDialogs() {
   }
 }
 
+/** Клиентский отбор поверх ответа API: поиск и статус. Компания/груз — на сервере. */
+function visibleDialogs() {
+  const q = (dialogSearch.value || "").trim().toLowerCase();
+  const st = dialogStatus.value || "";
+  return dialogRows.filter((row) => {
+    if (st === "open" && !row.open) return false;
+    if (st === "closed" && row.open) return false;
+    if (!q) return true;
+    const hay = [
+      row.id,
+      row.title,
+      row.cargo_id,
+      row.forwarder_id,
+      row.carrier_id,
+      row.status,
+      row.last_type,
+      row.deal_id,
+      row.deal_kind,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+}
+
 function renderDialogs() {
-  if (unchanged("dialogs", dialogRows)) return;
+  const rows = visibleDialogs();
+  if (unchanged("dialogs", { rows, q: dialogSearch.value, st: dialogStatus.value })) return;
   replaceRows(
     dialogsEl,
-    dialogRows.map((row) => {
+    rows.map((row) => {
       const at = row.sim_at ? when(row.sim_at) : "—";
+      const deal = row.has_deal ? " · сделка" : "";
       return rowLink(
         String(row.id),
         entityHref("dialog", row.id),
-        () => openThread(row.id, { getIds: () => dialogRows.map((item) => item.id) }),
-        `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id}`,
+        () => openThread(row.id, { getIds: () => visibleDialogs().map((item) => item.id) }),
+        `${at} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status}${deal}`,
       );
     }),
   );
-  if (!dialogRows.length) {
+  if (!rows.length) {
     const empty = document.createElement("li");
-    empty.textContent = "Нет диалогов со сделкой";
+    empty.textContent = dialogRows.length ? "Нет диалогов по фильтру" : "Нет диалогов";
     dialogsEl.append(empty);
   }
   if (typeof threadPager !== "undefined" && typeof threadDialog !== "undefined" && threadDialog.open) threadPager.sync();
@@ -1706,6 +1737,8 @@ document.querySelector("#reset-confirm").addEventListener("click", async () => {
   journalRows = [];
   dialogRows = [];
   dialogCargo.value = "";
+  if (dialogSearch) dialogSearch.value = "";
+  if (dialogStatus) dialogStatus.value = "";
   openThreadId = null;
   openCargoId = null;
   openEventId = null;
@@ -1764,6 +1797,11 @@ filterCompany.addEventListener("change", () => eventsSoon(true));
 filterType.addEventListener("change", () => eventsSoon(true));
 dialogCompany.addEventListener("change", () => dialogsSoon(true));
 dialogCargo.addEventListener("change", () => dialogsSoon(true));
+dialogCargo.addEventListener("input", () => {
+  if (!dialogCargo.value.trim()) dialogsSoon(true);
+});
+dialogSearch.addEventListener("input", () => renderDialogs());
+dialogStatus.addEventListener("change", () => renderDialogs());
 const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
   getIds: () => cargoBrowseIds(),
   getCurrent: () => openCargoId,
