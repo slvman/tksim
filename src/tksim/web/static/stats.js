@@ -467,7 +467,12 @@ function fleetSvg(w, fleet, now) {
   const groupGap = rowH >= 13 ? 5 : 3;
   const fontStyle = rowH >= 13 ? "" : ` style="font-size:${rowH - 0.5}px"`;
   const labelW = 50;
-  const utilW = 62;
+  // Справа две колонки: «загрузка» (полоса и процент к возможному пробегу) и «с грузом» (доля в уже пройденном).
+  const barW = 22;
+  const pctW = 32;
+  const pctGap = 4;
+  const colGap = 12;
+  const shareW = 56;
   const carriers = state.companies.filter((company) => company.kind === "carrier").map((company) => company.id);
   const order = new Map(carriers.map((id, i) => [id, i]));
   const trucks = [...fleet.trucks].sort((a, b) => (order.get(a.company_id) ?? 99) - (order.get(b.company_id) ?? 99));
@@ -482,7 +487,10 @@ function fleetSvg(w, fleet, now) {
   }
   const h = y + 4;
   const x0 = labelW;
-  const x1 = w - utilW - 8;
+  const shareRight = w - 2;
+  const utilRight = shareRight - shareW - colGap;
+  const utilBarX = utilRight - pctW - pctGap - barW;
+  const x1 = utilBarX - 8;
   const X = (t) => x0 + ((t - from) / (to - from)) * (x1 - x0);
   const startSec = typeof dayStartSec === "number" ? dayStartSec : 8 * 3600;
   const endSec = typeof dayEndSec === "number" ? dayEndSec : 18 * 3600;
@@ -538,14 +546,19 @@ function fleetSvg(w, fleet, now) {
       s += `<g class="fleet-trip" data-trip="${esc(trip.cargo_id)}" data-tip="${esc(tip)}">${marks}</g>`;
     }
     const util = Math.max(0, Math.min(100, truck.utilization_pct || 0));
-    const bw = utilW - 30;
-    const ux = w - utilW;
-    s += `<g data-tip="${esc(`<b>${esc(truck.id)}</b>: под рейсами ${pctText(util)} рабочего времени с начала прогона`)}">`;
-    s += `<rect x="${ux}" y="${f1(rowY + rowH * 0.3)}" width="${bw}" height="${f1(rowH * 0.4)}" rx="2" fill="${CH.track}"/>`;
-    s += `<rect x="${ux}" y="${f1(rowY + rowH * 0.3)}" width="${f1((bw * util) / 100)}" height="${f1(rowH * 0.4)}" rx="2" fill="${CH.amber}"/>`;
-    s += `<text x="${w - 2}" y="${f1(rowY + rowH / 2 + 4)}" text-anchor="end" class="lb"${fontStyle}>${Math.round(util)}%</text></g>`;
+    const share = Math.max(0, Math.min(100, truck.loaded_share_pct || 0));
+    const barY = f1(rowY + rowH * 0.3);
+    const barH = f1(rowH * 0.4);
+    const textY = f1(rowY + rowH / 2 + 4);
+    s += `<g data-tip="${esc(`<b>${esc(truck.id)}</b>: пробег с грузом ${pctText(util)} рабочего времени с начала прогона. Порожний и простой не входят.`)}">`;
+    s += `<rect x="${utilBarX}" y="${barY}" width="${barW}" height="${barH}" rx="2" fill="${CH.track}"/>`;
+    s += `<rect x="${utilBarX}" y="${barY}" width="${f1((barW * util) / 100)}" height="${barH}" rx="2" fill="${CH.amber}"/>`;
+    s += `<text x="${utilRight}" y="${textY}" text-anchor="end" class="lb"${fontStyle}>${Math.round(util)}%</text></g>`;
+    s += `<g data-tip="${esc(`<b>${esc(truck.id)}</b>: гружёные ${pctText(share)} пробега. Порожний входит, простой нет.`)}">`;
+    s += `<text x="${shareRight}" y="${textY}" text-anchor="end" class="lb"${fontStyle}>${Math.round(share)}%</text></g>`;
   }
-  s += `<text x="${w - 2}" y="${top - 6}" text-anchor="end" class="ax">загрузка</text>`;
+  s += `<text x="${utilRight}" y="${top - 6}" text-anchor="end" class="ax">загрузка</text>`;
+  s += `<text x="${shareRight}" y="${top - 6}" text-anchor="end" class="ax">с грузом</text>`;
   const xn = X(now);
   s += `<line x1="${f1(xn)}" x2="${f1(xn)}" y1="${top - 4}" y2="${h}" stroke="${CH.amber}" stroke-width="2"/>`;
   const stamp = when(new Date(now).toISOString()).slice(-5);
