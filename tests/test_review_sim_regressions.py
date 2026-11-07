@@ -43,12 +43,27 @@ def test_shared_return_cannot_subsidize_unsecured_loss(engine):
     assert all(not t.bindings for t in sim._company_trucks("ТК1"))
 
 
+def test_profitable_own_leg_is_not_paired_with_a_loss(engine):
+    """Плюсовый свой груз не забирает убыточный ради круга: убыточный ждёт, плюсовый едет сам."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    engine.trucks["ТК1-2"].city, engine.trucks["ТК1-2"].city_id = "kzn", 80
+    sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=9000))
+    sim.add_cargo(_back(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=14000))
+    sim._own_and_shared()
+    assert "C-OUT" not in sim.deals
+    back = sim.deals["C-BACK"]
+    assert back.pair_deal_id is None
+    assert back.truck_id == "ТК1-2"
+    assert len(engine.trucks["ТК1-2"].bindings) == 1
+
+
 def test_dependent_own_legs_are_reserved_on_one_truck(engine):
     sim = _sim(engine)
     now = engine.clock.now
     # Вторая свободная машина стоит у обратного груза: одиночная бронь разорвала бы пару.
     engine.trucks["ТК1-2"].city, engine.trucks["ТК1-2"].city_id = "kzn", 80
-    sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=9000))
+    sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=10800))
     sim.add_cargo(_back(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=14000))
     assert sim._own_and_shared()
     out, back = sim.deals["C-OUT"], sim.deals["C-BACK"]
@@ -165,8 +180,8 @@ def test_zero_or_rounded_zero_days_are_not_retroactively_charged(engine, monthly
 def test_failed_memory_pair_is_reconsidered_after_company_change(engine, change):
     sim = _sim(engine)
     now = engine.clock.now
-    _offer_to(sim, _back(now), "back", "ТК1", 10000)
-    sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=7000))
+    _offer_to(sim, _back(now), "back", "ТК1", 10400)
+    sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=10400))
     sim._own_and_shared()
     assert not _envelopes(sim, "round_ask")
     if change == "cost":
@@ -216,8 +231,8 @@ def test_memory_pair_reconsidered_when_fleet_location_changes(engine):
     sim = _sim(engine)
     for truck in sim._company_trucks("ТК1"):
         truck.city, truck.city_id = "rnd", engine.scenario.city("rnd").city_id
-    _offer_to(sim, _back(engine.clock.now), "back", "ТК1", 14000)
-    sim.add_cargo(_out(engine.clock.now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=9000))
+    _offer_to(sim, _back(engine.clock.now), "back", "ТК1", 11000)
+    sim.add_cargo(_out(engine.clock.now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=11000))
     sim._own_and_shared()
     assert not _envelopes(sim, "round_ask")
     truck = engine.trucks["ТК1-1"]

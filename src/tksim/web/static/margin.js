@@ -1170,12 +1170,17 @@
     rateInput.value = state.roundRate.get(key);
     const r2 = Math.max(0, finite(rateInput.value, startPrice));
     const thr = c.tuning.round_trip_margin_pct;
-    const pairMin = M.minimumCombinedRate(r1, c2, c1, thr);
+    let pairMin = M.minimumCombinedRate(r1, c2, c1, thr);
+    if (!M.roundPairAllowed(r1, pairMin, c1, c2, thr)) {
+      const covered = M.minimumRate(c2, 0);
+      if (M.roundPairAllowed(r1, covered, c1, c2, thr)) pairMin = covered;
+    }
     const away = from === carrier.home ? 0 : c.away + 1;
     const m2 = M.truckMargin({ origin: from, dest: second, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
     const single = M.minimumRate(c2, m2.margin);
     const combined = ((r1 + r2 - c1 - c2) / (c1 + c2)) * 100;
-    const clears = M.combinedMarginClears(r1, r2, c1, c2, thr);
+    const mathClears = M.combinedMarginClears(r1, r2, c1, c2, thr);
+    const clears = M.roundPairAllowed(r1, r2, c1, c2, thr);
     $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}; машина уже в ${cityName(from)}, порожнего нет`;
 
     const host = $("#roundtrip");
@@ -1220,10 +1225,10 @@
       html("b", {}, rub(r2)),
       ` − ${rub(c1)} − ${rub(c2)}) / ${rub(c1 + c2)} = `,
       html("b", {}, pct(combined, 2)),
-      clears ? ` > ${num(thr)} % — пара проходит.` : ` — не больше ${num(thr)} %, пары нет.`
+      clears ? ` > ${num(thr)} % — пара проходит.` : mathClears ? ` > ${num(thr)} %, но плечо ниже своей себестоимости — пару не берём.` : ` — не больше ${num(thr)} %, пары нет.`
     );
+    if (mathClears && !clears) text.append(" Плюсовый рейс убыточным плечом не дополняем: из города разгрузки можно искать следующий груз или новый круг.");
     if (clears && r2 < single) text.append(` Одним рейсом второе плечо не прошло бы: порог ${rub(single)} (маржа машины ${pts(m2.margin)}).`);
-    if (clears && r2 < c2) text.append(" Второе плечо даже ниже своей себестоимости — круг это допускает.");
   }
 
   /* ---------- сборка ---------- */
