@@ -1244,7 +1244,7 @@ function openEvent(row, getRows) {
     const term = document.createElement("dt");
     term.textContent = DETAIL_RU[key] || key;
     const desc = document.createElement("dd");
-    desc.textContent = key.endsWith("rub") || key === "price_rub" ? money(value) : (isStamp(value) ? when(value) : (cityByCode.has(value) ? cityName(value) : label(value)));
+    desc.textContent = detailValue(key, value);
     if (key === "cargo_id" && value) desc.replaceChildren(cargoLink(value));
     wrap.append(term, desc);
     eventDetail.append(wrap);
