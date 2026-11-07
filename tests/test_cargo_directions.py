@@ -53,7 +53,7 @@ def test_direction_shares_follow_weights_and_the_same_seed_repeats(scenario: Sce
 
     def mark(cargos: list[Cargo]) -> list[tuple[object, ...]]:
         return [
-            (cargo.cargo_id, cargo.origin, cargo.dest, cargo.created_at, cargo.load_from, cargo.visibility)
+            (cargo.cargo_id, cargo.origin, cargo.dest, cargo.created_at, cargo.visibility)
             for cargo in cargos
         ]
 

@@ -782,7 +782,6 @@ async function loadCargo(cargoId) {
   life.replaceChildren();
   for (const bit of [
     `создан ${when(card.created_at)}`,
-    `погрузка ${when(card.load_from)}–${when(card.load_to)}`,
     card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}${pairPhrase(card.deal) ? ` · ${pairPhrase(card.deal)}` : ""}` : "сделки нет",
     ...(card.deal && card.deal.money
       ? card.deal.money.map((row) => {

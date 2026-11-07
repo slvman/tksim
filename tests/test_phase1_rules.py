@@ -23,7 +23,7 @@ from tksim.agents.rules import (
 )
 from tksim.bus.envelope import parse, render
 from tksim.bus.local import LocalBus
-from tksim.cargo.generator import CargoGenerator, visibility_count, window_days
+from tksim.cargo.generator import CargoGenerator, visibility_count
 from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Claim, claim_winner
 from tksim.rates.provider import (
@@ -221,9 +221,7 @@ def test_bad_envelope_is_ignored() -> None:
     assert text.splitlines()[-1].startswith("ETK/1 ")
 
 
-def test_generator_windows_visibility_and_seed(scenario: Scenario) -> None:
-    assert window_days(0) == 1
-    assert window_days(1) == 3
+def test_generator_visibility_and_seed(scenario: Scenario) -> None:
     assert visibility_count(0, 2, 5) == 2
     assert visibility_count(1, 2, 5) == 5
     for roll in (0, 0.2, 0.5, 0.9, 1):
@@ -239,26 +237,26 @@ def test_generator_windows_visibility_and_seed(scenario: Scenario) -> None:
     second = born(11)
     assert first
     assert [
-        (cargo.cargo_id, cargo.origin, cargo.dest, cargo.load_from, cargo.load_to, cargo.visibility, cargo.weight_t)
+        (cargo.cargo_id, cargo.origin, cargo.dest, cargo.created_at, cargo.visibility, cargo.weight_t)
         for cargo in first
     ] == [
-        (cargo.cargo_id, cargo.origin, cargo.dest, cargo.load_from, cargo.load_to, cargo.visibility, cargo.weight_t)
+        (cargo.cargo_id, cargo.origin, cargo.dest, cargo.created_at, cargo.visibility, cargo.weight_t)
         for cargo in second
     ]
     other = born(12)
     assert [
-        (cargo.origin, cargo.dest, cargo.load_from, cargo.visibility)
+        (cargo.origin, cargo.dest, cargo.created_at, cargo.visibility)
         for cargo in other
     ] != [
-        (cargo.origin, cargo.dest, cargo.load_from, cargo.visibility)
+        (cargo.origin, cargo.dest, cargo.created_at, cargo.visibility)
         for cargo in first
     ]
     shared = 0
     companies = {company.company_id for company in scenario.companies}
     for cargo in first:
         assert cargo.channel == "private"
-        length_days = (cargo.load_to - cargo.load_from).total_seconds() / 86_400
-        assert 1 <= length_days <= 3
+        assert not hasattr(cargo, "load_from")
+        assert not hasattr(cargo, "load_to")
         if cargo.shared:
             shared += 1
             assert cargo.owner_company_id is None

@@ -116,7 +116,7 @@ def test_pending_cost_still_tracks_live_settings(engine):
 
 
 def test_delivery_at_close_is_in_that_days_model_input(engine):
-    engine.scenario = replace(engine.scenario, km_per_day=2050)  # 3 ч + 4 ч пути + 3 ч = 18:00
+    engine.scenario = replace(engine.scenario, km_per_day=820)  # путь msk→kzn ровно 10 ч = 18:00 при мгновенной погрузке/выгрузке
     sim = _sim(engine)
     sim.generator._streams.clear()
     cargo = _cargo(engine.clock.now, owner_company_id="ТК1", price_rub=12000)
@@ -205,7 +205,7 @@ def test_retiring_used_idle_truck_keeps_history_and_can_restore_it(engine):
 
 def test_future_booking_prevents_retirement(engine):
     sim = _sim(engine)
-    cargo = _cargo(engine.clock.now, load_from=engine.clock.now + timedelta(days=1))
+    cargo = _cargo(engine.clock.now)
     _book(sim, cargo, "ТК1-5")
     engine.scenario = replace(engine.scenario, trucks=tuple(t for t in engine.scenario.trucks if t.truck_id != "ТК1-5"))
     assert engine.sync_roster() == ["ТК1-5"]

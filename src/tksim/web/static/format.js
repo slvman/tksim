@@ -108,15 +108,6 @@ function day(value) {
   return `${pickPart(parts, "day")}.${pickPart(parts, "month")}`;
 }
 
-/** Окно погрузки без часов: «04.11» или «04.11–06.11». */
-function loadDays(from, to) {
-  const start = day(from);
-  const end = day(to);
-  if (start === end || end === "—") return start;
-  if (start === "—") return end;
-  return `${start}–${end}`;
-}
-
 function throttle(fn, ms = 1000) {
   let last = -Infinity;
   let timer = null;

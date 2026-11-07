@@ -71,7 +71,7 @@ class CarrierAgent:
         self._memory_epoch: dict[str, int] = {}
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
         # новое предложение экспедитора или новая цена запускают проверку снова.
-        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime, datetime]] = {}
+        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime]] = {}
         self._pair_context: dict[str, tuple[object, ...]] = {}
 
     def _own_and_shared(self) -> bool:
@@ -626,8 +626,7 @@ class CarrierAgent:
         context = (
             self.world._company(carrier_id),
             scenario.km_per_day,
-            scenario.load_hours,
-            scenario.unload_hours,
+            scenario.cargo.expire_days,
             scenario.policy,
             scenario.day_start,
             scenario.day_end,
@@ -677,7 +676,7 @@ class CarrierAgent:
             return None
         epoch = self._memory_epoch.get(carrier_id, 0)
         skip_key = (carrier_id, cargo.cargo_id)
-        stamp = (rate, cargo.load_from, cargo.load_to)
+        stamp = (rate, cargo.created_at)
         seen = self._pair_scanned.get(skip_key)
         if seen is not None and seen[0] == epoch and seen[1:] == stamp:
             return None
@@ -758,7 +757,7 @@ class CarrierAgent:
                         memory_first=memory_first,
                     )
         if best is None:
-            self._pair_scanned[skip_key] = (epoch, rate, cargo.load_from, cargo.load_to)
+            self._pair_scanned[skip_key] = (epoch, rate, cargo.created_at)
         return best
 
     def _free_city(self, truck: TruckRuntime) -> str:
@@ -784,7 +783,7 @@ class CarrierAgent:
     ) -> bool:
         """Грубая маржа до плана: порожний от города освобождения и от выгрузки первого плеча.
 
-        Километры совпадают с планом. Окно погрузки здесь не проверяется.
+        Километры совпадают с планом. Срок снятия груза здесь не проверяется.
         """
         first_origin = memory_cargo.origin if memory_first else new_cargo.origin
         first_dest = memory_cargo.dest if memory_first else new_cargo.dest
@@ -1092,8 +1091,13 @@ class CarrierAgent:
             if not self._blocks_own(carrier_id, plan)
         ]
         if not plans:
-            unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
-            self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
+            # Кандидата из «Готов» уже забрала другая сделка — это «машина занята», даже если
+            # на другой машине ставка просто не проходит порог (без окна погрузки так бывает чаще).
+            if self._taken_since_ready(offer):
+                self._decline(offer, "truck_busy")
+            else:
+                unblocked = [plan for plan in ranked if not self._blocks_own(carrier_id, plan)]
+                self._decline(offer, "low_rate" if unblocked else self._refusal(offer, cargo))
             return True
         plans.sort(key=lambda plan: plan.truck_id != offer.truck_id)
         for plan in plans:
@@ -1165,9 +1169,9 @@ class CarrierAgent:
 
     def _refusal(self, offer: Offer, cargo: Cargo) -> str:
         """Честная причина отказа на предложение сделки; «машина занята» — если кандидата забрала сделка после «Готов»."""
-        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
-        if reason in {None, "late", "no_truck"} and self._taken_since_ready(offer):
+        if self._taken_since_ready(offer):
             return "truck_busy"
+        reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
         return reason or "no_truck"
 
     def _taken_since_ready(self, offer: Offer) -> bool:

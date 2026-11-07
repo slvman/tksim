@@ -16,6 +16,7 @@ from tksim.scenario import Scenario
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import LIVE_STATES, Negotiation, WorldSim, _money
 from tksim.world.engine import WorldEngine
+from tksim.world.movement import add_work, subtract_work
 
 NEIGHBOUR = {"msk": "yar", "yar": "msk", "vlg": "rnd", "rnd": "vlg", "kzn": "sam", "sam": "kzn"}
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
@@ -254,7 +255,6 @@ def _contested(engine: WorldEngine):
         cargo_id="C-B",
         owner_company_id="Эксп2",
         visibility=("Эксп2",),
-        load_to=now + timedelta(hours=6),
     )
     sim.add_cargo(rich)
     sim.add_cargo(cheap)
@@ -315,8 +315,16 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
         for truck in sim._company_trucks(carrier_id)[1:]:
             _fill(sim, truck.truck_id)
     cargo = _cargo(now, cargo_id="C-X", origin="vlg", dest="msk", origin_city_id=36, dest_city_id=3611)
-    # Y выгоднее X на одной машине, но в круг с X не встаёт: окно два часа, плечо до Ярославля
-    # длиннее окна X. Иначе ТК спросила бы запомненный Y и не ответила «Готов» на X.
+    # Y выгоднее X на одной машине, но в круг с X не встаёт: срок снятия Y через 2 рабочих часа.
+    # Иначе ТК спросила бы запомненный Y и не ответила «Готов» на X.
+    scenario = engine.scenario
+    deadline = add_work(now, 2 * 3600, day_start=scenario.day_start, day_end=scenario.day_end)
+    almost_gone = subtract_work(
+        deadline,
+        scenario.cargo.expire_days * scenario.day_seconds,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
+    )
     rival_y = _cargo(
         now,
         cargo_id="C-Y",
@@ -326,15 +334,17 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
         dest="yar",
         origin_city_id=36,
         dest_city_id=290,
-        load_to=now + timedelta(hours=2),
+        created_at=almost_gone,
     )
     sim.add_cargo(cargo)
     sim.add_cargo(rival_y)
+    # Не снимать Y по expire, пока идёт сценарий: короткий deadline только для плана круга.
+    sim._expire_at[rival_y.cargo_id] = now + timedelta(days=30)
     y = _ready_offer(sim, rival_y, "y", "ТК2", "Эксп2", 22_000)
     x2 = _ready_offer(sim, cargo, "x2", "ТК2", "Эксп1", 17_000)
     z = None
     if both_stall:
-        # Z тоже не пара к X: короткое окно и длинное плечо, чтобы ТК1 ответила «Готов», а не спросила круг.
+        # Z тоже не пара к X: короткий срок снятия и длинное плечо.
         rival_z = _cargo(
             now,
             cargo_id="C-Z",
@@ -342,11 +352,16 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
             visibility=(),
             dest="krd",
             dest_city_id=120,
-            load_to=now + timedelta(hours=2),
+            created_at=almost_gone,
         )
         sim.add_cargo(rival_z)
+        sim._expire_at[rival_z.cargo_id] = now + timedelta(days=30)
         z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 22_000)
+        # Z помнится для круга; без старого короткого окна пара Z→X могла бы сложиться —
+        # убираем из памяти, чтобы x1 шёл обычным «Готов», как задумано в сценарии.
+        sim.carrier.memory.get("ТК1", {}).pop(rival_z.cargo_id, None)
     # ТК1 стоит в Москве и едет в Волгоград порожняком: 17 000 это плечо уже не берёт.
+    # 28 000 — мгновенное «Готов», но прибыль меньше, чем у Z: ТК1 молчит ради Z.
     x1 = _ready_offer(sim, cargo, "x1", "ТК1", "Эксп1", 28_000)
     assert x2.truck_id == y.truck_id
     negotiation = _negotiation(sim, cargo, "Эксп1", {"ТК2": "x2", "ТК1": "x1"})

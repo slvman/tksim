@@ -1,10 +1,9 @@
 """Потоки входящих грузов. Свой поток компании и общий лот — разные случаи.
 
-Общий лот виден 2–4 компаниям и не является биржей. Начало окна погрузки —
-0, 1, 2 или 3 суток после появления. Длина окна берётся из сценария:
-``low + roll * (high - low)``, границы включены. По умолчанию это 1 и 3 суток.
-Каждый груз — полная машина: 20 т, 82 м³, тент. Направление — пара городов
-с весом из месячной статистики ``data/cargo_directions.json``.
+Общий лот виден 2–4 компаниям и не является биржей. Окна погрузки нет: груз
+можно погрузить в любой момент рабочего дня до снятия. Каждый груз — полная
+машина: 20 т, 82 м³, тент. Направление — пара городов с весом из месячной
+статистики ``data/cargo_directions.json``.
 """
 
 from __future__ import annotations
@@ -20,21 +19,6 @@ from tksim.cargo.model import Cargo
 from tksim.rates.provider import RateProvider
 from tksim.scenario import Scenario
 from tksim.world.movement import add_work
-
-
-def window_start_days(roll: float) -> int:
-    """Через сколько суток открывается погрузка: 0, 1, 2 или 3. ``roll == 1`` даёт 3."""
-    if not 0 <= roll <= 1:
-        raise ValueError("roll must be inside [0, 1]")
-    if roll == 1:
-        return 3
-    return int(roll * 4)
-
-
-def window_days(roll: float, low: float = 1, high: float = 3) -> float:
-    if not 0 <= roll <= 1:
-        raise ValueError("roll must be inside [0, 1]")
-    return float(low + roll * (high - low))
 
 
 def visibility_count(roll: float, low: int, high: int) -> int:
@@ -137,11 +121,6 @@ class CargoGenerator:
         params = self.scenario.cargo
         weight = params.weight_t
         volume = params.volume_m3
-        load_from = self._after(created, float(window_start_days(rng.random())))
-        load_to = self._after(
-            load_from,
-            window_days(rng.random(), params.load_window_days_min, params.load_window_days_max),
-        )
         origin_city = self.scenario.city(origin)
         dest_city = self.scenario.city(dest)
         quote = self.provider.quote(
@@ -174,8 +153,6 @@ class CargoGenerator:
             weight_t=weight,
             body_type="tent",
             volume_m3=volume,
-            load_from=load_from,
-            load_to=load_to,
             created_at=created,
             updated_at=created,
             price_rub=price,
@@ -202,4 +179,3 @@ def _shift(scenario: Scenario, moment: datetime, days: float) -> datetime:
         day_start=scenario.day_start,
         day_end=scenario.day_end,
     )
-
