@@ -143,47 +143,45 @@ document.title = JSON.stringify({{
     return page
 
 
-def _chrome_dom(page: Path, tmp_path: Path, screenshot: Path) -> str:
-    """DOM после скрипта. Headless иногда выходит с пустым stdout — тогда повтор с новым профилем.
-
-    Так уже читается вёрстка в ``test_ui_resilience``: Chrome печатает разметку и не всегда завершается сам.
-    """
-    dumped = ""
-    error = ""
-    for attempt in range(3):
-        command = [
-            CHROME or "google-chrome",
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--no-first-run",
-            f"--user-data-dir={tmp_path / f'chrome-{attempt}'}",
-            "--window-size=1400,900",
-            "--virtual-time-budget=4000",
-            f"--screenshot={screenshot}",
-            "--dump-dom",
-            page.as_uri(),
-        ]
-        process = subprocess.Popen(
-            command, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
-        try:
-            dumped, error = process.communicate(timeout=20)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            dumped, error = process.communicate()
-        dumped = html.unescape(dumped or "")
-        if "<title>" in dumped and "pending" not in dumped.split("<title>", 1)[1].split("</title>", 1)[0]:
-            return dumped
-    tail = (error or "").strip().splitlines()[-8:]
-    raise AssertionError("Chrome не отдал DOM\n" + "\n".join(tail))
+def _chrome_dump(page: Path, tmp_path: Path, *, attempt: int) -> tuple[str, str]:
+    """Headless Chrome на CI иногда отдаёт пустой dump-dom (dbus/UPower) — вызывающий повторяет."""
+    screenshot = tmp_path / f"chart-{attempt}.png"
+    command = [
+        CHROME or "google-chrome",
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        "--no-first-run",
+        f"--user-data-dir={tmp_path / f'chrome-{attempt}'}",
+        "--window-size=1400,900",
+        "--virtual-time-budget=4000",
+        f"--screenshot={screenshot}",
+        "--dump-dom",
+        page.as_uri(),
+    ]
+    process = subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        dumped, error = process.communicate(timeout=12)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        dumped, error = process.communicate()
+    return html.unescape(dumped), error
 
 
 def test_line_spans_dates_and_day_disclosure_is_visible(tmp_path: Path) -> None:
     page = _page(tmp_path)
-    dumped = _chrome_dom(page, tmp_path, tmp_path / "chart.png")
-    title = dumped.split("<title>", 1)[1].split("</title>", 1)[0]
+    dumped = ""
+    error = ""
+    title = "pending"
+    for attempt in range(1, 4):
+        dumped, error = _chrome_dump(page, tmp_path, attempt=attempt)
+        if "<title>" not in dumped:
+            continue
+        title = dumped.split("<title>", 1)[1].split("</title>", 1)[0]
+        if title and title != "pending":
+            break
+    assert "<title>" in dumped and title != "pending", error
     metrics = json.loads(title)
     assert metrics["journalHeight"] >= 160, metrics
     assert metrics["seenVisible"] is True, metrics
