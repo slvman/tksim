@@ -188,12 +188,15 @@ class WorldSim:
                 self.engine.advance_to(moment)
             self._refresh()
             self._interrupt_dialogs(moment)
-            # Настенные часы ждут ответ. Симулированное время стоит на конце дня,
-            # новые параметры включаются только после прыжка на следующее утро.
-            pending = None if self.daily_agent is None else self.daily_agent.propose(self, moment)
+            # Настенные часы ждут ответ только в день вызова (раз в every_n_days).
+            # Симулированное время стоит на конце дня; новые параметры — после прыжка на утро.
+            agent = self.daily_agent
+            pending = None
+            if agent is not None and agent.is_due(moment, self.engine.clock.start):
+                pending = agent.propose(self, moment)
             self.engine.advance_to(self._next_morning(moment))
-            if pending is not None and self.daily_agent is not None:
-                apply_tuning(self, self.daily_agent.company_id, pending)
+            if pending is not None and agent is not None:
+                apply_tuning(self, agent.company_id, pending)
             self._accrue_fixed_costs()
             self._refresh()
             self._fire_agenda()

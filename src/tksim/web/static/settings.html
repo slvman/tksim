@@ -306,10 +306,19 @@
                   <span class="unit-input"><input id="daily-agent-history-days" name="daily-agent-history-days" type="number" min="1" max="90" step="1" data-key="agent.history_days" data-type="int" data-unit="дн." required><i>дней</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-every-n-days">Раз в сколько дней править параметры</label>
+                  <p class="field-hint">Как часто модель корректирует параметры торгов ТК1. 1 — каждый вечер в 18:00, 3 — каждый третий симулированный день в тот же слот.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="daily-agent-every-n-days" name="daily-agent-every-n-days" type="number" min="1" step="1" data-key="agent.every_n_days" data-type="int" data-unit="дн." required><i>дней</i></span>
+                </div>
+              </div>
             </div>
             <details class="set-more">
               <summary>Как устроен вызов</summary>
-              <p>Вызов Chat Completions: json_schema из пяти чисел и русского reasoning, без потока, tools, vision, seed и top_p. Агент выключен у всех компаний, кроме ТК1. В конце дня прогон ждёт ответ, новые пять параметров действуют с начала следующего дня. В запрос входят история дней и прошлые решения этой же компании.</p>
+              <p>Вызов Chat Completions: json_schema из пяти чисел и русского reasoning, без потока, tools, vision, seed и top_p. Агент выключен у всех компаний, кроме ТК1. В день вызова (раз в N симулированных суток, по умолчанию каждый вечер) прогон ждёт ответ, новые пять параметров действуют с начала следующего дня. В запрос входят история дней и прошлые решения этой же компании.</p>
             </details>
           </section>
 

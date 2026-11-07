@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from tksim.agents.daily import (
+    DEFAULT_EVERY_N_DAYS,
     DEFAULT_HISTORY_DAYS,
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
@@ -73,6 +74,7 @@ class SystemSettings:
     daily_agent_max_tokens: int
     daily_agent_retries: int
     daily_agent_history_days: int
+    daily_agent_every_n_days: int
 
     @classmethod
     def from_scenario(cls, scenario: Scenario) -> SystemSettings:
@@ -107,6 +109,7 @@ class SystemSettings:
             daily_agent_max_tokens=DEFAULT_MAX_TOKENS,
             daily_agent_retries=DEFAULT_RETRIES,
             daily_agent_history_days=DEFAULT_HISTORY_DAYS,
+            daily_agent_every_n_days=DEFAULT_EVERY_N_DAYS,
         )
 
     @classmethod
@@ -154,6 +157,7 @@ class SystemSettings:
             daily_agent_max_tokens,
             daily_agent_retries,
             daily_agent_history_days,
+            daily_agent_every_n_days,
         ) = _agent_settings(data)
         return cls(
             day_start=day_start,
@@ -220,6 +224,7 @@ class SystemSettings:
             daily_agent_max_tokens=daily_agent_max_tokens,
             daily_agent_retries=daily_agent_retries,
             daily_agent_history_days=daily_agent_history_days,
+            daily_agent_every_n_days=daily_agent_every_n_days,
         )
 
     def daily_call(self) -> DailyCallConfig:
@@ -274,6 +279,7 @@ class SystemSettings:
                 "max_tokens": self.daily_agent_max_tokens,
                 "retries": self.daily_agent_retries,
                 "history_days": self.daily_agent_history_days,
+                "every_n_days": self.daily_agent_every_n_days,
             },
         }
 
@@ -449,6 +455,13 @@ def _history_days(value: Any) -> int:
     return value
 
 
+def _every_n_days(value: Any) -> int:
+    """Неположительное отвергаем: иначе расписание делило бы на ноль."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise SettingsError("Раз в сколько дней: нужно целое число больше 0")
+    return value
+
+
 def _optional(row: dict[str, Any], key: str, fallback: Any, parse: Any) -> Any:
     if key not in row:
         return fallback
@@ -457,7 +470,7 @@ def _optional(row: dict[str, Any], key: str, fallback: Any, parse: Any) -> Any:
 
 def _agent_settings(
     data: dict[str, Any],
-) -> tuple[str, float, float, int, int, int]:
+) -> tuple[str, float, float, int, int, int, int]:
     if "agent" not in data:
         return (
             DEFAULT_MODEL,
@@ -466,6 +479,7 @@ def _agent_settings(
             DEFAULT_MAX_TOKENS,
             DEFAULT_RETRIES,
             DEFAULT_HISTORY_DAYS,
+            DEFAULT_EVERY_N_DAYS,
         )
     agent = _object(data, "agent", "Дневной агент")
     return (
@@ -480,6 +494,7 @@ def _agent_settings(
         ),
         _optional(agent, "retries", DEFAULT_RETRIES, _retries),
         _optional(agent, "history_days", DEFAULT_HISTORY_DAYS, _history_days),
+        _optional(agent, "every_n_days", DEFAULT_EVERY_N_DAYS, _every_n_days),
     )
 
 
