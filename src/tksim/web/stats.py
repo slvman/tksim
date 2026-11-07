@@ -1,0 +1,234 @@
+"""Ряды и счётчики для графиков дашборда: плитки вкладки «Сейчас», диаграмма парка, вкладка «Итоги».
+
+Ряды идут по календарным дням МСК от старта часов до текущего дня включительно.
+Последний день не закончен: страница помечает его сама.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from tksim.ledger import daily_fixed_rub
+from tksim.sim.runner import WorldSim
+from tksim.world.clock import MSK
+from tksim.world.movement import work_between
+
+# Окно диаграммы парка с запасом: страница рисует 3 дня назад и 2 вперёд от своих часов.
+FLEET_BACK = timedelta(days=4)
+FLEET_AHEAD = timedelta(days=3)
+# Опрос ещё идёт: ТК не ответило или стороны не закончили сделку.
+_OPEN_OFFER = frozenset({"ask_price", "quoted", "sent", "ready", "proposed", "agreed"})
+
+
+def build_stats(sim: WorldSim, now: datetime) -> dict[str, Any]:
+    start = sim.engine.clock.start.astimezone(MSK)
+    days = _days(start.date(), now.astimezone(MSK).date())
+    index = {day: position for position, day in enumerate(days)}
+    return {
+        "start": start.isoformat(),
+        "days": [day.isoformat() for day in days],
+        "cargos": _cargo_series(sim, index, len(days)),
+        "companies": _company_series(sim, index, len(days)),
+        "fixed_ref_rub": _fixed_reference(sim, days),
+        "offers": _offer_outcomes(sim),
+        "ratings": _ratings(sim),
+        "ladder": _ladder(sim),
+        "fleet": _fleet(sim, now),
+    }
+
+
+def _days(first: date, last: date) -> list[date]:
+    if last < first:
+        last = first
+    return [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
+
+
+def _slot(index: dict[date, int], moment: datetime | None) -> int | None:
+    if moment is None:
+        return None
+    return index.get(moment.astimezone(MSK).date())
+
+
+def _cargo_series(sim: WorldSim, index: dict[date, int], size: int) -> dict[str, list[int]]:
+    """Сколько грузов появилось, доставлено и снято в каждый день. Доставка — конец выгрузки по плану."""
+    created = [0] * size
+    delivered = [0] * size
+    expired = [0] * size
+    for cargo in sim.cargos.values():
+        slot = _slot(index, cargo.created_at)
+        if slot is not None:
+            created[slot] += 1
+        if cargo.state == "delivered":
+            plan = sim.plans.get(cargo.cargo_id)
+            slot = _slot(index, plan.unload_end if plan is not None else cargo.updated_at)
+            if slot is not None:
+                delivered[slot] += 1
+        elif cargo.state == "expired":
+            slot = _slot(index, cargo.updated_at)
+            if slot is not None:
+                expired[slot] += 1
+    return {"created": created, "delivered": delivered, "expired": expired}
+
+
+def _company_series(sim: WorldSim, index: dict[date, int], size: int) -> list[dict[str, Any]]:
+    """Накопленный итог на конец дня и разбивка признанной прибыли: выручка, себестоимость, постоянные."""
+    rows = []
+    for company in sim.engine.scenario.companies:
+        # earned_profit сначала списывает постоянные расходы за сегодня — ряд с ним сходится.
+        earned = sim.earned_profit(company.company_id)
+        daily = [0] * size
+        revenue = cost = fixed = 0
+        for entry in sim.ledger:
+            if entry.company_id != company.company_id or not entry.recognized:
+                continue
+            slot = _slot(index, entry.sim_at)
+            if slot is not None:
+                daily[slot] += entry.profit_rub
+            if entry.cost_kind == "fixed_day":
+                fixed += entry.cost_rub
+            else:
+                revenue += entry.revenue_rub
+                cost += entry.cost_rub
+        cumulative = []
+        running = 0
+        for value in daily:
+            running += value
+            cumulative.append(running)
+        rows.append(
+            {
+                "id": company.company_id,
+                "earned_rub": earned,
+                "revenue_rub": revenue,
+                "cost_rub": cost,
+                "fixed_rub": fixed,
+                "margin_rub": revenue - cost,
+                "cum_rub": cumulative,
+            }
+        )
+    return rows
+
+
+def _fixed_reference(sim: WorldSim, days: list[date]) -> list[int] | None:
+    """Итог компании без сделок: только постоянные расходы. Если у компаний они разные, линии нет."""
+    monthly = {company.fixed_cost_rub_per_month for company in sim.engine.scenario.companies}
+    if len(monthly) != 1:
+        return None
+    amount = monthly.pop()
+    line = []
+    running = 0
+    for day in days:
+        running -= daily_fixed_rub(amount, day.year, day.month)
+        line.append(running)
+    return line
+
+
+def _offer_outcomes(sim: WorldSim) -> dict[str, dict[str, int]]:
+    """Исход каждого опроса экспедитора: причина отказа, подтверждение, снятие или «ещё идёт»."""
+    outcomes: dict[str, Counter[str]] = {}
+    for offer in sim.offers.values():
+        if offer.state == "declined":
+            key = offer.reason or "declined"
+        elif offer.state in _OPEN_OFFER:
+            key = "open"
+        else:
+            key = offer.state
+        outcomes.setdefault(offer.forwarder_id, Counter())[key] += 1
+    return {company: dict(counts) for company, counts in sorted(outcomes.items())}
+
+
+def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
+    rows = []
+    for (observer, subject), rating in sorted(sim.ratings.items()):
+        if rating.requests == 0 and not rating.cancels:
+            continue
+        rows.append(
+            {
+                "observer": observer,
+                "subject": subject,
+                "requests": rating.requests,
+                "accepted": rating.accepted,
+                "cancels": len(rating.cancels),
+                "score": sim._score(observer, subject),
+            }
+        )
+    return rows
+
+
+def _ladder(sim: WorldSim) -> dict[str, int]:
+    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в потолок."""
+    climbing = 0
+    ceiling = 0
+    for cargo in sim.cargos.values():
+        if cargo.state not in {"new", "searching"} or cargo.ladder is None or cargo.price_rub is None:
+            continue
+        climbing += 1
+        if cargo.price_rub >= cargo.ladder.ceiling_rub - 1:
+            ceiling += 1
+    return {"live": climbing, "at_ceiling": ceiling}
+
+
+def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
+    """Рейсы каждой машины в окне вокруг «сейчас» и её загрузка с начала прогона.
+
+    Загрузка считается как в сводке прогона: рабочее время под бронью к рабочему времени со старта.
+    Машина уже в городе погрузки выезжает в начале погрузки: arrive_pickup у неё раньше depart_at.
+    """
+    scenario = sim.engine.scenario
+    start = sim.engine.clock.start
+    window_from = now - FLEET_BACK
+    window_to = now + FLEET_AHEAD
+    span = work_between(start, now, day_start=scenario.day_start, day_end=scenario.day_end) if now > start else 0
+    trips: dict[str, list[dict[str, Any]]] = {}
+    for cargo_id, plan in sim.plans.items():
+        cargo = sim.cargos.get(cargo_id)
+        if cargo is None or cargo.state == "expired":
+            continue
+        if plan.unload_end < window_from or plan.depart_at > window_to:
+            continue
+        trips.setdefault(plan.truck_id, []).append(
+            {
+                "cargo_id": cargo_id,
+                "origin": cargo.origin,
+                "dest": cargo.dest,
+                "from_city": plan.origin_city,
+                "state": cargo.state,
+                "depart_at": plan.depart_at.isoformat(),
+                "arrive_pickup": plan.arrive_pickup.isoformat(),
+                "load_start": plan.load_start.isoformat(),
+                "load_end": plan.load_end.isoformat(),
+                "arrive_dest": plan.arrive_dest.isoformat(),
+                "unload_end": plan.unload_end.isoformat(),
+                "deadhead_km": plan.deadhead_km,
+                "loaded_km": plan.loaded_km,
+            }
+        )
+    trucks: list[dict[str, Any]] = []
+    for truck in sim.engine.trucks.values():
+        busy = 0
+        for binding in truck.bindings:
+            left = max(binding.start, start)
+            right = min(binding.end, now)
+            if right > left:
+                busy += work_between(left, right, day_start=scenario.day_start, day_end=scenario.day_end)
+        rows = trips.get(truck.truck_id, [])
+        rows.sort(key=lambda row: row["depart_at"])
+        trucks.append(
+            {
+                "id": truck.truck_id,
+                "company_id": truck.company_id,
+                "city": truck.city,
+                "state": truck.state,
+                "utilization_pct": 100.0 * busy / span if span > 0 else 0.0,
+                "trips": rows,
+            }
+        )
+    trucks.sort(key=lambda row: (row["company_id"], _truck_order(row["id"])))
+    return {"from": window_from.isoformat(), "to": window_to.isoformat(), "trucks": trucks}
+
+
+def _truck_order(truck_id: str) -> tuple[str, int]:
+    """«ТК1-10» после «ТК1-9»: номер машины сравнивается как число."""
+    head, _, tail = truck_id.rpartition("-")
+    return (head, int(tail)) if tail.isdigit() else (truck_id, 0)

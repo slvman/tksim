@@ -285,6 +285,8 @@ function applySnapshot(next, live = false) {
   for (const company of next.companies) companyById.set(company.id, company);
   document.querySelector("#bus-label").textContent = `LocalBus · ${next.rates_label || "демо-ставки"}`;
   renderSpeeds();
+  // Плитки сверху меняют высоту колонки карты: заполнить их до того, как карта измерит место.
+  if (typeof renderStats === "function") renderStats();
   renderCompanies();
   renderMapStructure();
   renderTrips();
@@ -337,7 +339,8 @@ function renderSpeeds() {
 }
 
 function renderCompanies() {
-  const shown = state.companies.map((c) => [c.id, c.name, c.color, c.kind, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out]);
+  const plSig = (c) => (typeof companyPlSig === "function" ? companyPlSig(c) : null);
+  const shown = state.companies.map((c) => [c.id, c.name, c.color, c.kind, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out, plSig(c)]);
   if (unchanged("companies", shown)) return;
   companiesEl.replaceChildren(
     ...state.companies.map((company) => {
@@ -355,8 +358,12 @@ function renderCompanies() {
       const earned = document.createElement("span");
       const amount = Number(company.earned_rub) || 0;
       earned.className = "card-earned" + (amount < 0 ? " is-neg" : "") + (amount === 0 ? " is-zero" : "");
-      earned.textContent = `${money(amount)} ₽`;
+      earned.textContent = typeof rubText === "function" ? rubText(amount) : `${money(amount)} ₽`;
       head.append(left, earned);
+      // Итог от нуля, штриховка — ожидаемое по сделкам в работе; справа — покрытие постоянных маржой.
+      const pl = document.createElement("div");
+      pl.className = "card-pl";
+      if (typeof companyPlHtml === "function") pl.innerHTML = companyPlHtml(company);
       const counts = document.createElement("div");
       counts.className = "counts";
       const c = company.counts;
@@ -389,7 +396,7 @@ function renderCompanies() {
         pulse.append(part, " ");
       }
       counts.append(pulse);
-      card.append(head, counts);
+      card.append(head, pl, counts);
       card.addEventListener("click", () => {
         window.open(`/company/${encodeURIComponent(company.id)}`, "_blank", "noopener");
       });
@@ -503,14 +510,24 @@ const pinPad = { tl: [PIN_EDGE, PIN_EDGE], br: [PIN_EDGE, PIN_EDGE] };
 
 function fitFrame(frame, cities) {
   const { tl, br } = pinPad;
+  // Узкая карта: подписи не влезают даже на minZoom. Запас без потолка рос с каждым проходом,
+  // fitBounds получал отступы больше самой карты и уходил в maxZoom — города пропадали из кадра.
+  const size = map.getSize();
+  const capX = Math.floor(size.x / 4);
+  const capY = Math.floor(size.y / 4);
   for (let pass = 0; pass < 4; pass += 1) {
-    map.fitBounds(frame, { paddingTopLeft: tl, paddingBottomRight: br, maxZoom: 9, animate: false });
+    map.fitBounds(frame, {
+      paddingTopLeft: [Math.min(tl[0], capX), Math.min(tl[1], capY)],
+      paddingBottomRight: [Math.min(br[0], capX), Math.min(br[1], capY)],
+      maxZoom: 9,
+      animate: false,
+    });
     const out = pinOverflow(PIN_EDGE);
     if (Math.max(out.left, out.top, out.right, out.bottom) < 1) break;
-    tl[0] += Math.ceil(out.left);
-    tl[1] += Math.ceil(out.top);
-    br[0] += Math.ceil(out.right);
-    br[1] += Math.ceil(out.bottom);
+    tl[0] = Math.min(capX, tl[0] + Math.ceil(out.left));
+    tl[1] = Math.min(capY, tl[1] + Math.ceil(out.top));
+    br[0] = Math.min(capX, br[0] + Math.ceil(out.right));
+    br[1] = Math.min(capY, br[1] + Math.ceil(out.bottom));
   }
   lockMapLimits(cities);
 }
@@ -647,12 +664,7 @@ function renderMapStructure() {
       }
     }
   }
-  if (state.cities.length) {
-    if (!fitted) {
-      fitCities(state.cities);
-      fitted = true;
-    }
-  }
+  if (state.cities.length && !fitted) refitMap();
   const nextLineSig = state.trucks
     .map((truck) =>
       (truck.segments || [])
@@ -843,20 +855,8 @@ function renderFreight() {
   const freight = state.freight;
   const cargoStats = freight.cargos || {};
   const tripStats = freight.trips || {};
-  if (!unchanged("freight-cargo-stats", cargoStats)) fillStats(document.querySelector("#cargo-stats"), [
-    ["всего", cargoStats.created ?? 0],
-    ["живые", cargoStats.open ?? 0],
-    ["новые", cargoStats.new ?? 0],
-    ["поиск", cargoStats.searching ?? 0],
-    ["назначены", cargoStats.assigned ?? 0],
-    ["погрузка", cargoStats.loading ?? 0],
-    ["в рейсе", cargoStats.in_transit ?? 0],
-    ["доставлены", cargoStats.delivered ?? 0],
-    ["сняты", cargoStats.expired ?? 0],
-    ["со ставкой", cargoStats.with_rate ?? 0],
-    ["без ставки", cargoStats.without_rate ?? 0],
-    ["общие", cargoStats.shared ?? 0],
-  ]);
+  // Состав грузов — одной полосой по состояниям (stats.js), числа — в легенде под ней.
+  if (typeof renderCargoFunnel === "function") renderCargoFunnel(cargoStats);
   if (!unchanged("freight-trip-stats", [
     tripStats.in_transit,
     tripStats.waiting,
@@ -1094,24 +1094,30 @@ function freightTripItem(trip, listId) {
   return item;
 }
 
+const DASH_VIEWS = { map: "#view-map", freight: "#view-freight", report: "#view-report" };
+
 function selectDash(name) {
-  const freight = name === "freight";
-  const mapView = document.querySelector("#view-map");
-  const freightView = document.querySelector("#view-freight");
-  if (!mapView || !freightView) return;
-  mapView.hidden = freight;
-  freightView.hidden = !freight;
+  const pick = DASH_VIEWS[name] ? name : "map";
+  for (const [key, selector] of Object.entries(DASH_VIEWS)) {
+    const view = document.querySelector(selector);
+    if (view) view.hidden = key !== pick;
+  }
   for (const button of document.querySelectorAll(".dash-tab")) {
-    const on = button.dataset.dash === (freight ? "freight" : "map");
+    const on = button.dataset.dash === pick;
     button.classList.toggle("is-on", on);
     button.setAttribute("aria-selected", on ? "true" : "false");
   }
   try {
-    sessionStorage.setItem("tksim-dash", freight ? "freight" : "map");
+    sessionStorage.setItem("tksim-dash", pick);
   } catch {
     /* приватный режим не хранит вкладку */
   }
-  if (!freight && typeof map !== "undefined" && map) map.invalidateSize();
+  if (pick === "map" && typeof map !== "undefined" && map) {
+    map.invalidateSize();
+    refitMap();
+  }
+  // Скрытая вкладка не знает своей ширины: графики дорисовываются, когда она открыта.
+  if (typeof renderStats === "function") renderStats();
 }
 
 function renderClock() {
@@ -1726,9 +1732,16 @@ document.querySelector("#reset-confirm").addEventListener("click", async () => {
   applySnapshot(snap);
 });
 
+/** Карта на скрытой вкладке имеет нулевой размер: подгонка под него раздувает pinPad, и кадр улетает. */
+function mapVisible() {
+  const view = document.querySelector("#view-map");
+  return !view || !view.hidden;
+}
+
 function refitMap() {
-  if (!state || !state.cities.length) return;
+  if (!state || !state.cities.length || !mapVisible()) return;
   fitCities(state.cities);
+  fitted = true;
 }
 
 window.addEventListener("resize", refitMap);
@@ -1849,6 +1862,6 @@ try {
 } catch {
   savedDash = "map";
 }
-selectDash(savedDash === "freight" ? "freight" : "map");
+selectDash(savedDash);
 
 connect();
