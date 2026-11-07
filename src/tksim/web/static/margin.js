@@ -264,8 +264,11 @@
     });
     if ($("#f-truck-city").value) params.set("truck", $("#f-truck-city").value);
     if (c.lift) params.set("lift", String(c.lift));
-    if (window.location.protocol.startsWith("http")) {
+    if (window.__MARGIN_DATA__ || !window.location.protocol.startsWith("http")) return;
+    try {
       window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
+    } catch (error) {
+      /* Адрес — удобство, не состояние: без него страница работает так же. */
     }
   }
 
@@ -933,8 +936,8 @@
       return items;
     }
     const mg = q.margin;
-    const parts = [`направление ${num(mg.direction)}`, `простой −${num(mg.relief, 2)}`, `цепочка +${num(mg.chain)}`];
-    if (mg.concession) parts.push(`уступка −${num(mg.concession, 2)}`);
+    const parts = [`направление ${num(mg.direction)}`, `простой ${signed(-mg.relief)}`, `цепочка ${signed(mg.chain)}`];
+    if (mg.concession) parts.push(`уступка ${signed(-mg.concession)}`);
     step(items, t1, "ТК", C.carrier, `«Готов от ${rub(q.rate)}»`, `себестоимость ${rub(sim.cost)} × (1 + ${num(mg.margin, 2)} %); маржа машины: ${parts.join(", ")}`);
     if (q.accepted) {
       step(items, t1, "Экспедитор", C.forwarder, `${rub(q.rate)} ≤ потолка ${rub(q.ceiling)} — ставка ровно ${rub(q.rate)}`, `потолок = цена ${rub(q.price)} × (1 − ${num(sim.floor)} %); своя ставка раунда была бы ${rub(M.offerRate(q.price, sim.startMargin))}`);
@@ -1017,7 +1020,7 @@
     if (sim.deal) {
       const at = sim.deal.t;
       const mg = sim.marginAt(at);
-      step(items, at, "ТК", C.carrier, `Цена ${rub(sim.deal.price)} ≥ порога ${rub(sim.threshold(at))} — везёт своим парком`, `маржа машины ${pts(mg.margin)}: направление ${num(mg.direction)}, простой −${num(mg.relief, 2)} (${num(c.idle0 + at, 1)} ч), цепочка +${num(mg.chain)}`);
+      step(items, at, "ТК", C.carrier, `Цена ${rub(sim.deal.price)} ≥ порога ${rub(sim.threshold(at))} — везёт своим парком`, `маржа машины ${pts(mg.margin)}: направление ${num(mg.direction)}, простой ${signed(-mg.relief)} (${num(c.idle0 + at, 1)} ч), цепочка ${signed(mg.chain)}`);
       step(items, at, "Итог", null, `ТК ${rub(sim.deal.carrierProfit)} (${pct((sim.deal.carrierProfit / sim.cost) * 100)} к себестоимости)`, "общий лот разыгрывается так же: побеждает самая ранняя погрузка среди ТК, у которых цена проходит порог", "is-final");
     } else {
       step(items, sim.failure.t, "Итог", null, failureText(sim, c), null, "is-bad");
