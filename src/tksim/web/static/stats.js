@@ -212,7 +212,7 @@ function renderKpis() {
   ].join("");
 }
 
-/* ---------- состав грузов (вкладка «Грузы и рейсы») ---------- */
+/* ---------- состав грузов (вкладка «Грузы») ---------- */
 
 function renderCargoFunnel(cargo) {
   const box = document.querySelector("#cargo-stats");
@@ -234,7 +234,7 @@ function renderCargoFunnel(cargo) {
     <div class="funnel-legend">${legend}</div>`;
 }
 
-/* ---------- рейсы (вкладка «Грузы и рейсы») ---------- */
+/* ---------- рейсы (вкладка «Рейсы») ---------- */
 
 // Этапы по ходу рейса; подписи — те же, что в таблицах рейсов (TRIP_STAGE_RU в app.js).
 const TRIP_STAGE_BAR = [
@@ -360,18 +360,18 @@ function tripCarrierTable(trips) {
       return `<tr>
         <th><i class="sw round" style="background:${color}"></i>${esc(row.id)}</th>
         <td class="num">${absNum(row.active)} · ${absNum(row.completed)}</td>
-        <td data-tip="${esc(kmTip)}"><span class="ts-km"><i style="width:${loadedW.toFixed(1)}%;background:${color}"></i><i class="is-empty" style="width:${emptyW.toFixed(1)}%;--c:${color}"></i></span><span class="ts-km-n">${absNum(km)}</span><span class="t-mu">${pctText(row.empty_share_pct)}</span></td>
-        <td><span class="ts-util">${meter(row.utilization_pct, color)}</span><span class="ts-km-n">${pctText(row.utilization_pct)}</span></td>
+        <td class="num ts-bar-cell" data-tip="${esc(kmTip)}">${absNum(km)}<span class="t-mu">${pctText(row.empty_share_pct)}</span><span class="ts-km"><i style="width:${loadedW.toFixed(1)}%;background:${color}"></i><i class="is-empty" style="width:${emptyW.toFixed(1)}%;--c:${color}"></i></span></td>
+        <td class="num ts-bar-cell">${pctText(row.utilization_pct)}<span class="ts-util">${meter(row.utilization_pct, color)}</span></td>
         <td class="num" data-tip="${esc(profitTip)}">${signedSpan(row.profit_rub, signedMoney(row.profit_rub))}</td>
         <td class="num">${marginText(row.margin_pct)}</td>
         <td class="num">${absNum(row.rounds)}</td>
       </tr>`;
     })
     .join("");
-  return `<table class="ts-table ts-carriers">
-    <thead><tr><th>ТК</th><th class="num">в деле · заверш.</th><th>пробег, км · доля порожнего</th><th>загрузка</th><th class="num">прибыль, ₽</th><th class="num">маржа</th><th class="num">круги</th></tr></thead>
+  return `<div class="ts-scroll"><table class="ts-table ts-carriers">
+    <thead><tr><th>ТК</th><th class="num">в деле · заверш.</th><th class="num">пробег, км · доля порожнего</th><th class="num">загрузка</th><th class="num">прибыль, ₽</th><th class="num">маржа</th><th class="num">круги</th></tr></thead>
     <tbody>${body}</tbody>
-  </table>`;
+  </table></div>`;
 }
 
 function renderTripStats(trips) {
@@ -382,12 +382,18 @@ function renderTripStats(trips) {
   box.innerHTML = `
     ${tripStageBar(trips)}
     ${tripTiles(trips)}
-    <h3>Деньги рейсов</h3>
-    ${tripMoneyTable(trips)}
-    <h3>Маржа ТК: круг и одиночный рейс</h3>
-    ${tripRoundCompare(trips)}
-    <h3>По ТК</h3>
-    ${tripCarrierTable(trips)}`;
+    <div class="ts-cols">
+      <div>
+        <h3>Деньги рейсов</h3>
+        ${tripMoneyTable(trips)}
+        <h3>Маржа ТК: круг и одиночный рейс</h3>
+        ${tripRoundCompare(trips)}
+      </div>
+      <div>
+        <h3>По ТК</h3>
+        ${tripCarrierTable(trips)}
+      </div>
+    </div>`;
 }
 
 /* ---------- итог в карточке компании ---------- */
