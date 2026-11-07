@@ -379,12 +379,26 @@ function renderSpeeds() {
   pauseBtn.classList.toggle("is-paused", state.clock.paused);
 }
 
+/** Блоки на главной: сначала ТК, потом экспедиторы. Внутри группы порядок снимка не меняется. */
+function dashboardCompanies(companies) {
+  const carriers = [];
+  const forwarders = [];
+  const rest = [];
+  for (const company of companies) {
+    if (company.kind === "carrier") carriers.push(company);
+    else if (company.kind === "forwarder") forwarders.push(company);
+    else rest.push(company);
+  }
+  return carriers.concat(forwarders, rest);
+}
+
 function renderCompanies() {
   const sig = (c) => (typeof companyCardSig === "function" ? companyCardSig(c) : null);
-  const shown = state.companies.map((c) => [c.id, c.name, c.color, c.kind, c.home, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out, sig(c)]);
+  const companies = dashboardCompanies(state.companies);
+  const shown = companies.map((c) => [c.id, c.name, c.color, c.kind, c.home, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out, sig(c)]);
   if (unchanged("companies", shown)) return;
   companiesEl.replaceChildren(
-    ...state.companies.map((company) => {
+    ...companies.map((company) => {
       const card = document.createElement("button");
       card.type = "button";
       card.className = `card company-card is-${company.kind}`;
