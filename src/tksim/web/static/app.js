@@ -933,6 +933,7 @@ function renderLiveCargos(rows) {
     row.vs_avg_pct,
     row.avg_rub,
     row.state,
+    row.carrier_id,
     row.load_from,
     row.load_to,
     (row.visibility || []).join(","),
@@ -941,7 +942,7 @@ function renderLiveCargos(rows) {
   if (!rows.length) {
     const tr = document.createElement("tr");
     const td = cell("Нет живых грузов", "freight-empty");
-    td.colSpan = 8;
+    td.colSpan = 9;
     tr.append(td);
     body.replaceChildren(tr);
     return;
@@ -974,6 +975,7 @@ function renderLiveCargos(rows) {
         cell(when(row.updated_at)),
         direction,
         cell(cargoStateRu(row.state)),
+        cell(row.carrier_id || "—"),
         cell(loadDays(row.load_from, row.load_to)),
         cell(row.price_rub == null ? "—" : `${money(row.price_rub)} ₽`, "num"),
         vs,
