@@ -697,7 +697,7 @@ function fleetSvg(w, fleet, now) {
     const barY = f1(rowY + rowH * 0.3);
     const barH = f1(Math.min(rowH * 0.4, 10));
     const textY = f1(rowY + rowH / 2 + 4);
-    const utilTip = `<b>${esc(truck.id)}</b>: пробег с грузом ${pctText(util)} рабочего времени с начала прогона<br>порожний подгон ${pctText(dead)} · простой ${pctText(idle)}`;
+    const utilTip = `<b>${esc(truck.id)}</b>: с грузом ${pctText(util)} рабочего времени с начала прогона<br>порожний подгон ${pctText(dead)} · простой ${pctText(idle)}`;
     s += `<g data-tip="${esc(utilTip)}">`;
     s += `<rect x="${utilBarX}" y="${barY}" width="${barW}" height="${barH}" rx="2" fill="${CH.track}"/>`;
     s += `<rect x="${f1(utilBarX + (barW * util) / 100)}" y="${barY}" width="${f1((barW * dead) / 100)}" height="${barH}" fill="${hatch}"/>`;
