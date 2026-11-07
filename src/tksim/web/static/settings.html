@@ -192,11 +192,20 @@
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="unclaimed-raise-max">Максимум повышения, пока груз не взяли</label>
-                  <p class="field-hint">Потолок цены заказчика: средняя ATI плюс этот процент. Выше лестница не поднимает цену груза, который ещё не взяли. Сейчас 40.</p>
+                  <label class="field-label" for="unclaimed-raise-max-carrier">Максимум, прямой груз ТК</label>
+                  <p class="field-hint">Груз, который видит только своя ТК. Потолок — средняя ATI плюс этот процент, пока рейс не назначен. Сейчас 20.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="unclaimed-raise-max" name="unclaimed-raise-max" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_max_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                  <span class="unit-input"><input id="unclaimed-raise-max-carrier" name="unclaimed-raise-max-carrier" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_max_carrier_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="unclaimed-raise-max-group">Максимум, экспедитор или группа</label>
+                  <p class="field-hint">Груз экспедитора или общий лот. Потолок — средняя ATI плюс этот процент, пока рейс не назначен. Сейчас 40.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="unclaimed-raise-max-group" name="unclaimed-raise-max-group" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_max_group_pct" data-type="float" data-unit="%" required><i>%</i></span>
                 </div>
               </div>
             </div>

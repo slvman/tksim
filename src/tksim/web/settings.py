@@ -22,7 +22,11 @@ from tksim.agents.daily import (
     DEFAULT_TIMEOUT_S,
     DailyCallConfig,
 )
-from tksim.cargo.ladder import DEFAULT_UNCLAIMED_RAISE_MAX_PCT, DEFAULT_UNCLAIMED_RAISE_PCT
+from tksim.cargo.ladder import (
+    DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT,
+    DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT,
+    DEFAULT_UNCLAIMED_RAISE_PCT,
+)
 from tksim.resources import runtime_dir
 from tksim.scenario import START_TRUCKS, Policy, Scenario
 
@@ -54,7 +58,8 @@ class SystemSettings:
     expire_days: int
     ladder_step_hours: int
     unclaimed_raise_pct: float
-    unclaimed_raise_max_pct: float
+    unclaimed_raise_max_carrier_pct: float
+    unclaimed_raise_max_group_pct: float
     journal_query_limit: int
     journal_limit_max: int
     journal_limit: int
@@ -87,7 +92,8 @@ class SystemSettings:
             expire_days=cargo.expire_days,
             ladder_step_hours=cargo.ladder_step_hours,
             unclaimed_raise_pct=cargo.unclaimed_raise_pct,
-            unclaimed_raise_max_pct=cargo.unclaimed_raise_max_pct,
+            unclaimed_raise_max_carrier_pct=cargo.unclaimed_raise_max_carrier_pct,
+            unclaimed_raise_max_group_pct=cargo.unclaimed_raise_max_group_pct,
             journal_query_limit=JOURNAL_QUERY_LIMIT,
             journal_limit_max=JOURNAL_LIMIT_MAX,
             journal_limit=JOURNAL_LIMIT,
@@ -181,9 +187,13 @@ class SystemSettings:
                 cargo.get("unclaimed_raise_pct", DEFAULT_UNCLAIMED_RAISE_PCT),
                 "Повышение за шаг, пока груз не взяли",
             ),
-            unclaimed_raise_max_pct=_non_negative_float(
-                cargo.get("unclaimed_raise_max_pct", DEFAULT_UNCLAIMED_RAISE_MAX_PCT),
-                "Максимум повышения, пока груз не взяли",
+            unclaimed_raise_max_carrier_pct=_non_negative_float(
+                cargo.get("unclaimed_raise_max_carrier_pct", DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT),
+                "Максимум, прямой груз ТК",
+            ),
+            unclaimed_raise_max_group_pct=_non_negative_float(
+                cargo.get("unclaimed_raise_max_group_pct", DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT),
+                "Максимум, экспедитор или группа",
             ),
             journal_query_limit=_positive_int(
                 _need(journal, "journal_query_limit", "Запрос журнала на главной"),
@@ -246,7 +256,8 @@ class SystemSettings:
                 "expire_days": self.expire_days,
                 "ladder_step_hours": self.ladder_step_hours,
                 "unclaimed_raise_pct": self.unclaimed_raise_pct,
-                "unclaimed_raise_max_pct": self.unclaimed_raise_max_pct,
+                "unclaimed_raise_max_carrier_pct": self.unclaimed_raise_max_carrier_pct,
+                "unclaimed_raise_max_group_pct": self.unclaimed_raise_max_group_pct,
             },
             "journal": {
                 "journal_query_limit": self.journal_query_limit,
@@ -317,7 +328,8 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         expire_days=settings.expire_days,
         ladder_step_hours=settings.ladder_step_hours,
         unclaimed_raise_pct=settings.unclaimed_raise_pct,
-        unclaimed_raise_max_pct=settings.unclaimed_raise_max_pct,
+        unclaimed_raise_max_carrier_pct=settings.unclaimed_raise_max_carrier_pct,
+        unclaimed_raise_max_group_pct=settings.unclaimed_raise_max_group_pct,
     )
     speed = replace(scenario.speed, default_local=settings.default_local)
     return replace(

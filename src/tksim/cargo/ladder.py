@@ -1,7 +1,8 @@
 """Лестница ставки входящего груза от средней ATI.
 
-Старт — средняя минус 5%. Потолок — средняя плюс ``unclaimed_raise_max_pct``
-(по умолчанию 40%). Шаг в процентах средней выбирается один раз на груз:
+Старт — средняя минус 5%. Потолок прямого груза ТК — средняя плюс
+``unclaimed_raise_max_carrier_pct`` (по умолчанию 20%), у экспедитора и общего
+лота — плюс ``unclaimed_raise_max_group_pct`` (по умолчанию 40%). Шаг в процентах средней выбирается один раз на груз:
 0% с вероятностью 10%, случайный шаг от 2% до 5% с вероятностью 60%,
 шаг 5% с вероятностью 30%. ``unclaimed_raise_pct`` (по умолчанию 5) оставляет
 эти проценты; другое число масштабирует их так, что бывшие 5% становятся им.
@@ -20,9 +21,11 @@ BAND_MAX_PCT = 5.0
 FIXED_STEP_PCT = 5.0
 START_DELTA = -0.05
 CEILING_DELTA = 0.40
-# Прежние константы шага и потолка. 5 оставляет розыгрыш step_pct как был.
+# Прежний шаг. 5 оставляет розыгрыш step_pct как был.
 DEFAULT_UNCLAIMED_RAISE_PCT = FIXED_STEP_PCT
-DEFAULT_UNCLAIMED_RAISE_MAX_PCT = 40.0
+# Прямой груз одной ТК. Экспедитор и общий лот держат прежний потолок +40%.
+DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT = 20.0
+DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT = 40.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,19 @@ def raise_step_pct(rolled_pct: float, configured_pct: float) -> float:
     if configured_pct == DEFAULT_UNCLAIMED_RAISE_PCT:
         return rolled_pct
     return rolled_pct * (configured_pct / DEFAULT_UNCLAIMED_RAISE_PCT)
+
+
+def unclaimed_max_raise_pct(
+    *,
+    shared: bool,
+    owner_kind: str | None,
+    carrier_pct: float,
+    group_pct: float,
+) -> float:
+    """Прямой груз одной ТК — свой потолок. Груз экспедитора и общий лот — другой."""
+    if not shared and owner_kind == "carrier":
+        return carrier_pct
+    return group_pct
 
 
 def raise_ceiling_rub(average_rub: float, max_raise_pct: float) -> int:
