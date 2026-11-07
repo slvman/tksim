@@ -1,27 +1,165 @@
 const form = document.querySelector("#company-form");
-const message = document.querySelector("#settings-message");
-const picker = document.querySelector("#company-pick");
-const kindLabel = document.querySelector("#company-kind");
 const homeSelect = form.querySelector("[data-key='home']");
+const { KIND_LABEL, number, numberAt, plural, textAt } = SettingsKit;
 
 const match = location.pathname.match(/^\/company\/(.+)\/settings\/?$/);
 let companyId = match ? decodeURIComponent(match[1]) : "";
+let navBuilt = false;
 
-function setMessage(text, ok) {
-  message.textContent = text;
-  message.classList.toggle("is-ok", ok);
-  message.classList.toggle("is-err", !ok);
+const INACTIVE = {
+  carrier: "Не действует у ТК: это сторона экспедитора. Значения хранятся у компании.",
+  forwarder: "Не действует у экспедитора: это сторона ТК. Значения хранятся у компании.",
+};
+
+/** Части через « · »; часть-массив — [до, жирное, после]. */
+function setSum(id, parts) {
+  const node = document.querySelector(id);
+  node.replaceChildren();
+  parts.filter(Boolean).forEach((part, index) => {
+    if (index) node.append(" · ");
+    if (Array.isArray(part)) {
+      const [before, strong, after] = part;
+      const bold = document.createElement("b");
+      bold.textContent = strong;
+      node.append(before || "", bold, after || "");
+    } else {
+      node.append(part);
+    }
+  });
 }
 
-function readInput(input) {
-  const kind = input.dataset.type || "text";
-  const raw = input.value.trim();
-  if (kind === "text") return raw;
-  if (raw === "") return null;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return raw;
-  return value;
+function range(low, high, unit) {
+  if (low == null || high == null) return null;
+  return `${low === high ? number(low) : `${number(low)}–${number(high)}`} ${unit}`;
 }
+
+function summarizeCompany() {
+  const fixed = numberAt(form, "fixed_cost_rub_per_month");
+  setSum("#sum-company", [
+    textAt(form, "home") ? ["дом — ", textAt(form, "home")] : null,
+    fixed != null ? ["≈ ", `${number(Math.round(fixed / 30), 0)} ₽`, " в день при 30 днях"] : null,
+  ]);
+}
+
+function summarizeFleet() {
+  const trucks = numberAt(form, "fleet_size");
+  const cost = numberAt(form, "cost_rub_per_km");
+  const trips = numberAt(form, "max_open_trips");
+  const isCarrier = !form.querySelector("[data-key='fleet_size']").disabled;
+  setSum("#sum-fleet", [
+    isCarrier && trucks != null ? ["", String(trucks), ` ${plural(trucks, "машина", "машины", "машин")} в парке`] : null,
+    isCarrier && cost != null ? ["", `${number(cost)} ₽/км`] : null,
+    trips != null ? ["до ", String(trips), " незавершённых рейсов на машину"] : null,
+  ]);
+}
+
+function summarizeMargin() {
+  const margin = numberAt(form, "margin_pct");
+  const floor = numberAt(form, "margin_floor_pct");
+  const lift = numberAt(form, "margin_lift_max_pct");
+  const cut = numberAt(form, "margin_cut_points");
+  const after = numberAt(form, "margin_cut_after_min");
+  const start = margin == null || floor == null ? null : Math.max(margin, floor);
+  setSum("#sum-margin", [
+    start != null ? ["старт ", range(start, Math.max(start, margin + (lift || 0)), "%")] : null,
+    cut != null && after != null ? ["после «низкой ставки» ", `−${number(cut)} п.п.`, ` через ${number(after)} мин`] : null,
+    floor != null ? ["не ниже ", `${number(floor)} %`] : null,
+  ]);
+  drawMarginScale(margin, floor, lift);
+}
+
+function drawMarginScale(margin, floor, lift) {
+  const scale = document.querySelector("#margin-scale");
+  const ticks = scale.querySelector(".margin-ticks");
+  const parts = {
+    floor: scale.querySelector(".margin-floor"),
+    lift: scale.querySelector(".margin-lift"),
+    start: scale.querySelector(".margin-start"),
+  };
+  if (margin == null || floor == null || lift == null) {
+    scale.hidden = true;
+    return;
+  }
+  scale.hidden = false;
+  const start = Math.max(margin, floor);
+  const top = Math.max(start + lift, floor, 10);
+  const max = Math.ceil((top * 1.15) / 10) * 10;
+  const at = (value) => `${(Math.min(value, max) / max) * 100}%`;
+  parts.floor.style.left = "0";
+  parts.floor.style.width = at(floor);
+  parts.lift.style.left = at(start);
+  parts.lift.style.width = `${(lift / max) * 100}%`;
+  parts.start.style.left = at(start);
+  const marks = [0, floor, start, start + lift, max];
+  const shown = [];
+  for (const value of marks) {
+    if (shown.some((item) => Math.abs(item - value) < max * 0.09)) continue;
+    shown.push(value);
+  }
+  ticks.replaceChildren(
+    ...shown.map((value) => {
+      const tick = document.createElement("span");
+      tick.style.left = at(value);
+      tick.textContent = value === max ? `${number(value)} %` : number(value);
+      if (value === 0) tick.style.transform = "none";
+      if (value === max) tick.style.transform = "translateX(-100%)";
+      return tick;
+    }),
+  );
+}
+
+function summarizePoll() {
+  const fanout = numberAt(form, "fanout_local");
+  const collect = numberAt(form, "forwarder_collect_min");
+  const wait = numberAt(form, "forwarder_deal_wait_min");
+  setSum("#sum-poll", [
+    fanout != null ? ["очередь до ", `${fanout} ТК`] : null,
+    collect != null ? ["ответ ждём ", `${collect} мин`] : null,
+    wait != null ? ["подтверждение — ", `${wait} мин`] : null,
+  ]);
+}
+
+function summarizeAnswer() {
+  const low = numberAt(form, "carrier_offer_window_min");
+  const high = numberAt(form, "carrier_offer_window_max");
+  const stall = numberAt(form, "carrier_stall_max_min");
+  setSum("#sum-answer", [
+    low != null && high != null && low > high ? "окно ожидания: «от» больше «до»" : null,
+    low != null && high != null && low <= high ? ["окно ожидания ", range(low, high, "мин")] : null,
+    stall != null ? ["пауза ради выгодного до ", `${stall} мин`] : null,
+  ]);
+}
+
+function summarizeRating() {
+  const penalty = numberAt(form, "cancel_rating_penalty");
+  setSum("#sum-rating", [
+    penalty != null ? ["отмена контрагента — ", `−${number(penalty)} «готов»`, " в его рейтинге у этой компании"] : null,
+  ]);
+}
+
+function summarize() {
+  summarizeCompany();
+  summarizeFleet();
+  summarizeMargin();
+  summarizePoll();
+  summarizeAnswer();
+  summarizeRating();
+}
+
+function pendingNote(data) {
+  const pending = data.fleet_pending || [];
+  return pending.length ? `До сброса ещё в рейсе: ${pending.join(", ")}` : "";
+}
+
+const page = SettingsKit.create({
+  form,
+  onChange: summarize,
+  onSaved(saved) {
+    show(saved);
+    const note = pendingNote(saved);
+    return note ? `Сохранено. ${note}` : null;
+  },
+});
 
 function fillCities(cities, selected) {
   homeSelect.replaceChildren(
@@ -35,109 +173,71 @@ function fillCities(cities, selected) {
   if (selected) homeSelect.value = selected;
 }
 
-function fillCompanies(companies) {
-  const previous = picker.value;
-  picker.replaceChildren(
-    ...companies.map((company) => {
-      const option = document.createElement("option");
-      option.value = company.id;
-      option.textContent = company.name;
-      return option;
-    }),
-  );
-  picker.value = companies.some((company) => company.id === companyId) ? companyId : previous;
-}
-
-function showCarrier(isCarrier) {
-  for (const node of form.querySelectorAll("[data-carrier]")) {
-    const label = node.closest("label") || node;
-    label.hidden = !isCarrier;
-    if (node instanceof HTMLInputElement) node.disabled = !isCarrier;
+function applyKind(kind) {
+  const isCarrier = kind === "carrier";
+  for (const input of form.querySelectorAll("[data-carrier]")) {
+    input.disabled = !isCarrier;
+    input.closest(".field").hidden = !isCarrier;
+  }
+  for (const card of form.querySelectorAll(".set-card[data-for]")) {
+    const off = card.dataset.for !== kind;
+    page.setInactive(card, off, off ? INACTIVE[kind] : "");
   }
 }
 
-function fill(data) {
+function show(data) {
   companyId = data.id;
-  kindLabel.textContent = data.kind === "carrier" ? "ТК" : "экспедитор";
   document.title = `tksim · ${data.name}`;
-  fillCompanies(data.companies || []);
+  document.querySelector("#company-title").textContent = data.name;
+  const own = (data.companies || []).find((company) => company.id === data.id);
+  const swatch = document.querySelector("#company-swatch");
+  swatch.hidden = !own || !own.color;
+  if (own && own.color) swatch.style.background = own.color;
+  const kind = document.querySelector("#company-kind");
+  kind.textContent = KIND_LABEL[data.kind] || data.kind;
+  kind.hidden = false;
+  const open = document.querySelector("#company-open");
+  open.href = `/company/${encodeURIComponent(data.id)}`;
+  open.hidden = false;
   fillCities(data.cities || [], data.home);
-  showCarrier(data.kind === "carrier");
-  for (const input of form.querySelectorAll("[data-key]")) {
-    if (input.disabled) continue;
-    if (input === homeSelect) continue;
-    const value = data[input.dataset.key];
-    if (value == null) continue;
-    input.value = String(value);
-  }
-  const pending = data.fleet_pending || [];
-  if (pending.length) {
-    setMessage(`Сохранено. До сброса ещё в рейсе: ${pending.join(", ")}`, true);
+  applyKind(data.kind);
+  if (!navBuilt) {
+    page.buildNav(data.id, data.companies || []);
+    navBuilt = true;
   }
 }
 
 async function load(id) {
-  const response = await fetch(`/api/companies/${encodeURIComponent(id)}/settings`);
-  if (!response.ok) {
-    setMessage("Компания не найдена", false);
+  page.setSaveUrl(`/api/companies/${encodeURIComponent(id)}/settings`);
+  const [settings, defaults] = await Promise.all([
+    fetch(`/api/companies/${encodeURIComponent(id)}/settings`).catch(() => null),
+    fetch(`/api/companies/${encodeURIComponent(id)}/settings/defaults`).catch(() => null),
+  ]);
+  if (!settings || !settings.ok) {
+    page.setMessage(settings ? "Компания не найдена" : "Сервер недоступен", "err");
     return;
   }
-  fill(await response.json());
+  const data = await settings.json();
+  show(data);
+  page.fill(data);
+  if (defaults && defaults.ok) page.setDefaults(await defaults.json());
+  const note = pendingNote(data);
+  if (note) page.setMessage(note, "info");
 }
 
 async function openFirst() {
-  const response = await fetch("/api/companies");
-  if (!response.ok) {
-    setMessage("Не удалось прочитать компании", false);
+  const response = await fetch("/api/companies").catch(() => null);
+  if (!response || !response.ok) {
+    page.setMessage("Не удалось прочитать компании", "err");
     return;
   }
   const companies = await response.json();
   if (!companies.length) {
-    setMessage("Нет компаний", false);
+    page.setMessage("Нет компаний", "err");
     return;
   }
   location.replace(`/company/${encodeURIComponent(companies[0].id)}/settings`);
 }
-
-picker.addEventListener("change", () => {
-  if (!picker.value || picker.value === companyId) return;
-  location.assign(`/company/${encodeURIComponent(picker.value)}/settings`);
-});
-
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (!companyId) return;
-  const payload = {};
-  for (const input of form.querySelectorAll("[data-key]")) {
-    if (input.disabled) continue;
-    payload[input.dataset.key] = readInput(input);
-  }
-  let response;
-  try {
-    response = await fetch(`/api/companies/${encodeURIComponent(companyId)}/settings`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    setMessage("Сервер недоступен", false);
-    return;
-  }
-  if (!response.ok) {
-    let detail = "Не сохранилось";
-    try {
-      const body = await response.json();
-      if (typeof body.detail === "string") detail = body.detail;
-    } catch {
-      /* общий текст */
-    }
-    setMessage(detail, false);
-    return;
-  }
-  const saved = await response.json();
-  fill(saved);
-  if (!(saved.fleet_pending || []).length) setMessage("Сохранено", true);
-});
 
 if (!companyId) openFirst();
 else load(companyId);

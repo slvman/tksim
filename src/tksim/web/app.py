@@ -139,6 +139,10 @@ def create_app(
     def read_settings() -> dict[str, Any]:
         return session.system_payload()
 
+    @app.get("/api/settings/defaults")
+    def read_settings_defaults() -> dict[str, Any]:
+        return session.system_defaults()
+
     @app.post("/api/settings")
     async def write_settings(request: Request) -> dict[str, Any]:
         try:
@@ -153,6 +157,13 @@ def create_app(
     @app.get("/api/companies/{company_id}/settings")
     def read_company_settings(company_id: str) -> dict[str, Any]:
         payload = session.company_settings(company_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="company not found")
+        return payload
+
+    @app.get("/api/companies/{company_id}/settings/defaults")
+    def read_company_defaults(company_id: str) -> dict[str, Any]:
+        payload = session.company_defaults(company_id)
         if payload is None:
             raise HTTPException(status_code=404, detail="company not found")
         return payload

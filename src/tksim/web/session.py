@@ -86,6 +86,8 @@ class LiveSession:
 
     def _boot(self) -> None:
         scenario = load_scenario()
+        # Чистый toml без оверлеев: с ним страницы настроек сравнивают текущие значения.
+        self._toml = scenario
         self.system = load_system_settings(scenario, self.settings_path)
         scenario = apply_system_settings(scenario, self.system)
         scenario = load_company_overlay(scenario, self.company_settings_path)
@@ -338,9 +340,22 @@ class LiveSession:
             write_system_settings(self.settings_path, settings)
             return settings.to_dict()
 
+    def system_defaults(self) -> dict[str, Any]:
+        """Настройки системы из одного ``scenario.toml``, без ``system_settings.json``."""
+        with self._lock:
+            return SystemSettings.from_scenario(self._toml).to_dict()
+
     def company_settings(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
             return self._company_settings_payload(company_id)
+
+    def company_defaults(self, company_id: str) -> dict[str, Any] | None:
+        """Параметры компании из одного ``scenario.toml``, без ``company_settings.json``."""
+        with self._lock:
+            try:
+                return patch_from_company(self._toml, company_id).to_dict()
+            except KeyError:
+                return None
 
     def update_company(self, company_id: str, payload: Any) -> dict[str, Any]:
         """Проверить, применить к живому миру и дописать оверлей этой компании."""
@@ -378,7 +393,8 @@ class LiveSession:
             "name": company.name,
             "kind": company.kind,
             "companies": [
-                {"id": item.company_id, "name": item.name, "kind": item.kind} for item in self.engine.scenario.companies
+                {"id": item.company_id, "name": item.name, "kind": item.kind, "color": item.color}
+                for item in self.engine.scenario.companies
             ],
             "cities": [{"code": city.sim_code, "name": city.name} for city in self.engine.scenario.cities],
             "fleet_pending": pending,

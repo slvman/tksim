@@ -96,12 +96,13 @@ def test_settings_page_and_header_links(tmp_path: Path) -> None:
         assert page.status_code == 200
         assert "Окно погрузки" not in page.text
         assert "Погрузка, часы" not in page.text
-        assert "Порожний, доля ₽/км" in page.text
+        assert "Порожний подгон, доля ₽/км" in page.text
         assert "Расстановка машин — со следующего сброса." in page.text
         assert 'data-key="cargo.ladder_step_hours"' in page.text
         assert 'data-key="sim_hour_seconds"' in page.text
         assert "Сохранить" in page.text
-        script = client.get("/static/settings.js").text
+        assert "/static/settings-kit.js" in page.text
+        script = client.get("/static/settings-kit.js").text
         assert "input.value" in script
         assert 'href="/settings"' in client.get("/").text
         assert 'href="/settings"' in client.get("/company/ТК1").text
