@@ -140,7 +140,7 @@
         const { inDay } = split(t);
         return dayHours - inDay > cutoffMin / 60 + eps;
       },
-      /* Ближайшее утро после t, в часах от появления. */
+      /* Ближайшее утро после t, в часах от появления. Это же — конец дня, в котором лежит t. */
       nextMorning(t) {
         const { day } = split(t);
         return (day + 1) * dayHours - offset;
@@ -176,7 +176,12 @@
    *   idle0, awayTrips, stepPct, ladderStepHours, channel ("forwarder" | "own"),
    *   policy {margin_pct, margin_floor_pct, margin_cut_after_min, margin_cut_points, next_round_hours},
    *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, kmPerDay,
-   *   expireDays, startDelta, ceilingDelta, sampleMinutes
+   *   expireDays, startDelta, ceilingDelta, boardMinutes, sampleMinutes
+   *
+   * boardMinutes — окно вариантов ТК: если ставка не проходит мгновенное «Готов», ТК отвечает,
+   * когда окно закроется (в прогоне длина случайная, carrier_offer_window_min..max).
+   * Груз снимается в момент horizon: _refresh ставит expired при now >= expire_at раньше,
+   * чем агенты бронируют, поэтому сделка возможна только строго до этого момента.
    *
    * Окна погрузки нет: погрузка и выгрузка мгновенны, а погрузить груз можно до снятия
    * (expire_days рабочих суток от появления). Машина успевает, если порожний подгон с момента
@@ -201,6 +206,8 @@
     const threshold = (t) => minimumRate(cost, marginAt(t).margin);
     const instant = (t) => minimumRate(cost, marginAt(t).margin + INSTANT_MARGIN_EXTRA);
     const fits = (t) => t <= latestDeal + 1e-9;
+    const open = (t) => t < horizon - 1e-9;
+    const boardHours = Math.max(0, Number(input.boardMinutes) || 0) / 60;
 
     let quote = null;
     let deal = null;
@@ -216,8 +223,29 @@
         deal = { t: 0, rate: 0, price: 0, instant: true };
       }
     } else if (negotiate) {
+      /* Ставка ушла в offerAt. «Готов» — сразу или когда закроется окно вариантов; сделка — в этот момент
+       * по цене груза на нём. Срок снятия и подгон перепроверяются на момент «Готов». Окно, которое
+       * не закрылось до конца дня, обрывается в 18:00; утром экспедитор шлёт ставку следующим раундом
+       * через next_round_hours (приближение: ставка та же). */
+      const settle = (offerAt, rate) => {
+        let at = offerAt;
+        let retries = 0;
+        for (;;) {
+          if (!open(at)) return { failure: { kind: "expired", t: horizon } };
+          if (!fits(at)) return { failure: { kind: "late", t: at } };
+          const now = passesMargin(rate, cost, marginAt(at).margin + INSTANT_MARGIN_EXTRA);
+          const ready = now ? at : at + boardHours;
+          if (now || ready < clock.nextMorning(at) - 1e-9) {
+            if (!open(ready)) return { failure: { kind: "expired", t: horizon } };
+            if (!fits(ready)) return { failure: { kind: "late", t: ready } };
+            return { deal: { t: ready, offerAt: at, rate, price: price(ready), instant: now, retries } };
+          }
+          retries += 1;
+          at = clock.nextMorning(at) + input.policy.next_round_hours;
+        }
+      };
       const t1 = clock.dialogsAllowed(0) ? 0 : clock.nextMorning(0);
-      if (t1 > horizon) {
+      if (!open(t1)) {
         failure = { kind: "expired", t: horizon };
       } else if (!fits(t1)) {
         failure = { kind: "late", t: t1 };
@@ -225,35 +253,37 @@
         const q = threshold(t1);
         const c1 = offerRate(price(t1), floor);
         quote = { t: t1, rate: q, ceiling: c1, price: price(t1), margin: marginAt(t1), accepted: q <= c1 };
+        let offerAt = null;
         if (q <= c1) {
-          deal = { t: t1, rate: q, price: price(t1), instant: passesMargin(q, cost, marginAt(t1).margin + INSTANT_MARGIN_EXTRA) };
-        } else if (input.startMargin > floor) {
-          /* Максимум экспедитора ушёл и получил «низкая ставка»: через margin_cut_after_min маржа раунда падает. */
-          cutAt = t1 + input.policy.margin_cut_after_min / 60;
-        }
-        if (q > c1) {
-          let found = null;
-          for (let k = Math.floor((t1 + 1e-9) / stepH) + 1; k * stepH <= horizon + 1e-9; k += 1) {
+          offerAt = t1;
+        } else {
+          if (input.startMargin > floor) {
+            /* Максимум экспедитора ушёл и получил «низкая ставка»: через margin_cut_after_min маржа раунда падает. */
+            cutAt = t1 + input.policy.margin_cut_after_min / 60;
+          }
+          for (let k = Math.floor((t1 + 1e-9) / stepH) + 1; k * stepH < horizon - 1e-9; k += 1) {
             let t = k * stepH;
             if (offerRate(ladderPrice(ladder, k), floor) < q) continue;
             if (!clock.dialogsAllowed(t)) t = clock.nextMorning(t);
-            found = t;
+            offerAt = t;
             break;
           }
-          if (found === null || found > horizon + 1e-9) {
+          if (offerAt === null || !open(offerAt)) {
             const capped = offerRate(ladder.ceiling, floor) < q || input.stepPct <= 0;
             failure = { kind: capped ? "never" : "expired", t: horizon };
-          } else if (!fits(found)) {
-            failure = { kind: "late", t: found };
-          } else {
-            deal = { t: found, rate: q, price: price(found), instant: passesMargin(q, cost, marginAt(found).margin + INSTANT_MARGIN_EXTRA) };
+            offerAt = null;
           }
+        }
+        if (offerAt !== null) {
+          const result = settle(offerAt, q);
+          deal = result.deal || null;
+          failure = result.failure || null;
         }
       }
     } else {
       /* Свой груз ТК: каждый проход сравнивает текущую цену с порогом машины (без шага уступки). */
       let found = null;
-      for (let minute = 0; minute <= Math.round(horizon * 60); minute += 1) {
+      for (let minute = 0; minute < Math.round(horizon * 60); minute += 1) {
         const t = minute / 60;
         if (!fits(t)) break;
         if (passesMargin(price(t), cost, marginAt(t).margin)) {
@@ -263,7 +293,8 @@
       }
       if (found === null) {
         const lastFit = Math.min(horizon, Math.max(0, latestDeal));
-        const reachable = passesMargin(price(horizon), cost, marginAt(horizon).margin);
+        const last = Math.max(0, horizon - 1 / 60);
+        const reachable = passesMargin(price(last), cost, marginAt(last).margin);
         failure = latestDeal < horizon && reachable ? { kind: "late", t: lastFit } : { kind: "never", t: horizon };
       } else {
         deal = { t: found, rate: price(found), price: price(found), instant: true };

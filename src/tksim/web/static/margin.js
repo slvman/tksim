@@ -236,6 +236,7 @@
     set("#f-lift", "lift");
     if ($("#f-origin").value === $("#f-dest").value) $("#f-dest").value = state.data.cities.find((item) => item.code !== $("#f-origin").value).code;
     resetTuning();
+    set("#f-board", "board");
   }
 
   function writeQuery(c) {
@@ -249,6 +250,7 @@
       appear: String(c.appearMin),
       idle: String(c.idle0),
       away: String(c.away),
+      board: String(c.boardMinutes),
     });
     if ($("#f-truck-city").value) params.set("truck", $("#f-truck-city").value);
     if (c.lift) params.set("lift", String(c.lift));
@@ -267,6 +269,9 @@
     $("#t-chain").value = tuning.chain_surcharge;
     $("#t-round").value = tuning.round_trip_margin_pct;
     $("#t-concession").value = tuning.concession_step;
+    /* Окно вариантов в прогоне случайное: carrier_offer_window_min..max этой ТК. По умолчанию — середина. */
+    const policy = company($("#f-carrier").value).policy;
+    $("#f-board").value = Math.round((policy.carrier_offer_window_min + policy.carrier_offer_window_max) / 2);
   }
 
   function finite(value, fallback) {
@@ -286,6 +291,7 @@
       truckCity: $("#f-truck-city").value || origin,
       idle0: Math.max(0, finite($("#f-idle").value, 0)),
       away: Number($("#f-away").value),
+      boardMinutes: Math.max(0, finite($("#f-board").value, 0)),
       stepPct: Number($("#f-step").value),
       appearMin: Number($("#f-appear").value),
       lift: Number($("#f-lift").value),
@@ -332,6 +338,7 @@
       expireDays: d.cargo.expire_days,
       startDelta: d.ladder.start_delta,
       ceilingDelta: d.ladder.ceiling_delta,
+      boardMinutes: c.boardMinutes,
       noSamples: Boolean(extra.noSamples),
     };
   }
@@ -940,9 +947,9 @@
         step(items, firstNight - 1e-6, "Система", C.muted, `${d.day.end} — диалоги прерваны`, `встречная ${rub(q.rate)} у экспедитора сохраняется; ночей до развязки: ${Math.max(1, nights)}`);
       }
       if (sim.deal) {
-        const at = sim.deal.t;
-        const ceiling = M.offerRate(sim.deal.price, sim.floor);
-        step(items, at, "Груз", C.price, `Цена ${rub(sim.deal.price)} → потолок ${rub(ceiling)} ≥ ${rub(q.rate)}`, `лестница: ${duration(at)} роста`);
+        const at = sim.deal.offerAt;
+        const ceiling = M.offerRate(sim.price(at), sim.floor);
+        step(items, at, "Груз", C.price, `Цена ${rub(sim.price(at))} → потолок ${rub(ceiling)} ≥ ${rub(q.rate)}`, `лестница: ${duration(at)} роста`);
         const live = sim.threshold(at);
         step(
           items,
@@ -956,11 +963,25 @@
     }
     if (sim.deal) {
       const at = sim.deal.t;
-      const instant = sim.instant(at);
+      const offerAt = sim.deal.offerAt;
+      const instant = sim.instant(offerAt);
+      const carrierPolicy = company(c.carrierId).policy;
+      if (sim.deal.retries) {
+        const cut = sim.clock.nextMorning(offerAt - policy.next_round_hours - 1e-6) - 1e-6;
+        step(items, cut, "Система", C.muted, `${d.day.end} — окно вариантов не закрылось, опрос снят`, `утром экспедитор шлёт ставку новым раундом через ${policy.next_round_hours} ч (приближение: та же ставка)`);
+        step(items, offerAt, "Экспедитор", C.forwarder, `Ставка снова: ${rub(sim.deal.rate)}`, `попыток после обрыва: ${sim.deal.retries}`);
+      }
       if (sim.deal.instant) {
         step(items, at, "ТК", C.carrier, "«Готов, машина …» — сразу", `ставка ≥ порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)})`);
       } else {
-        step(items, at, "ТК", C.carrier, "«Готов» — после окна вариантов", `ставка ниже порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)}): ТК собирает запросы ${policy.carrier_offer_window_min}–${policy.carrier_offer_window_max} мин и берёт самый дорогой`);
+        step(
+          items,
+          at,
+          "ТК",
+          C.carrier,
+          `«Готов» — после окна вариантов, ${duration(at - offerAt)}`,
+          `ставка ниже порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)}): ТК собирает запросы и берёт по грузу самый дорогой; в прогоне окно случайное, ${carrierPolicy.carrier_offer_window_min}–${carrierPolicy.carrier_offer_window_max} мин, одно на ТК`
+        );
       }
       step(
         items,

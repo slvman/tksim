@@ -154,7 +154,7 @@ out.sims = cases.sims.map((input) => {
   return {
     cost: sim.cost,
     quote: sim.quote && { t: sim.quote.t, rate: sim.quote.rate, ceiling: sim.quote.ceiling },
-    deal: sim.deal && { t: sim.deal.t, rate: sim.deal.rate, price: sim.deal.price, carrier: sim.deal.carrierProfit, forwarder: sim.deal.forwarderProfit },
+    deal: sim.deal && { t: sim.deal.t, offerAt: sim.deal.offerAt ?? null, rate: sim.deal.rate, price: sim.deal.price, carrier: sim.deal.carrierProfit, forwarder: sim.deal.forwarderProfit },
     failure: sim.failure && sim.failure.kind,
     cutAt: sim.cutAt,
   };
@@ -274,6 +274,7 @@ def _input(**overrides: object) -> dict:
         "appearMin": 540,
         "kmPerDay": 600,
         "expireDays": 7,
+        "boardMinutes": 0,
         "startDelta": -0.05,
         "ceilingDelta": 0.4,
         "noSamples": True,
@@ -303,7 +304,7 @@ def _sim_cases() -> list[dict]:
             "expect": {
                 "cost": cost,
                 "quote": {"t": 0, "rate": quote, "ceiling": offer_rate(price, 10)},
-                "deal": {"t": 0, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote},
+                "deal": {"t": 0, "offerAt": 0, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote},
                 "failure": None,
                 "cutAt": None,
             },
@@ -320,7 +321,7 @@ def _sim_cases() -> list[dict]:
             "input": _input(avg=50880, km=820, origin="kzn", dest="msk"),
             "expect": {
                 "quote": {"t": 0, "rate": quote, "ceiling": offer_rate(make_ladder(50880, 3.5).price_after(0), 10)},
-                "deal": {"t": hour, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote},
+                "deal": {"t": hour, "offerAt": hour, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote},
                 "cutAt": 0.5,
             },
         }
@@ -353,7 +354,7 @@ def _sim_cases() -> list[dict]:
         {
             "name": "own",
             "input": _input(avg=50880, km=820, origin="kzn", dest="msk", channel="own"),
-            "expect": {"quote": None, "deal": {"t": minute / 60, "rate": price, "price": price, "carrier": price - cost, "forwarder": 0}},
+            "expect": {"quote": None, "deal": {"t": minute / 60, "offerAt": None, "rate": price, "price": price, "carrier": price - cost, "forwarder": 0}},
         }
     )
     # Появился после 17:40 — первый запрос цены утром, через 10 мин рабочего времени; простой за них тоже идёт.
@@ -388,6 +389,48 @@ def _sim_cases() -> list[dict]:
             "name": "late_at_deal",
             "input": _input(avg=50880, km=820, origin="kzn", dest="msk", deadheadKm=1752, emptyFactor=0, expireDays=3),
             "expect": {"deal": None, "failure": "late"},
+        }
+    )
+    # Окно вариантов ТК: ставка 41 748 ₽ ниже порога мгновенного «Готов» (12 + 5 п. п.), поэтому «Готов» —
+    # через 90 мин после ставки. Сделка в этот момент и по цене на нём: лестница уже сделала шаг.
+    cost = rubles(75 * 497)
+    quote = minimum_rate(cost, 12)
+    assert not passes_margin(quote, cost, carrier_margin(direction=12, idle_hours=0, away_trips=0) + 5)
+    price = make_ladder(60550, 3.5).price_after(1)
+    cases.append(
+        {
+            "name": "offer_window",
+            "input": _input(boardMinutes=90),
+            "expect": {"deal": {"t": 1.5, "offerAt": 0, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote}},
+        }
+    )
+    # Окно не закрывается до 18:00: опрос снят концом дня, утром ставка уходит раундом через
+    # next_round_hours (2 ч), и окно идёт заново. Появился в 17:30 — до конца дня 0,5 ч.
+    price = make_ladder(60550, 3.5).price_after(3)
+    cases.append(
+        {
+            "name": "offer_window_day_end",
+            "input": _input(boardMinutes=30, appearMin=17 * 60 + 30),
+            "expect": {"deal": {"t": 3.0, "offerAt": 2.5, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote}},
+        }
+    )
+    # Граница снятия: _refresh ставит expired при now >= expire_at раньше брони. Свой груз ТК1
+    # Самара → Нижний, рост 2,5 %: цена впервые проходит порог ровно через 10 рабочих часов.
+    cost = rubles(75 * 658)
+    ladder = make_ladder(43890, 2.5)
+    first = next(
+        minute
+        for minute in range(0, 20 * 60)
+        if passes_margin(ladder.price_after(minute // 60), cost, carrier_margin(direction=10, idle_hours=minute / 60, away_trips=0))
+    )
+    assert first == 10 * 60
+    own = {"avg": 43890, "km": 658, "origin": "sam", "dest": "nnov", "channel": "own", "stepPct": 2.5}
+    cases.append({"name": "expiry_excluded", "input": _input(**own, expireDays=1), "expect": {"deal": None, "failure": "never"}})
+    cases.append(
+        {
+            "name": "expiry_after",
+            "input": _input(**own, expireDays=2),
+            "expect": {"deal": {"t": 10.0, "offerAt": None, "rate": ladder.price_after(10), "price": ladder.price_after(10), "carrier": ladder.price_after(10) - cost, "forwarder": 0}},
         }
     )
     return cases
