@@ -51,8 +51,6 @@ def _cargo(now, **overrides) -> Cargo:
         dest_city_id=80,
         weight_t=20.0,
         body_type="tent",
-        load_from=now,
-        load_to=now + timedelta(days=2),
         created_at=now,
         updated_at=now,
         price_rub=10_000.0,
@@ -396,7 +394,7 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
         live_head = page[page.index('id="live-cargos"') : page.index('id="trips-transit"')]
         assert "<th>Статус</th>" in live_head
-        assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index("<th>Погрузка</th>")
+        assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index('<th class="num">Ставка</th>')
         assert "Ожидаемая доля" in page
         assert "Средняя ATI" in page
         assert "Средняя в прогоне" in page
@@ -419,12 +417,11 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'state === "in_transit") return "в пути"' in js
         assert "label(state)" in js
         assert "cell(cargoStateRu(row.state))" in js
-        assert "td.colSpan = 8" in js
-        assert "loadDays(row.load_from, row.load_to)" in js
-        assert "when(row.load_from)" not in js
-        assert "when(row.load_to)" not in js
+        assert "td.colSpan = 7" in js
+        assert "loadDays" not in js
+        assert "Погрузка" not in page
         fmt = client.get("/static/format.js").text
-        assert "function loadDays(" in fmt
+        assert "function loadDays(" not in fmt
         assert "function day(" in fmt
         assert "showPane" not in js
         assert "tab-journal" not in js
@@ -480,18 +477,6 @@ console.log(JSON.stringify({
 }));
 """
 
-LOAD_DAYS_RUN = r"""
-const src = require("fs").readFileSync(process.argv[2], "utf8");
-eval(src);
-console.log(JSON.stringify({
-  same: loadDays("2026-11-04T14:55:00+03:00", "2026-11-04T23:00:00+03:00"),
-  span: loadDays("2026-11-04T14:55:00+03:00", "2026-11-06T11:51:00+03:00"),
-  mskMidnight: loadDays("2026-11-04T21:00:00Z", "2026-11-04T22:30:00Z"),
-  empty: loadDays(null, null),
-  whenStill: when("2026-11-04T14:55:00+03:00"),
-}));
-"""
-
 
 @needs_node
 def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
@@ -512,25 +497,3 @@ def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
     assert payload["gap"][-1] == "—"
     assert payload["one"][-1] == "5000 ₽, один груз"
     assert "нет данных ATI" not in payload["one"][-1]
-
-
-@needs_node
-def test_load_column_shows_dates_without_times(tmp_path: Path) -> None:
-    script = tmp_path / "load_days.js"
-    script.write_text(LOAD_DAYS_RUN, encoding="utf-8")
-    static = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static" / "format.js"
-    out = subprocess.run(
-        ["node", str(script), str(static)],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-    ).stdout
-    payload = json.loads(out)
-    assert payload["same"] == "04.11"
-    assert payload["span"] == "04.11–06.11"
-    assert payload["mskMidnight"] == "05.11"
-    assert payload["empty"] == "—"
-    assert payload["whenStill"] == "04.11 14:55"
-    assert ":" not in payload["same"]
-    assert ":" not in payload["span"]

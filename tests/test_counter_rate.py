@@ -100,7 +100,7 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
         price_rub=back_rate,
         ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=back_rate, ceiling_rub=back_rate),
     )
-    cargo = _cargo(now, load_to=now + timedelta(days=6))
+    cargo = _cargo(now)
     sim.add_cargo(back)
     sim.add_cargo(cargo)
     away = sim._empty_km("vlg", cargo.origin)

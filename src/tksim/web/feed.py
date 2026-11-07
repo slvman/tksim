@@ -134,8 +134,6 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
         "weight_t": cargo.weight_t,
         "volume_m3": cargo.volume_m3,
         "price_rub": cargo.price_rub,
-        "load_from": cargo.load_from.isoformat(),
-        "load_to": cargo.load_to.isoformat(),
         "offers": offers,
         "ready": ready,
         "claims": [

@@ -24,7 +24,6 @@ CLEARS = 10_501
 
 def _flat(now, **overrides):
     price = float(overrides.pop("price_rub", 10_000))
-    overrides.setdefault("load_to", now + timedelta(days=10))
     return _cargo(
         now,
         price_rub=price,
@@ -237,10 +236,15 @@ def test_answered_rate_below_the_pair_threshold_keeps_the_single_trip_path(engin
     assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
 
 
-def test_closed_loading_window_does_not_ask(engine: WorldEngine) -> None:
+def test_closed_loading_deadline_does_not_ask(engine: WorldEngine) -> None:
+    """Обратка с коротким сроком снятия: после первого плеча уже не успеть — круг не спрашивают."""
+    from dataclasses import replace
+
+    engine.scenario = replace(engine.scenario, cargo=replace(engine.scenario.cargo, expire_days=1))
     sim = _sim(engine)
     now = engine.clock.now
-    _offer_to(sim, _back(now, load_to=now + timedelta(hours=2)), "back", "ТК1", CLEARS)
+    # 1 рабочий сутки: msk↔kzn дольше, второе плечо после первого не успевает.
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
     _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
     _answer(sim)
 

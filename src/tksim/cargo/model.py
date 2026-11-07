@@ -1,6 +1,7 @@
 """Груз симуляции. channel=exchange сюда не ставится.
 
 channel, source, vat_basis, demo зарезервированы под биржу (фаза 4): симуляция их не читает.
+Отдельного окна погрузки нет: груз можно погрузить в любой момент рабочего дня до снятия.
 """
 
 from __future__ import annotations
@@ -24,8 +25,6 @@ class Cargo:
     dest_city_id: int
     weight_t: float
     body_type: str
-    load_from: datetime
-    load_to: datetime
     created_at: datetime
     price_rub: float | None
     source: str

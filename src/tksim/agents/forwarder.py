@@ -526,8 +526,6 @@ class ForwarderAgent:
             "from": cargo.origin,
             "to": cargo.dest,
             "weight_t": cargo.weight_t,
-            "load_from": cargo.load_from.isoformat(),
-            "load_to": cargo.load_to.isoformat(),
             "round": negotiation.round,
         }
         route = self.world._route(cargo.origin, cargo.dest)
@@ -556,8 +554,6 @@ class ForwarderAgent:
             "from": cargo.origin,
             "to": cargo.dest,
             "weight_t": cargo.weight_t,
-            "load_from": cargo.load_from.isoformat(),
-            "load_to": cargo.load_to.isoformat(),
             "rate_rub": int(rate),
             "round": negotiation.round,
         }
@@ -589,7 +585,7 @@ class ForwarderAgent:
         rate = _money(envelope["rate_rub"])
         previous = self._previous_rate_message(conversation_id)
         if previous is not None:
-            static = ("from", "to", "weight_t", "load_from", "load_to")
+            static = ("from", "to", "weight_t")
             if all(previous.get(key) == envelope.get(key) for key in static):
                 if previous.get("type") == "ask_price" or "rate_rub" not in previous:
                     return f"Моя ставка {rate} ₽."

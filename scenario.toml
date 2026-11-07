@@ -26,8 +26,7 @@ local_only = [3600]
 
 [movement]
 km_per_day = 600
-load_hours = 3
-unload_hours = 3
+# Погрузка и выгрузка мгновенны: целиком в любой момент рабочего дня до 18:00.
 # ₽/км порожнего подгона = empty_cost_factor × cost_rub_per_km этой ТК.
 empty_cost_factor = 0.80
 
@@ -81,8 +80,6 @@ carrier_per_day = 2.0
 forwarder_per_day = 3.0
 weight_t = 20
 volume_m3 = 82
-load_window_days_min = 1
-load_window_days_max = 3
 shared_min = 2
 shared_max = 4
 expire_days = 7
