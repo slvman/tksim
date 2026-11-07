@@ -48,34 +48,48 @@ def test_card_messages_carry_offer_round(tmp_path):
 HARNESS = r"""
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8");
+eval(fs.readFileSync(process.argv[3], "utf8"));
 const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
-const label = (v) => String(v);
-const money = (v) => String(v);
-const when = (v) => String(v);
-const cityText = (v) => v;
-const pairPhrase = (row) => {
-  if (!row || !row.pair_cargo_id) return "";
-  const deal = row.pair_deal_id ? `, сделка ${row.pair_deal_id}` : "";
-  return `в круг с ${row.pair_cargo_id}${deal}`;
-};
+const cityName = (code) => code;
+setLabels({ searching: "поиск", delivered: "доставлен", expired: "срок вышел", carriage: "перевозка", own_fleet: "свой парк" });
 const out = {};
-eval([pick("cargoLines"), pick("groupRounds"), pick("roundSummary")].join("\n") + `
-out.lines = (card) => cargoLines(card, "polls");
+eval([pick("groupRounds"), pick("roundSummary")].join("\n") + `
 out.group = groupRounds;
 out.summary = roundSummary;
 `);
 
-const base = { created_at: "t0", visibility: ["Эксп1"], price_rub: 100, ready: [], deal: null, trip: null, close_reason: null, state: "searching" };
-const msg = (id, round, kind) => ({ id, type: "message", card_time: "10:00", detail: { round, kind } });
+const base = {
+  id: "C-1", state: "searching", close_reason: null, price_rub: 100, weight_t: 20, visibility: ["Эксп1"],
+  created_at: "2026-11-04T09:53:00+03:00", load_from: "2026-11-04T10:00:00+03:00", load_to: "2026-11-06T11:00:00+03:00",
+};
+const deal = { id: "D-1", kind: "carriage", customer_id: "Э", carrier_id: "Т", truck_id: "Т-1", money: [], pair_cargo_id: "C-2", pair_deal_id: "D-2" };
+const trip = { truck_id: "Т-1", loaded_km: 626, deadhead_km: 120, depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-05T16:26:00+03:00" };
+const msg = (id, round, kind, extra = {}) => ({ id, type: "message", card_time: "10:00", detail: { round, kind, ...extra } });
 const plain = (id) => ({ id, type: "cargo", card_time: "10:00", detail: {} });
 const events = [plain("a"), msg("m1", 1, "offer"), msg("m2", 1, "decline"), plain("b"), msg("m3", 3, "offer"), msg("m4", 3, "ready"), msg("m5", 1, "decline"), msg("m6", null, "offer")];
 const grouped = out.group(events);
+const asks = [
+  msg("q1", 1, "ask_price", { reply_kind: "quote" }),
+  msg("q2", 1, "ask_price", { reply_kind: "decline" }),
+  msg("q3", 1, "ask_price"),
+];
 console.log(JSON.stringify({
-  empty: out.lines(base),
-  full: out.lines({ ...base, ready: [{ carrier_id: "ТК1", truck_id: "ТК1-1", state: "ready" }], deal: { id: "D-1", kind: "carriage", customer_id: "Э", carrier_id: "Т", truck_id: "Т-1", money: [] }, trip: { truck_id: "Т-1", loaded_km: 5, unload_end: "u" } }),
+  head: cargoHeadText(base),
+  expired: cargoHeadText({ ...base, state: "expired", close_reason: "expired" }),
+  dealPaired: cardDealText({ deal, trip }),
+  dealRound: cardDealText({ deal: { ...deal, round_trip: { legs: [] } }, trip }),
+  dealOwn: cardDealText({ deal: { ...deal, kind: "own_fleet", pair_cargo_id: null }, trip: null }),
+  trip: cardTripText(trip),
+  margins: [
+    lineMarginPct({ role: "forwarder", revenue_rub: 200, cost_rub: 150, profit_rub: 50 }),
+    lineMarginPct({ role: "carrier", revenue_rub: 150, cost_rub: 120, profit_rub: 30 }),
+    lineMarginPct({ role: "carrier", revenue_rub: 0, cost_rub: 0, profit_rub: 0 }),
+  ],
+  pct: [pctOne(5.04), pctOne(12), pctOne(null)],
   grouped: grouped.map((item) => (item.row ? item.row.id : { round: item.round, ids: item.rows.map((row) => row.id) })),
   summary: out.summary(grouped[1]),
   summaryReady: out.summary(grouped[3]),
+  summaryAsks: out.summary({ round: 1, rows: asks }),
 }));
 """
 
@@ -121,24 +135,31 @@ def _node(tmp_path, script: str) -> dict:
     path = tmp_path / "run.js"
     path.write_text(script, encoding="utf-8")
     out = subprocess.run(
-        ["node", str(path), str(STATIC / "app.js")], capture_output=True, text=True, check=True, timeout=30
+        ["node", str(path), str(STATIC / "app.js"), str(STATIC / "format.js")],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
     ).stdout
     return json.loads(out)
 
 
 @needs_node
-def test_card_hides_boilerplate_and_groups_rounds(tmp_path):
+def test_card_head_facts_and_rounds(tmp_path):
     result = _node(tmp_path, HARNESS)
-    for text in result["empty"] + result["full"]:
-        assert not re.search(r"нет\.?$|: нет", text), text
-    assert [line for line in result["empty"]] == [
-        "Появился t0. Видят: Эксп1. Ставка 100 ₽.",
-        "polls",
-        "Сейчас: searching.",
-    ]
-    assert any(line.startswith("Готовы без брони: ТК1 (ТК1-1, ready)") for line in result["full"])
-    assert any(line.startswith("Сделка D-1 ") for line in result["full"])
-    assert any(line.startswith("Рейс Т-1, 5 км") for line in result["full"])
+    # «Создан» и «Погрузка» — в шапке, днями, без времени.
+    assert result["head"] == "поиск · 100 ₽ · 20 т · создан 04.11 · погрузка 04.11–06.11 · видят Эксп1"
+    assert not re.search(r"\d\d:\d\d", result["head"])
+    assert result["expired"].startswith("снят: срок вышел · ")
+    # Пара словами — только если суммы круга нет; машина — в строке рейса.
+    assert result["dealPaired"] == "D-1 · перевозка Э → Т · в круг с C-2, сделка D-2"
+    assert result["dealRound"] == "D-1 · перевозка Э → Т"
+    assert result["dealOwn"] == "D-1 · свой парк Т · Т-1"
+    assert result["trip"].startswith("Т-1 · 626 км + 120 км порожний · выезд ")
+    assert result["trip"].endswith(" · выгрузка до 05.11 16:26")
+    # Маржа как в правилах: экспедитор — к цене, ТК — к себестоимости.
+    assert result["margins"] == [25, 25, None]
+    assert result["pct"] == ["5,0 %", "12,0 %", "—"]
     assert result["grouped"] == [
         "a",
         {"round": 1, "ids": ["m1", "m2", "m5"]},
@@ -148,9 +169,85 @@ def test_card_hides_boilerplate_and_groups_rounds(tmp_path):
     ]
     assert result["summary"] == "Раунд 1 · 10:00 · сообщений: 3 · отказы: 2"
     assert result["summaryReady"] == "Раунд 3 · 10:00 · сообщений: 2 · готовы: 1"
+    # Запрос цены с ответом — одна строка, но два сообщения.
+    assert result["summaryAsks"] == "Раунд 1 · 10:00 · сообщений: 5 · ставки ТК: 1 · отказы: 1"
 
 
 @needs_node
 def test_open_card_reloads_once_per_frame(tmp_path):
     result = _node(tmp_path, SNAPSHOT)
     assert result == {"both": 1, "journalOnly": 1, "dialogsOnly": 1, "same": 0}
+
+
+def _message(seq: int, sender: str, recipient: str, kind: str, short: str, conversation: str = "c1") -> dict:
+    return {
+        "id": f"m{seq}",
+        "sim_at": f"2026-11-04T10:0{seq}:00+03:00",
+        "type": "message",
+        "title": f"{sender} → {recipient}: {short}",
+        "card_title": f"{sender} → {recipient}: {short}",
+        "detail": {"kind": kind, "sender": sender, "recipient": recipient, "conversation_id": conversation, "round": 1},
+    }
+
+
+def test_card_merges_requests_with_replies():
+    from tksim.web.feed import _merge_replies
+
+    rows = [
+        _message(0, "Эксп1", "ТК1", "ask_price", "Запрос цены.", "c1"),
+        _message(1, "Эксп1", "ТК2", "ask_price", "Запрос цены.", "c2"),
+        _message(2, "Эксп1", "ТК3", "ask_price", "Запрос цены.", "c3"),
+        _message(3, "ТК1", "Эксп1", "quote", "Готов от 88 933 ₽.", "c1"),
+        _message(4, "ТК2", "Эксп1", "decline", "Отказ: не успеть к погрузке.", "c2"),
+        _message(5, "Эксп1", "ТК1", "offer", "Моя ставка 80 000 ₽.", "c1"),
+        _message(6, "ТК1", "Эксп1", "decline", "Отказ: низкая ставка. Готов от 85 000 ₽.", "c1"),
+        _message(7, "Эксп1", "ТК1", "offer", "Новая ставка 85 000 ₽ (было 80 000 ₽).", "c1"),
+        _message(8, "ТК1", "Эксп1", "ready", "Готов, машина ТК1-1, подача 04.11 12:00.", "c1"),
+    ]
+    merged = _merge_replies(rows)
+    assert [row["card_title"] for row in merged] == [
+        "Эксп1 → ТК1: запрос цены — готов от 88 933 ₽",
+        "Эксп1 → ТК2: запрос цены — отказ: не успеть к погрузке",
+        "Эксп1 → ТК3: запрос цены — ждёт ответа",
+        "Эксп1 → ТК1: моя ставка 80 000 ₽ — отказ: низкая ставка. Готов от 85 000 ₽",
+        # «Готов» не склеивается: с него начинается сделка.
+        "Эксп1 → ТК1: Новая ставка 85 000 ₽ (было 80 000 ₽).",
+        "ТК1 → Эксп1: Готов, машина ТК1-1, подача 04.11 12:00.",
+    ]
+    first = merged[0]
+    assert first["id"] == "m0" and first["sim_at"] == "2026-11-04T10:00:00+03:00"
+    assert first["detail"]["reply"] == "Готов от 88 933 ₽."
+    assert first["detail"]["reply_kind"] == "quote"
+    assert first["detail"]["reply_at"] == "2026-11-04T10:03:00+03:00"
+    assert first["reply_id"] == "m3"
+    assert first["title"] == "Эксп1 → ТК1: Запрос цены. · ТК1 → Эксп1: Готов от 88 933 ₽."
+    assert "reply" not in merged[2]["detail"]
+
+    # Диалог ушёл дальше без ответа на запрос цены — «без ответа».
+    silent = _merge_replies(
+        [
+            _message(0, "Эксп1", "ТК1", "ask_price", "Запрос цены.", "c1"),
+            _message(1, "Эксп1", "ТК1", "offer", "Моя ставка 80 000 ₽.", "c1"),
+        ]
+    )
+    assert silent[0]["card_title"] == "Эксп1 → ТК1: запрос цены — без ответа"
+    assert silent[1]["card_title"] == "Эксп1 → ТК1: Моя ставка 80 000 ₽."
+
+
+def test_card_api_merges_price_requests(tmp_path):
+    app = create_app(db_path=tmp_path / "merge.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        session.tick(48)
+        merged = 0
+        for cargo_id in session.sim.cargos:
+            card = client.get(f"/api/cargos/{cargo_id}").json()
+            messages = [row for row in card["events"] if row["type"] == "message"]
+            # Отдельной строки ответа на запрос цены не остаётся: ставка ТК в журнале карточки только внутри запроса.
+            assert not [row for row in messages if row["detail"]["kind"] == "quote"]
+            for row in messages:
+                if row["detail"]["kind"] == "ask_price" and row["detail"].get("reply_kind"):
+                    merged += 1
+                    assert " — " in row["card_title"]
+        assert merged > 0

@@ -114,8 +114,8 @@
     </section>
     <section class="panel" id="panel-trip-stats">
       <h2>Рейсы</h2>
-      <div id="trip-stats" class="stat-line"></div>
-      <p class="freight-note">Километры и загрузка — по планам этого прогона. В пути — машина уже едет, ожидание — стоит или ещё не выехала.</p>
+      <div id="trip-stats" class="trip-stats"></div>
+      <p class="freight-note">Все рейсы прогона, кроме снятых; километры — по планам. Деньги завершённых рейсов заработаны, остальных — ожидаются. Маржа экспедитора — к цене заказчика, ТК — к себестоимости, круга — прибыль двух плеч к их себестоимости, как в правиле пары.</p>
     </section>
     <section class="panel wide" id="panel-live-cargos">
       <h2>Живые грузы</h2>
@@ -142,7 +142,7 @@
       <div class="toolbar">
         <h2>В пути</h2>
         <span class="trip-count" id="trips-transit-count"></span>
-        <span class="panel-note">машина едет: порожний подгон или гружёный · суммы в ₽, прибыль ожидается</span>
+        <span class="panel-note">машина едет: подгон (штриховка) или гружёный · суммы в ₽, прибыль ожидается</span>
       </div>
       <div class="table-scroll">
         <table class="freight-table trip-table" id="trips-transit">
@@ -270,7 +270,7 @@
         <button type="button" data-pager="next" aria-label="Следующий" disabled><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path d="M9.5 5 16 12l-6.5 7" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </nav>
     </header>
-    <ol id="cargo-life"></ol>
+    <dl id="cargo-life" class="cargo-facts"></dl>
     <h3>Журнал</h3>
     <ul id="cargo-events"></ul>
     <a id="cargo-share" class="share-link" href="#">Скопировать ссылку</a>

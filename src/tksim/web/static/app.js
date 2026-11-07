@@ -820,20 +820,6 @@ function vsPct(value, avg) {
   return `${n > 0 ? "+" : ""}${digits} %`;
 }
 
-function statItem(caption, value) {
-  const span = document.createElement("span");
-  span.append(document.createTextNode(`${caption} `));
-  const strong = document.createElement("b");
-  strong.textContent = value;
-  span.append(strong);
-  return span;
-}
-
-function fillStats(node, items) {
-  if (!node) return;
-  node.replaceChildren(...items.map(([caption, value]) => statItem(caption, value)));
-}
-
 function cell(text, className) {
   const td = document.createElement("td");
   if (className) td.className = className;
@@ -857,23 +843,7 @@ function renderFreight() {
   const tripStats = freight.trips || {};
   // Состав грузов — одной полосой по состояниям (stats.js), числа — в легенде под ней.
   if (typeof renderCargoFunnel === "function") renderCargoFunnel(cargoStats);
-  if (!unchanged("freight-trip-stats", [
-    tripStats.in_transit,
-    tripStats.waiting,
-    tripStats.completed,
-    tripStats.loaded_km,
-    tripStats.empty_km,
-    tripStats.empty_share_pct,
-    tripStats.utilization_pct,
-  ])) fillStats(document.querySelector("#trip-stats"), [
-    ["в пути", tripStats.in_transit ?? 0],
-    ["ожидание", tripStats.waiting ?? 0],
-    ["завершены", tripStats.completed ?? 0],
-    ["гружёные км", money(tripStats.loaded_km ?? 0)],
-    ["порожние км", money(tripStats.empty_km ?? 0)],
-    ["порожний", sharePct(tripStats.empty_share_pct)],
-    ["загрузка", sharePct(tripStats.utilization_pct)],
-  ]);
+  if (typeof renderTripStats === "function") renderTripStats(tripStats);
   renderDirectionTable(freight.directions || []);
   renderLiveCargos(freight.live || []);
   renderFreightTrips("trips-transit", tripStats.in_transit_rows || [], "Нет рейсов в пути");
@@ -1008,7 +978,7 @@ const TRIP_COLUMNS = [
   ["Себестоимость", "num"],
   ["Прибыль эксп.", "num"],
   ["Прибыль ТК", "num"],
-  ["Круг", ""],
+  ["Круг: доход ТК, маржа", ""],
 ];
 
 function renderFreightTrips(listId, rows, emptyText) {
@@ -1030,8 +1000,7 @@ function renderFreightTrips(listId, rows, emptyText) {
   const body = table.querySelector("tbody");
   const foot = table.querySelector("tfoot");
   const now = tripNowMs();
-  // Этап зависит и от часов: «ждёт погрузки» сменяется «погрузкой» без нового статуса в снимке.
-  if (!unchanged(`freight-${listId}`, [rows, rows.map((trip) => tripStage(trip, now))])) {
+  if (!unchanged(`freight-${listId}`, rows)) {
     if (!rows.length) {
       const tr = document.createElement("tr");
       const td = cell(emptyText, "freight-empty");
@@ -1040,7 +1009,7 @@ function renderFreightTrips(listId, rows, emptyText) {
       body.replaceChildren(tr);
       if (foot) foot.replaceChildren();
     } else {
-      body.replaceChildren(...rows.map((trip) => freightTripRow(trip, listId, now)));
+      body.replaceChildren(...rows.map((trip) => freightTripRow(trip, listId)));
       if (foot) foot.replaceChildren(tripTotalsRow(rows));
     }
     if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
@@ -1052,20 +1021,20 @@ function tripNowMs() {
   return typeof simNowMs === "function" ? simNowMs() : Date.parse(state.clock.sim_now);
 }
 
-/**
- * Этап одним словом. В какой из трёх таблиц рейс, видно и так; здесь — что с машиной сейчас.
- * Статус loading начинается с приезда в город погрузки, а сама погрузка — с окна груза: до него машина ждёт.
- */
-function tripStage(trip, nowMs) {
-  if (trip.status === "delivered") return "доставлен";
-  if (trip.status === "unloading") return "выгрузка";
-  if (trip.status === "loading") return Date.parse(trip.load_start) > nowMs ? "ждёт погрузки" : "погрузка";
-  if (trip.status === "in_transit") return "гружёный";
-  if (trip.status === "to_pickup") {
-    if (trip.phase === "waiting") return "не выехал";
-    return trip.empty ? "порожний подгон" : "к погрузке";
-  }
-  return "";
+/** Этап одним словом — ключ считает сервер (snapshot._trip_stage); те же слова у полосы статистики «Рейсы». */
+const TRIP_STAGE_RU = {
+  not_departed: "не выехал",
+  deadhead: "подгон",
+  to_pickup: "к погрузке",
+  waits_load: "ждёт погрузки",
+  loading: "погрузка",
+  loaded: "гружёный",
+  unloading: "выгрузка",
+  delivered: "доставлен",
+};
+
+function tripStage(trip) {
+  return TRIP_STAGE_RU[trip.stage] || "";
 }
 
 /** Деньги рейса по сторонам. У своего парка ставки ТК и экспедитора нет — только прибыль ТК. */
@@ -1101,18 +1070,9 @@ function tripDealText(trip) {
   return "—";
 }
 
-/** «+12 000» / «−9 487»: знак всегда, рубли — в подписи панели. */
-function signedMoney(value) {
-  if (value == null || Number.isNaN(Number(value))) return "—";
-  const n = Math.round(Number(value));
-  if (n === 0) return "0";
-  return `${n > 0 ? "+" : "−"}${money(Math.abs(n))}`;
-}
-
 function profitCell(value) {
-  const n = Number(value);
-  const sign = value == null || Number.isNaN(n) || Math.round(n) === 0 ? "" : n > 0 ? " is-pos" : " is-neg";
-  return cell(signedMoney(value), `num${sign}`);
+  const sign = signClass(value);
+  return cell(signedMoney(value), `num${sign ? ` ${sign}` : ""}`);
 }
 
 function moneyCells(parts, profit) {
@@ -1231,7 +1191,19 @@ function syncTripBars(root, now) {
   }
 }
 
-function freightTripRow(trip, listId, now) {
+function roundTripTip(round) {
+  const lines = [`<b>Круг ${esc(round.carrier_id)}</b> · ${round.recognized ? "заработано" : "ожидается"}`];
+  for (const leg of round.legs) {
+    lines.push(
+      `${esc(leg.cargo_id)} ${esc(cityName(leg.origin))} → ${esc(cityName(leg.dest))}: ${money(leg.revenue_rub)} − ${money(leg.cost_rub)} = ${signedMoney(leg.profit_rub)} ₽`,
+    );
+  }
+  lines.push(`<b>доход ${signedMoney(round.profit_rub)} ₽ · маржа ${pctOne(round.margin_pct)}</b>`);
+  lines.push('<span class="t-mu">ставки ТК − себестоимости; маржа — к себестоимостям, как в правиле пары</span>');
+  return lines.join("<br>");
+}
+
+function freightTripRow(trip, listId) {
   const tr = document.createElement("tr");
   const company = companyById.get(trip.company_id);
   const color = company ? company.color : "#8796a8";
@@ -1258,11 +1230,8 @@ function freightTripRow(trip, listId, now) {
 
   const stage = cell("", "trip-stage");
   const word = document.createElement("span");
-  const idle =
-    (trip.status === "to_pickup" && trip.phase === "waiting") ||
-    (trip.status === "loading" && Date.parse(trip.load_start) > now);
-  word.className = `trip-stage-${trip.status || "ex"}${idle ? " is-idle" : ""}`;
-  word.textContent = tripStage(trip, now);
+  word.className = `trip-stage trip-stage-${trip.stage || "ex"}`;
+  word.textContent = tripStage(trip);
   stage.append(tripBar(trip, color), word);
 
   const pair = cell("", "trip-pair");
@@ -1278,6 +1247,18 @@ function freightTripRow(trip, listId, now) {
       openTrip(trip.pair_cargo_id, { getIds: () => freightListIds(listId) });
     });
     pair.append(back);
+    const round = trip.round_trip;
+    if (round) {
+      // Доход ТК с круга целиком — по обоим плечам, маржа как в правиле пары.
+      const income = document.createElement("span");
+      income.className = `trip-round ${signClass(round.profit_rub)}`;
+      income.textContent = signedMoney(round.profit_rub);
+      const margin = document.createElement("span");
+      margin.className = "trip-round-pct";
+      margin.textContent = pctOne(round.margin_pct);
+      pair.append(income, margin);
+      pair.dataset.tip = roundTripTip(round);
+    }
   }
 
   tr.append(
@@ -1682,24 +1663,6 @@ function pollsBlock(card, open) {
   return block;
 }
 
-function cargoLines(card, polls) {
-  return [
-    `Появился ${when(card.created_at)}. Видят: ${card.visibility.join(", ") || "—"}. Ставка ${money(card.price_rub)} ₽.`,
-    polls,
-    card.ready.length ? `Готовы без брони: ${card.ready.map((row) => `${row.carrier_id} (${row.truck_id}, ${label(row.state)})`).join(", ")}.` : null,
-    card.deal ? `Сделка ${card.deal.id} ${label(card.deal.kind)} ${card.deal.customer_id}→${card.deal.carrier_id}, машина ${card.deal.truck_id}${pairPhrase(card.deal) ? `. ${pairPhrase(card.deal)}` : ""}.` : null,
-    ...(card.deal && card.deal.money && card.deal.money.length
-      ? card.deal.money.map((row) => {
-          const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
-          const mark = row.recognized ? "заработано" : "ожидается";
-          return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark}).`;
-        })
-      : []),
-    card.trip ? `Рейс ${card.trip.truck_id}, ${card.trip.loaded_km} км, выгрузка ${when(card.trip.unload_end)}${pairPhrase(card.trip) ? `. ${pairPhrase(card.trip)}` : ""}.` : null,
-    card.close_reason ? `Снят: ${label(card.close_reason)}.` : `Сейчас: ${label(card.state)}.`,
-  ].filter(Boolean);
-}
-
 // Переписка раунда сворачивается в одну группу на месте первого сообщения; остальные записи остаются строками.
 function groupRounds(events) {
   const groups = new Map();
@@ -1719,9 +1682,13 @@ function groupRounds(events) {
   return items;
 }
 
+/** Строка раунда: сколько сообщений и чем кончилось. Запрос цены с ответом — одна строка, но два сообщения. */
 function roundSummary(group) {
-  const count = (kind) => group.rows.filter((row) => row.detail.kind === kind).length;
-  const bits = [`Раунд ${group.round}`, group.rows[0].card_time, `сообщений: ${group.rows.length}`];
+  const replies = group.rows.filter((row) => row.detail.reply_kind);
+  const count = (kind) =>
+    group.rows.filter((row) => row.detail.kind === kind).length + replies.filter((row) => row.detail.reply_kind === kind).length;
+  const bits = [`Раунд ${group.round}`, group.rows[0].card_time, `сообщений: ${group.rows.length + replies.length}`];
+  if (count("quote")) bits.push(`ставки ТК: ${count("quote")}`);
   if (count("ready")) bits.push(`готовы: ${count("ready")}`);
   if (count("decline")) bits.push(`отказы: ${count("decline")}`);
   return bits.join(" · ");
@@ -1775,15 +1742,9 @@ async function loadCargo(cargoId) {
   const title = document.querySelector("#cargo-title");
   title.textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
   title.href = entityHref(openCargoKind, want);
-  document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · ${card.weight_t} т`;
+  document.querySelector("#cargo-state").textContent = cargoHeadText(card);
   bindShare(document.querySelector("#cargo-share"), openCargoKind, want);
-  const life = document.querySelector("#cargo-life");
-  life.replaceChildren(...cargoLines(card, pollsBlock(card, pollsOpen)).map((line) => {
-    const item = document.createElement("li");
-    if (typeof line === "string") item.textContent = line;
-    else item.append(line);
-    return item;
-  }));
+  renderCargoFacts(document.querySelector("#cargo-life"), card, pollsBlock(card, pollsOpen));
   const getRows = () => cargoCardEvents(card);
   const items = groupRounds(card.events);
   const lastRound = Math.max(0, ...items.filter((item) => item.round != null).map((item) => item.round));

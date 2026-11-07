@@ -105,6 +105,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
     rates = rates_status(sim.provider)
     ati: dict[tuple[int, int, str, float], float | None] = {}
     trip_rows = _trip_rows(sim, now)
+    stats = build_stats(sim, now)
     return {
         "labels": labels_payload(),
         "bus_mode": sim.engine.bus_mode,
@@ -151,8 +152,8 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         "free_by_city": free,
         "open_cargos_by_city": open_by_city,
         "trips": _panel_trips(trip_rows),
-        "freight": _freight(sim, trip_rows, ati),
-        "stats": build_stats(sim, now),
+        "freight": _freight(sim, trip_rows, ati, stats["fleet"]["trucks"]),
+        "stats": stats,
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
     }
 
@@ -247,6 +248,7 @@ def _freight(
     sim: WorldSim,
     trip_rows: list[dict[str, Any]],
     cache: dict[tuple[int, int, str, float], float | None],
+    fleet: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Сводка вкладки «Грузы и рейсы»: доли направлений этого прогона и три списка рейсов."""
     cargos = list(sim.cargos.values())
@@ -324,7 +326,127 @@ def _freight(
             "in_transit_rows": phases["in_transit"],
             "waiting_rows": phases["waiting"],
             "completed_rows": phases["completed"],
+            **_trip_stats(sim, trip_rows, fleet),
         },
+    }
+
+
+def _pct(part: float, whole: float) -> float | None:
+    return None if whole <= 0 else 100.0 * part / whole
+
+
+def _money_block(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Деньги рейсов: оборот по цене заказчика, прибыль экспедиторов и ТК с маржой, как в правилах.
+
+    Маржа экспедитора — к его выручке (цене), маржа ТК — к себестоимости.
+    """
+    lines = [line for row in rows for line in row["money"]]
+    forwarder = [line for line in lines if line["role"] == "forwarder"]
+    carrier = [line for line in lines if line["role"] == "carrier"]
+    fwd_revenue = sum(int(line["revenue_rub"]) for line in forwarder)
+    fwd_profit = sum(int(line["profit_rub"]) for line in forwarder)
+    tk_cost = sum(int(line["cost_rub"]) for line in carrier)
+    tk_profit = sum(int(line["profit_rub"]) for line in carrier)
+    return {
+        "trips": len(rows),
+        "price_rub": sum(int(row["price_rub"] or 0) for row in rows),
+        "forwarder_profit_rub": fwd_profit,
+        "forwarder_margin_pct": _pct(fwd_profit, fwd_revenue),
+        "carrier_revenue_rub": sum(int(line["revenue_rub"]) for line in carrier),
+        "carrier_cost_rub": tk_cost,
+        "carrier_profit_rub": tk_profit,
+        "carrier_margin_pct": _pct(tk_profit, tk_cost),
+    }
+
+
+def _carrier_totals(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
+    """Выручка, себестоимость и прибыль ТК по рейсам — по строкам ТК из денег сделки."""
+    lines = [line for row in rows for line in row["money"] if line["role"] == "carrier"]
+    return (
+        sum(int(line["revenue_rub"]) for line in lines),
+        sum(int(line["cost_rub"]) for line in lines),
+        sum(int(line["profit_rub"]) for line in lines),
+    )
+
+
+def _trip_stats(sim: WorldSim, rows: list[dict[str, Any]], fleet: list[dict[str, Any]]) -> dict[str, Any]:
+    """Статистика вкладки «Грузы и рейсы»: этапы, пробег, деньги, круги против одиночных рейсов и разбивка по ТК."""
+    stages = {key: 0 for key in TRIP_STAGES}
+    for row in rows:
+        stages[row["stage"]] += 1
+    done = [row for row in rows if row["phase"] == "completed"]
+    active = [row for row in rows if row["phase"] != "completed"]
+    loaded = sum(int(row["loaded_km"]) for row in rows)
+    empty = sum(int(row["deadhead_km"]) for row in rows)
+
+    # Круг считается один раз на пару, даже если одно плечо уже доставлено, а второе едет.
+    pairs: dict[frozenset[str], dict[str, Any]] = {}
+    for row in rows:
+        round_trip = row["round_trip"]
+        if round_trip is not None:
+            pairs.setdefault(frozenset(leg["cargo_id"] for leg in round_trip["legs"]), round_trip)
+    in_rounds = [row for row in rows if row["round_trip"] is not None]
+    singles = [row for row in rows if row["round_trip"] is None]
+    round_cost = sum(int(item["cost_rub"]) for item in pairs.values())
+    round_profit = sum(int(item["profit_rub"]) for item in pairs.values())
+    _, single_cost, single_profit = _carrier_totals(singles)
+
+    utilization: dict[str, list[float]] = {}
+    for truck in fleet:
+        utilization.setdefault(truck["company_id"], []).append(float(truck["utilization_pct"]))
+    carriers: list[dict[str, Any]] = []
+    for company in sim.engine.scenario.companies:
+        if company.kind != "carrier":
+            continue
+        own = [row for row in rows if row["company_id"] == company.company_id]
+        revenue, cost, profit = _carrier_totals(own)
+        earned = sum(
+            int(line["profit_rub"])
+            for row in own
+            for line in row["money"]
+            if line["role"] == "carrier" and line["recognized"]
+        )
+        own_loaded = sum(int(row["loaded_km"]) for row in own)
+        own_empty = sum(int(row["deadhead_km"]) for row in own)
+        trucks = utilization.get(company.company_id, [])
+        carriers.append(
+            {
+                "id": company.company_id,
+                "trucks": len(trucks),
+                "active": sum(1 for row in own if row["phase"] != "completed"),
+                "completed": sum(1 for row in own if row["phase"] == "completed"),
+                "rounds": sum(1 for key in pairs if any(row["cargo_id"] in key for row in own)),
+                "loaded_km": own_loaded,
+                "empty_km": own_empty,
+                "empty_share_pct": _pct(own_empty, own_loaded + own_empty),
+                "utilization_pct": sum(trucks) / len(trucks) if trucks else None,
+                "revenue_rub": revenue,
+                "cost_rub": cost,
+                "profit_rub": profit,
+                "earned_rub": earned,
+                "expected_rub": profit - earned,
+                "margin_pct": _pct(profit, cost),
+                "rub_per_km": None if own_loaded + own_empty == 0 else revenue / (own_loaded + own_empty),
+            }
+        )
+    return {
+        "stages": stages,
+        "trips_total": len(rows),
+        "avg_loaded_km": None if not rows else loaded / len(rows),
+        "avg_empty_km": None if not rows else empty / len(rows),
+        "money": {"completed": _money_block(done), "active": _money_block(active)},
+        "rounds": {
+            "pairs": len(pairs),
+            "trips": len(in_rounds),
+            "trip_share_pct": _pct(len(in_rounds), len(rows)),
+            "profit_rub": round_profit,
+            "cost_rub": round_cost,
+            "margin_pct": _pct(round_profit, round_cost),
+            "single_trips": len(singles),
+            "single_profit_rub": single_profit,
+            "single_margin_pct": _pct(single_profit, single_cost),
+        },
+        "carriers": carriers,
     }
 
 
@@ -349,6 +471,8 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
         else:
             continue
         deal = sim.deals.get(cargo_id)
+        empty = plan.origin_city != cargo.origin and now < plan.arrive_pickup
+        phase = _trip_phase(status, now, plan.depart_at)
         rows.append(
             {
                 "truck_id": plan.truck_id,
@@ -356,9 +480,10 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
                 "cargo_id": cargo_id,
                 "origin": cargo.origin,
                 "dest": cargo.dest,
-                "empty": plan.origin_city != cargo.origin and now < plan.arrive_pickup,
+                "empty": empty,
                 "status": status,
-                "phase": _trip_phase(status, now, plan.depart_at),
+                "phase": phase,
+                "stage": _trip_stage(status, phase, empty, now, plan.load_start),
                 "from_city": plan.origin_city,
                 "deadhead_km": plan.deadhead_km,
                 "loaded_km": plan.loaded_km,
@@ -376,6 +501,7 @@ def _trip_rows(sim: WorldSim, now: datetime) -> list[dict[str, Any]]:
                 "money": [] if deal is None else sim.deal_money(cargo_id),
                 "pair_cargo_id": None if deal is None else deal.pair_cargo_id,
                 "pair_deal_id": None if deal is None else deal.pair_deal_id,
+                "round_trip": sim.round_trip_money(cargo_id),
             }
         )
     return rows
@@ -392,6 +518,25 @@ def _trip_phase(status: str, now: datetime, depart_at: datetime) -> str:
     if status == "to_pickup" and now >= depart_at:
         return "in_transit"
     return "waiting"
+
+
+# Этапы рейса по ходу жизни: так их рисует полоса статистики и подписывают таблицы.
+TRIP_STAGES = ("not_departed", "deadhead", "to_pickup", "waits_load", "loading", "loaded", "unloading", "delivered")
+
+
+def _trip_stage(status: str, phase: str, empty: bool, now: datetime, load_start: datetime) -> str:
+    """Что с машиной сейчас. Статус loading начинается с приезда в город погрузки, а погрузка — с окна груза."""
+    if status == "delivered":
+        return "delivered"
+    if status == "unloading":
+        return "unloading"
+    if status == "loading":
+        return "waits_load" if now < load_start else "loading"
+    if status == "in_transit":
+        return "loaded"
+    if phase == "waiting":
+        return "not_departed"
+    return "deadhead" if empty else "to_pickup"
 
 
 def _panel_trips(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

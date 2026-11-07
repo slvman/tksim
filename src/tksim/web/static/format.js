@@ -37,6 +37,11 @@ const DETAIL_RU = {
   paused: "пауза",
   seed: "зерно",
   conversation_id: "диалог",
+  sender: "от",
+  recipient: "кому",
+  reply: "ответ",
+  reply_kind: "вид ответа",
+  reply_at: "время ответа",
   profit: "прибыль",
   declines: "отказы",
   sim_date: "дата",
@@ -296,4 +301,199 @@ function normalizeEntityOpen(opts) {
   if (typeof opts === "function") return { getIds: opts };
   if (opts && typeof opts === "object") return opts;
   return {};
+}
+
+/* ---------- Деньги со знаком и маржа ---------- */
+
+/** «+12 000» / «−9 487»: знак всегда, без «₽» — рубли подписаны рядом. */
+function signedMoney(value) {
+  if (value == null || Number.isNaN(Number(value))) return "—";
+  const n = Math.round(Number(value));
+  if (n === 0) return "0";
+  return `${n > 0 ? "+" : "−"}${money(Math.abs(n))}`;
+}
+
+/** «5,2 %», всегда один знак: 5,04 % — «5,0 %», а не «5 %», что читалось бы как ровно порог круга. */
+function pctOne(value) {
+  if (value == null || Number.isNaN(Number(value))) return "—";
+  return `${Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 1, minimumFractionDigits: 1 })} %`;
+}
+
+function signClass(value) {
+  const n = Math.round(Number(value));
+  if (value == null || Number.isNaN(n) || n === 0) return "";
+  return n > 0 ? "is-pos" : "is-neg";
+}
+
+/**
+ * Маржа строки прибыли — как в правилах: у экспедитора от цены заказчика (его выручки),
+ * у ТК от себестоимости. Нечего делить — null.
+ */
+function lineMarginPct(line) {
+  const base = line.role === "forwarder" ? Number(line.revenue_rub) : Number(line.cost_rub);
+  if (!(base > 0)) return null;
+  return (100 * Number(line.profit_rub)) / base;
+}
+
+/* ---------- Карточка груза: шапка и сводка (главная и страница компании) ---------- */
+
+/** Шапка одной строкой: состояние, ставка, вес, когда создан и окно погрузки — днями, без времени, кто видит. */
+function cargoHeadText(card) {
+  // У снятого груза подписи состояния и причины совпадают («срок вышел»): «снят: срок вышел», а не дважды.
+  const state = card.state === "expired" ? `снят${card.close_reason ? `: ${label(card.close_reason)}` : ""}` : label(card.state);
+  const bits = [
+    state,
+    card.price_rub == null ? "без ставки" : `${money(card.price_rub)} ₽`,
+    card.weight_t == null ? null : `${card.weight_t} т`,
+    `создан ${day(card.created_at)}`,
+    `погрузка ${loadDays(card.load_from, card.load_to)}`,
+  ];
+  if (card.visibility && card.visibility.length) bits.push(`видят ${card.visibility.join(", ")}`);
+  return bits.filter(Boolean).join(" · ");
+}
+
+function cardDealText(card) {
+  const deal = card.deal;
+  const parties = deal.kind === "own_fleet" ? `свой парк ${deal.carrier_id}` : `${label(deal.kind)} ${deal.customer_id} → ${deal.carrier_id}`;
+  const bits = [deal.id, parties];
+  if (!card.trip && deal.truck_id) bits.push(deal.truck_id);
+  // Круг с суммой — отдельной строкой ниже; если её нет (второе плечо без сделки), хотя бы ссылка словами.
+  if (!deal.round_trip && pairPhrase(deal)) bits.push(pairPhrase(deal));
+  return bits.join(" · ");
+}
+
+function cardTripText(trip) {
+  const km = `${money(trip.loaded_km)} км${trip.deadhead_km ? ` + ${money(trip.deadhead_km)} км порожний` : ""}`;
+  return [trip.truck_id, km, `выезд ${when(trip.depart_at)}`, `выгрузка до ${when(trip.unload_end)}`].join(" · ");
+}
+
+function cardCell(tag, text, className) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function cardTable(className, head, rows) {
+  const table = document.createElement("table");
+  table.className = `card-table ${className}`;
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const [text, cls, title] of head) {
+    const th = cardCell("th", text, cls);
+    if (title) th.title = title;
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  const body = document.createElement("tbody");
+  body.append(...rows);
+  table.append(thead, body);
+  return table;
+}
+
+/** Деньги сделки по сторонам: выручка, расход (ставка ТК или себестоимость), прибыль и маржа. */
+function cardMoneyTable(lines) {
+  const earned = lines.every((line) => line.recognized);
+  const rows = lines.map((line) => {
+    const tr = document.createElement("tr");
+    const costName = line.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+    const cost = cardCell("td", money(line.cost_rub), "num");
+    cost.title = costName;
+    tr.append(
+      cardCell("td", `${line.company_id} · ${line.role === "forwarder" ? "экспедитор" : "ТК"}`),
+      cardCell("td", money(line.revenue_rub), "num"),
+      cost,
+      cardCell("td", signedMoney(line.profit_rub), `num ${signClass(line.profit_rub)}`),
+      cardCell("td", pctOne(lineMarginPct(line)), "num"),
+    );
+    return tr;
+  });
+  return cardTable("card-money", [
+    [earned ? "заработано, ₽" : "ожидается, ₽", "card-mark"],
+    ["Выручка", "num"],
+    ["Расход", "num", "у экспедитора — ставка ТК, у ТК — себестоимость рейса"],
+    ["Прибыль", "num"],
+    ["Маржа", "num", "у экспедитора — от цены заказчика, у ТК — от себестоимости"],
+  ], rows);
+}
+
+/**
+ * Доход ТК с круга: оба плеча одной машины и итог. Маржа — как в правиле пары:
+ * (ставки − себестоимости) / себестоимости.
+ */
+function cardRoundTable(round, currentId) {
+  const rows = round.legs.map((leg) => {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    const text = `${leg.cargo_id} · ${cityName(leg.origin)} → ${cityName(leg.dest)}`;
+    if (leg.cargo_id === currentId) {
+      name.textContent = text;
+      name.className = "card-current";
+    } else {
+      const link = document.createElement("a");
+      link.href = entityHref("trip", leg.cargo_id);
+      link.className = "linkish";
+      link.textContent = text;
+      link.addEventListener("click", (event) => {
+        if (!samePageEntityClick(event) || typeof openTrip !== "function") return;
+        event.preventDefault();
+        openTrip(leg.cargo_id);
+      });
+      name.append(link);
+    }
+    tr.append(
+      name,
+      cardCell("td", money(leg.revenue_rub), "num"),
+      cardCell("td", money(leg.cost_rub), "num"),
+      cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
+      cardCell("td", leg.recognized ? "заработано" : "ожидается", "card-mark"),
+    );
+    return tr;
+  });
+  const total = document.createElement("tr");
+  total.className = "card-total";
+  total.append(
+    cardCell("td", `Доход ${round.carrier_id} с круга`),
+    cardCell("td", money(round.revenue_rub), "num"),
+    cardCell("td", money(round.cost_rub), "num"),
+    cardCell("td", signedMoney(round.profit_rub), `num ${signClass(round.profit_rub)}`),
+    cardCell("td", `маржа ${pctOne(round.margin_pct)}`, "num"),
+  );
+  rows.push(total);
+  return cardTable("card-round", [
+    [`плечи ${round.carrier_id}, ₽`, "card-mark"],
+    ["Ставка ТК", "num"],
+    ["Себестоимость", "num"],
+    ["Прибыль", "num"],
+    ["", "num", "маржа круга — (ставки − себестоимости) / себестоимости, как в правиле пары"],
+  ], rows);
+}
+
+/** Сводка под шапкой: [подпись, содержимое]; подпись null — строка во всю ширину (опросы). */
+function cargoFacts(card, polls) {
+  const rows = [];
+  if (polls && card.dialogs && card.dialogs.length) rows.push([null, polls]);
+  if (card.ready && card.ready.length) {
+    rows.push(["Готовы", card.ready.map((row) => `${row.carrier_id} · ${row.truck_id} · ${label(row.state)}`).join("; ")]);
+  }
+  if (card.deal) rows.push(["Сделка", cardDealText(card)]);
+  if (card.trip) rows.push(["Рейс", cardTripText(card.trip)]);
+  if (card.deal && card.deal.money && card.deal.money.length) rows.push(["Деньги", cardMoneyTable(card.deal.money)]);
+  if (card.deal && card.deal.round_trip) rows.push(["Круг", cardRoundTable(card.deal.round_trip, card.id)]);
+  return rows;
+}
+
+function renderCargoFacts(list, card, polls) {
+  list.replaceChildren();
+  for (const [term, content] of cargoFacts(card, polls)) {
+    const value = document.createElement("dd");
+    if (typeof content === "string") value.textContent = content;
+    else value.append(content);
+    if (term == null) {
+      value.className = "is-wide";
+      list.append(value);
+      continue;
+    }
+    list.append(cardCell("dt", term), value);
+  }
 }

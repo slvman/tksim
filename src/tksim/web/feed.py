@@ -156,6 +156,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
             "price_rub": deal.customer_price_rub,
             "rate_rub": deal.carrier_rate_rub,
             "money": sim.deal_money(cargo_id),
+            "round_trip": sim.round_trip_money(cargo_id),
             **_pair_fields(deal),
         },
         "trip": None
@@ -166,6 +167,7 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
             "load_end": plan.load_end.isoformat(),
             "arrive_dest": plan.arrive_dest.isoformat(),
             "unload_end": plan.unload_end.isoformat(),
+            "from_city": plan.origin_city,
             "deadhead_km": plan.deadhead_km,
             "loaded_km": plan.loaded_km,
             **_pair_fields(deal),
@@ -302,7 +304,58 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
                 "card_title": f"{message.sender} → {message.recipient}: {short}",
             }
         )
-    return rows
+    return _merge_replies(rows)
+
+
+# Запрос экспедитора → ответ ТК, который закрывает обмен: на запрос цены — ставка или отказ, на ставку — отказ.
+# «Готов» на ставку остаётся своей строкой: с него начинается сделка.
+REPLIES = {"ask_price": {"quote", "decline"}, "offer": {"decline"}}
+
+
+def _merge_replies(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Запрос и ответ ТК на него — одна строка карточки: «Эксп1 → ТК1: запрос цены — готов от 88 933 ₽».
+
+    Ответ — следующее сообщение того же диалога от ТК. Строка стоит на месте запроса, в ``detail`` — текст
+    и вид ответа. Запрос цены без ответа: «ждёт ответа», а если диалог ушёл дальше — «без ответа».
+    """
+    merged: list[dict[str, Any]] = []
+    asks: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        detail = row["detail"]
+        conversation = detail["conversation_id"]
+        ask = asks.pop(conversation, None)
+        if ask is not None:
+            asked = ask["detail"]
+            if detail["kind"] in REPLIES[asked["kind"]] and detail["sender"] == asked["recipient"]:
+                _attach_reply(ask, row)
+                continue
+            if asked["kind"] == "ask_price":
+                ask["card_title"] = f"{asked['sender']} → {asked['recipient']}: запрос цены — без ответа"
+        if detail["kind"] in REPLIES:
+            if detail["kind"] == "ask_price":
+                row["card_title"] = f"{detail['sender']} → {detail['recipient']}: запрос цены — ждёт ответа"
+            asks[conversation] = row
+        merged.append(row)
+    return merged
+
+
+def _attach_reply(ask: dict[str, Any], reply_row: dict[str, Any]) -> None:
+    asked = ask["detail"]
+    request = "запрос цены" if asked["kind"] == "ask_price" else _lower_tail(ask["card_title"].split(": ", 1)[1])
+    reply = reply_row["card_title"].split(": ", 1)[1]
+    ask["card_title"] = f"{asked['sender']} → {asked['recipient']}: {request} — {_lower_tail(reply)}"
+    ask["title"] = f"{ask['title']} · {reply_row['title']}"
+    ask["reply_id"] = reply_row["id"]
+    asked["reply"] = reply
+    asked["reply_kind"] = reply_row["detail"]["kind"]
+    if reply_row["sim_at"] != ask["sim_at"]:
+        asked["reply_at"] = reply_row["sim_at"]
+
+
+def _lower_tail(text: str) -> str:
+    """«Отказ: низкая ставка.» → «отказ: низкая ставка»: кусок строки, а не отдельная фраза."""
+    text = text.rstrip(".")
+    return f"{text[:1].lower()}{text[1:]}"
 
 
 def _card_title(sim: WorldSim, row: dict[str, Any]) -> str:

@@ -776,30 +776,9 @@ async function loadCargo(cargoId) {
   const title = document.querySelector("#cargo-title");
   title.textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
   title.href = entityHref(openCargoKind, want);
-  document.querySelector("#cargo-state").textContent = `${label(card.state)} · ${money(card.price_rub)} ₽ · видимость ${card.visibility.join(", ")}`;
+  document.querySelector("#cargo-state").textContent = cargoHeadText(card);
   bindShare(document.querySelector("#cargo-share"), openCargoKind, want);
-  const life = document.querySelector("#cargo-life");
-  life.replaceChildren();
-  for (const bit of [
-    `создан ${when(card.created_at)}`,
-    `погрузка ${when(card.load_from)}–${when(card.load_to)}`,
-    card.deal ? `сделка ${card.deal.id} · ${label(card.deal.kind)} · ${card.deal.truck_id}${pairPhrase(card.deal) ? ` · ${pairPhrase(card.deal)}` : ""}` : "сделки нет",
-    ...(card.deal && card.deal.money
-      ? card.deal.money.map((row) => {
-          const costName = row.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
-          const mark = row.recognized ? "заработано" : "ожидается";
-          return `${row.company_id}: выручка ${money(row.revenue_rub)} ₽, ${costName} ${money(row.cost_rub)} ₽, прибыль ${money(row.profit_rub)} ₽ (${mark})`;
-        })
-      : []),
-    pollsBlock(card, pollsOpen),
-    card.trip ? `рейс ${card.trip.truck_id} · выезд ${when(card.trip.depart_at)}${pairPhrase(card.trip) ? ` · ${pairPhrase(card.trip)}` : ""}` : null,
-  ]) {
-    if (!bit) continue;
-    const item = document.createElement("li");
-    if (typeof bit === "string") item.textContent = bit;
-    else item.append(bit);
-    life.append(item);
-  }
+  renderCargoFacts(document.querySelector("#cargo-life"), card, pollsBlock(card, pollsOpen));
   const getRows = () => card.events || [];
   const events = document.querySelector("#cargo-events");
   events.replaceChildren(

@@ -406,7 +406,15 @@ def test_cargo_card_journal_has_every_event(tmp_path):
             assert set(logged) <= set(ids)
             conversations = {c.conversation_id for c in sim.bus.conversations.values() if c.cargo_id == cargo_id}
             sent = [m.message_id for m in sim.bus.messages.values() if m.conversation_id in conversations]
-            assert [row["id"] for row in rows if row["type"] == "message"] == sent
+            # Ответ ТК на запрос склеен со строкой запроса: каждое сообщение учтено ровно один раз, по порядку шины.
+            shown = []
+            for row in rows:
+                if row["type"] == "message":
+                    shown.append(row["id"])
+                    if row.get("reply_id"):
+                        shown.append(row["reply_id"])
+            assert sorted(shown, key=sent.index) == sent
+            assert [row["id"] for row in rows if row["type"] == "message"] == [m for m in sent if m in ids]
             assert "offer" not in {row["type"] for row in rows}
             states = [row["detail"].get("state") for row in rows if row["type"] == "cargo"]
             assert "searching" in states

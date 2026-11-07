@@ -867,6 +867,51 @@ class WorldSim:
             for line in lines
         ]
 
+    def round_trip_money(self, cargo_id: str) -> dict[str, Any] | None:
+        """Доход ТК с круга: оба плеча одной машины, по строкам ТК из ``deal_money``.
+
+        Маржа — как в правиле пары: (сумма ставок ТК − сумма себестоимостей) / сумма себестоимостей.
+        Плечи по выезду. ``None`` — рейс не в круге или одно плечо уже без сделки.
+        """
+        deal = self.deals.get(cargo_id)
+        if deal is None or not deal.pair_cargo_id:
+            return None
+        legs: list[tuple[datetime | None, dict[str, Any]]] = []
+        for leg_id in (cargo_id, deal.pair_cargo_id):
+            cargo = self.cargos.get(leg_id)
+            line = next((row for row in self.deal_money(leg_id) if row["role"] == "carrier"), None)
+            if cargo is None or line is None:
+                return None
+            plan = self.plans.get(leg_id)
+            legs.append(
+                (
+                    None if plan is None else plan.depart_at,
+                    {
+                        "cargo_id": leg_id,
+                        "origin": cargo.origin,
+                        "dest": cargo.dest,
+                        "revenue_rub": line["revenue_rub"],
+                        "cost_rub": line["cost_rub"],
+                        "profit_rub": line["profit_rub"],
+                        "recognized": line["recognized"],
+                    },
+                )
+            )
+        legs.sort(key=lambda item: (item[0] is None, item[0] or datetime.min.replace(tzinfo=MSK), item[1]["cargo_id"]))
+        rows = [row for _, row in legs]
+        revenue = sum(int(row["revenue_rub"]) for row in rows)
+        cost = sum(int(row["cost_rub"]) for row in rows)
+        profit = sum(int(row["profit_rub"]) for row in rows)
+        return {
+            "carrier_id": deal.carrier_id,
+            "legs": rows,
+            "revenue_rub": revenue,
+            "cost_rub": cost,
+            "profit_rub": profit,
+            "margin_pct": None if cost <= 0 else 100.0 * profit / cost,
+            "recognized": all(row["recognized"] for row in rows),
+        }
+
     def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:
         """Себестоимость в прибыли: гружёное плечо и порожний подгон плана, по которому рейс забронирован.
 
