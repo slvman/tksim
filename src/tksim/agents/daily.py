@@ -1,8 +1,9 @@
-"""Дневной агент ТК1: раз в симулированные сутки подстраивает пять параметров.
+"""Дневной агент ТК1: раз в N симулированных суток подстраивает пять параметров.
 
-Торги, бронирование, часы и себестоимость он не трогает. В 18:00 прогон ждёт ответ
-(настенные часы), затем прыжок на 08:00 идёт как раньше. Новые числа действуют
-с этого утра. Чужие параметры, журналы и себестоимость в запрос не попадают.
+Торги, бронирование, часы и себестоимость он не трогает. В 18:00 в день вызова
+прогон ждёт ответ (настенные часы), затем прыжок на 08:00 идёт как раньше.
+Новые числа действуют с этого утра. Чужие параметры, журналы и себестоимость
+в запрос не попадают. Период — ``every_n_days`` (по умолчанию 1, каждый вечер).
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ DEFAULT_TIMEOUT_S = 25.0
 DEFAULT_MAX_TOKENS = 800
 DEFAULT_RETRIES = 1
 DEFAULT_HISTORY_DAYS = 7
+DEFAULT_EVERY_N_DAYS = 1
 API_URL = "https://api.openai.com/v1/chat/completions"
 API_KEY_ENV = "OPENAI_API_KEY"
 SYSTEM_PROMPT = "Отвечай только JSON по схеме. reasoning — по-русски."
@@ -784,7 +786,7 @@ def _during_daily_call(sim: WorldSim, run: Callable[[], str]) -> str:
 
 
 class DailyParameterAgent:
-    """Один вызов в конец каждых симулированных суток. Компания по умолчанию — только ТК1."""
+    """Вызов в конец дня раз в ``every_n_days`` симулированных суток. По умолчанию — только ТК1."""
 
     def __init__(
         self,
@@ -793,11 +795,13 @@ class DailyParameterAgent:
         company_id: str = DAILY_COMPANY,
         timeout_s: float | Callable[[], float] = DEFAULT_TIMEOUT_S,
         history_days: int | Callable[[], int] = DEFAULT_HISTORY_DAYS,
+        every_n_days: int | Callable[[], int] = DEFAULT_EVERY_N_DAYS,
     ) -> None:
         self._client = client
         self.company_id = company_id
         self._timeout_s = timeout_s
         self._history_days = history_days
+        self._every_n_days = every_n_days
         self._seq = 0
 
     @property
@@ -807,6 +811,20 @@ class DailyParameterAgent:
     @property
     def history_days(self) -> int:
         return int(_unwrap(self._history_days))
+
+    @property
+    def every_n_days(self) -> int:
+        """Период вызова в симулированных сутках. Неположительное не хранится; здесь страхуем 1."""
+        value = int(_unwrap(self._every_n_days))
+        return value if value > 0 else DEFAULT_EVERY_N_DAYS
+
+    def is_due(self, closed_at: datetime, start: datetime) -> bool:
+        """Нужен ли вызов в этот конец дня: индекс суток от старта часов по модулю N."""
+        n = self.every_n_days
+        index = (ensure_msk(closed_at).date() - ensure_msk(start).date()).days
+        if index < 0:
+            return False
+        return index % n == 0
 
     def propose(self, sim: WorldSim, closed_at: datetime) -> CarrierTuning | None:
         """Спросить модель, записать строку журнала. Новые числа вернуть, не применяя их.

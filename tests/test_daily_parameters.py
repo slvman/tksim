@@ -22,6 +22,7 @@ from tksim.agents.daily import (
     API_KEY_ENV,
     API_URL,
     DAILY_COMPANY,
+    DEFAULT_EVERY_N_DAYS,
     DEFAULT_HISTORY_DAYS,
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
@@ -59,6 +60,8 @@ CLOSE = datetime(2026, 11, 2, 18, 0, tzinfo=MSK)
 NEXT_CLOSE = datetime(2026, 11, 3, 18, 0, tzinfo=MSK)
 MORNING = datetime(2026, 11, 3, 8, 0, tzinfo=MSK)
 SECOND = datetime(2026, 11, 4, 8, 0, tzinfo=MSK)
+THIRD_MORNING = datetime(2026, 11, 5, 8, 0, tzinfo=MSK)
+FOURTH_CLOSE = datetime(2026, 11, 4, 18, 0, tzinfo=MSK)
 SECRET = "СЕКРЕТ-ТК2-ЖУРНАЛ-77"
 OWN_TEXT = "своя ставка 1000"
 
@@ -109,13 +112,14 @@ def _world(
     client: Script | Sleeper | Boom,
     *,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    every_n_days: int = DEFAULT_EVERY_N_DAYS,
 ) -> tuple[WorldEngine, WorldSim]:
     engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "day.sqlite", run_id="day")
     sim = WorldSim(
         engine,
         GapRateProvider(),
         seed=4,
-        daily_agent=DailyParameterAgent(client, timeout_s=timeout_s),
+        daily_agent=DailyParameterAgent(client, timeout_s=timeout_s, every_n_days=every_n_days),
     )
     if isinstance(client, Script):
         client.sim = sim
@@ -431,6 +435,8 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert 'data-key="agent.max_tokens"' in page.text
         assert 'data-key="agent.retries"' in page.text
         assert 'data-key="agent.history_days"' in page.text
+        assert 'data-key="agent.every_n_days"' in page.text
+        assert "Раз в сколько дней править параметры" in page.text
         assert "OPENAI_API_KEY" in page.text
         body = client.get("/api/settings").json()
         assert body["agent"] == {
@@ -440,6 +446,7 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
             "max_tokens": DEFAULT_MAX_TOKENS,
             "retries": DEFAULT_RETRIES,
             "history_days": DEFAULT_HISTORY_DAYS,
+            "every_n_days": DEFAULT_EVERY_N_DAYS,
         }
         body["agent"]["model"] = "gpt-test-model"
         saved = client.post("/api/settings", json=body)
@@ -457,6 +464,7 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
             "max_tokens": DEFAULT_MAX_TOKENS,
             "retries": DEFAULT_RETRIES,
             "history_days": DEFAULT_HISTORY_DAYS,
+            "every_n_days": DEFAULT_EVERY_N_DAYS,
         }
         blank = json.loads(json.dumps(fallback.json()))
         blank["agent"]["model"] = " "
@@ -490,6 +498,18 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert "Модель анализирует день" in dashboard
         body["agent"]["retries"] = 2
         assert client.post("/api/settings", json=body).status_code == 422
+        body["agent"]["retries"] = DEFAULT_RETRIES
+        body["agent"]["every_n_days"] = 0
+        assert client.post("/api/settings", json=body).status_code == 422
+        body["agent"]["every_n_days"] = -1
+        assert client.post("/api/settings", json=body).status_code == 422
+        assert client.app.state.session.system.daily_agent_every_n_days == DEFAULT_EVERY_N_DAYS
+        body["agent"]["every_n_days"] = 3
+        ok = client.post("/api/settings", json=body)
+        assert ok.status_code == 200
+        assert ok.json()["agent"]["every_n_days"] == 3
+        assert client.app.state.session.system.daily_agent_every_n_days == 3
+        assert client.app.state.session.sim.daily_agent.every_n_days == 3
 
 
 def _openai_message(content: str) -> str:
@@ -605,8 +625,62 @@ def test_live_session_wires_call_settings_into_the_client(tmp_path: Path) -> Non
         assert client.config() == session.system.daily_call() == DailyCallConfig()
         assert session.sim.daily_agent.timeout_s == DailyCallConfig().wait_s()
         assert session.sim.daily_agent.history_days == DEFAULT_HISTORY_DAYS
+        assert session.sim.daily_agent.every_n_days == DEFAULT_EVERY_N_DAYS
     finally:
         session.close()
+
+
+def test_default_every_n_days_matches_daily_cadence(scenario: Scenario, tmp_path: Path) -> None:
+    script = Script([_json(reasoning="День один."), _json(home_direction_margin=7, reasoning="День два.")])
+    engine, sim = _world(scenario, tmp_path, script)
+    assert sim.daily_agent is not None
+    assert sim.daily_agent.every_n_days == 1
+    try:
+        sim.run_until(SECOND)
+        assert [moment for moment, _tuning in script.seen] == [CLOSE, NEXT_CLOSE]
+        assert [row.sim_date for row in sim.parameter_journal] == ["02.11.2026", "03.11.2026"]
+    finally:
+        engine.close()
+
+
+def test_every_n_days_two_skips_the_intermediate_evening(scenario: Scenario, tmp_path: Path) -> None:
+    script = Script(
+        [
+            _json(reasoning="Первый вечер."),
+            _json(home_direction_margin=7, reasoning="Третий вечер."),
+        ]
+    )
+    engine, sim = _world(scenario, tmp_path, script, every_n_days=2)
+    try:
+        sim.run_until(THIRD_MORNING)
+        assert [moment for moment, _tuning in script.seen] == [CLOSE, FOURTH_CLOSE]
+        assert [row.sim_date for row in sim.parameter_journal] == ["02.11.2026", "04.11.2026"]
+        assert sim._company("ТК1").tuning.home_direction_margin == 7
+        assert engine.clock.now == THIRD_MORNING
+    finally:
+        engine.close()
+
+
+def test_non_positive_every_n_days_is_not_stored(tmp_path: Path) -> None:
+    path = tmp_path / "system_settings.json"
+    app = create_app(db_path=tmp_path / "ui.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        body = client.get("/api/settings").json()
+        assert body["agent"]["every_n_days"] == 1
+        body["agent"]["every_n_days"] = 2
+        assert client.post("/api/settings", json=body).status_code == 200
+        assert client.app.state.session.system.daily_agent_every_n_days == 2
+        for bad in (0, -3, 1.5, True, "2"):
+            payload = json.loads(json.dumps(body))
+            payload["agent"]["every_n_days"] = bad
+            assert client.post("/api/settings", json=payload).status_code == 422
+        assert client.app.state.session.system.daily_agent_every_n_days == 2
+        assert client.get("/api/settings").json()["agent"]["every_n_days"] == 2
+        missing = json.loads(json.dumps(body))
+        del missing["agent"]["every_n_days"]
+        restored = client.post("/api/settings", json=missing)
+        assert restored.status_code == 200
+        assert restored.json()["agent"]["every_n_days"] == DEFAULT_EVERY_N_DAYS
 
 
 def test_history_and_decisions_are_tk1_only(scenario: Scenario, tmp_path: Path) -> None:
@@ -665,10 +739,6 @@ def test_history_and_decisions_are_tk1_only(scenario: Scenario, tmp_path: Path) 
         assert later["decisions"][0]["changes"][0]["before"] == later["decisions"][0]["changes"][0]["after"]
     finally:
         engine2.close()
-
-
-THIRD_MORNING = datetime(2026, 11, 5, 8, 0, tzinfo=MSK)
-FOURTH_CLOSE = datetime(2026, 11, 4, 18, 0, tzinfo=MSK)
 
 
 class _MixedDays:
