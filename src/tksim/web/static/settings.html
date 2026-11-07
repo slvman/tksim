@@ -6,163 +6,373 @@
   <title>tksim · настройки</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=553a">
+  <link rel="stylesheet" href="/static/settings.css?v=s1">
 </head>
 <body class="settings-page">
   <header class="top">
     <a class="brand" href="/">tksim</a>
     <a class="nav-link" href="/settings" aria-current="page">Настройки</a>
     <a class="nav-link" href="/settings/companies">Компании</a>
-    <div class="bus">система</div>
   </header>
-  <div class="settings-scroll">
-    <form id="settings-form" class="settings-form">
-      <p class="settings-lead">Настройки системы. Сохраняются отдельно от scenario.toml и применяются к текущему прогону. Уже построенные рейсы не пересчитываются.</p>
-
-      <fieldset>
-        <legend>Время и движение</legend>
-        <div class="settings-grid">
-          <label>Начало дня
-            <input name="day-start" type="time" step="60" data-key="day.start" data-type="text" required>
-          </label>
-          <label>Конец дня
-            <input name="day-end" type="time" step="60" data-key="day.end" data-type="text" required>
-          </label>
-          <label>Не начинать диалог за, минут до конца
-            <input name="dialog-cutoff" type="number" min="0" step="1" data-key="day.dialog_cutoff_min" data-type="int" required>
-          </label>
-          <label>Скорость по умолчанию
-            <select name="default-local" data-key="speed.default_local" data-type="int">
-              <option value="1">×1</option>
-              <option value="60">×60</option>
-              <option value="300">×300</option>
-              <option value="600">×600</option>
-              <option value="3600">×3600</option>
-            </select>
-          </label>
-          <label>Километров в сутки
-            <input name="km-per-day" type="number" min="1" step="1" data-key="movement.km_per_day" data-type="int" required>
-          </label>
-          <label>Погрузка, часы
-            <input name="load-hours" type="number" min="1" step="1" data-key="movement.load_hours" data-type="int" required>
-          </label>
-          <label>Выгрузка, часы
-            <input name="unload-hours" type="number" min="1" step="1" data-key="movement.unload_hours" data-type="int" required>
-          </label>
-          <label>Порожний, доля ₽/км
-            <input name="empty-cost-factor" type="number" min="0" step="0.01" data-key="movement.empty_cost_factor" data-type="float" required>
-          </label>
-          <label>Час диалогов, секунды симуляции
-            <input name="sim-hour" type="number" min="1" step="1" data-key="sim_hour_seconds" data-type="int" required>
-          </label>
+  <div class="set-shell">
+    <nav class="set-nav" id="set-nav" aria-label="Разделы настроек"></nav>
+    <main class="set-main">
+      <div class="set-page">
+        <div class="set-head">
+          <h1>Общие настройки</h1>
+          <p class="set-lead">Правила прогона для всех компаний. Сохраняются в system_settings.json поверх scenario.toml и сразу действуют на текущий прогон. Уже построенные рейсы не пересчитываются.</p>
         </div>
-        <p class="settings-note">×3600 допустима на локальной шине. Если на дашборде выбрана другая скорость, она не сменится.</p>
-      </fieldset>
 
-      <fieldset>
-        <legend>Грузы</legend>
-        <div class="settings-grid">
-          <label>Грузов ТК в сутки
-            <input name="carrier-per-day" type="number" min="0.01" step="any" data-key="cargo.carrier_per_day" data-type="float" required>
-          </label>
-          <label>Грузов экспедитора в сутки
-            <input name="forwarder-per-day" type="number" min="0.01" step="any" data-key="cargo.forwarder_per_day" data-type="float" required>
-          </label>
-          <label>Общих лотов в сутки
-            <input name="shared-per-day" type="number" min="0.01" step="any" data-key="cargo.shared_per_day" data-type="float" required>
-          </label>
-          <label>Общий лот, компаний от
-            <input name="shared-min" type="number" min="1" step="1" data-key="cargo.shared_min" data-type="int" required>
-          </label>
-          <label>Общий лот, компаний до
-            <input name="shared-max" type="number" min="1" step="1" data-key="cargo.shared_max" data-type="int" required>
-          </label>
-          <label>Снять груз через, сутки
-            <input name="expire-days" type="number" min="1" step="1" data-key="cargo.expire_days" data-type="int" required>
-          </label>
-          <label>Шаг лестницы цены, часы
-            <input name="ladder-step" type="number" min="1" step="1" data-key="cargo.ladder_step_hours" data-type="int" required>
-          </label>
-          <label>Окно погрузки, сутки, от
-            <input name="window-min" type="number" min="1" step="1" data-key="cargo.load_window_days_min" data-type="int" required>
-          </label>
-          <label>Окно погрузки, сутки, до
-            <input name="window-max" type="number" min="1" step="1" data-key="cargo.load_window_days_max" data-type="int" required>
-          </label>
-        </div>
-        <p class="settings-note">Окно погрузки в сутках: от и до, границы включены.</p>
-      </fieldset>
+        <form id="settings-form" class="set-form">
+          <section class="set-card" id="sec-day">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Рабочий день</h2>
+                <p class="set-card-sum" id="sum-day"></p>
+              </div>
+              <div class="set-viz day-bar" id="day-bar" aria-hidden="true">
+                <div class="day-track"><i class="day-work"></i><i class="day-cut"></i></div>
+                <div class="day-ticks"><span style="left:0">0</span><span style="left:25%">6</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="day-start">Рабочий день</label>
+                  <p class="field-hint">Вне этих часов время симуляции не идёт: после конца дня сразу начало следующего. Машины едут только в рабочие часы.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><b>с</b><input id="day-start" name="day-start" type="text" inputmode="numeric" maxlength="5" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" placeholder="08:00" title="ЧЧ:ММ, 24 часа" aria-label="Начало дня" data-key="day.start" data-type="text" data-note="с" required></span>
+                  <span class="range-sep">–</span>
+                  <span class="unit-input"><b>до</b><input name="day-end" type="text" inputmode="numeric" maxlength="5" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" placeholder="18:00" title="ЧЧ:ММ, 24 часа" aria-label="Конец дня" data-key="day.end" data-type="text" data-note="до" required></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="dialog-cutoff">Новые диалоги не начинать</label>
+                  <p class="field-hint">Пауза перед концом дня: новые диалоги не начинаются, а в конце дня открытые обрываются.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="dialog-cutoff" name="dialog-cutoff" type="number" min="0" step="1" data-key="day.dialog_cutoff_min" data-type="int" data-unit="мин" required><i>мин до конца</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="default-local">Скорость по умолчанию</label>
+                  <p class="field-hint">С ней стартует дашборд. ×3600 допустима на локальной шине. Если на дашборде выбрана другая скорость, она не сменится.</p>
+                </div>
+                <div class="field-control">
+                  <select id="default-local" name="default-local" data-key="speed.default_local" data-type="int">
+                    <option value="1">×1 — реальное время</option>
+                    <option value="60">×60 — минута за секунду</option>
+                    <option value="300">×300</option>
+                    <option value="600">×600</option>
+                    <option value="3600">×3600 — час за секунду</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="sim-hour">Окно счётчика диалогов</label>
+                  <p class="field-hint">За сколько последних секунд симуляции считаются старты A2A-диалогов ↓↑ на дашборде. 3600 — час.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="sim-hour" name="sim-hour" type="number" min="1" step="1" data-key="sim_hour_seconds" data-type="int" data-unit="с" required><i>с симуляции</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
 
-      <fieldset>
-        <legend>Диалоги</legend>
-        <div class="settings-grid">
-          <label>Открытых диалогов не больше
-            <input name="open-dialogs" type="number" min="1" step="1" data-key="policy.open_dialogs_max" data-type="int" required>
-          </label>
-        </div>
-      </fieldset>
+          <section class="set-card" id="sec-move">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Движение и затраты</h2>
+                <p class="set-card-sum" id="sum-move"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="km-per-day">Пробег за рабочий день</label>
+                  <p class="field-hint">Скорость машины: километры делятся на длину рабочего дня.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="km-per-day" name="km-per-day" type="number" min="1" step="1" data-key="movement.km_per_day" data-type="int" data-unit="км" required><i>км</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="load-hours">Погрузка</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="load-hours" name="load-hours" type="number" min="1" step="1" data-key="movement.load_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="unload-hours">Выгрузка</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="unload-hours" name="unload-hours" type="number" min="1" step="1" data-key="movement.unload_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="empty-cost-factor">Порожний подгон, доля ₽/км</label>
+                  <p class="field-hint">Километр без груза до погрузки относительно ₽/км той ТК, что везёт: 0,8 — 80 %. В городе погрузки подгона нет.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="empty-cost-factor" name="empty-cost-factor" type="number" min="0" step="0.01" data-key="movement.empty_cost_factor" data-type="float" data-unit="× ₽/км" required><i>× ₽/км</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
 
-      <fieldset>
-        <legend>Журнал</legend>
-        <div class="settings-grid">
-          <label>Сколько строк запрашивает главная
-            <input name="journal-query" type="number" min="1" step="1" data-key="journal.journal_query_limit" data-type="int" required>
-          </label>
-          <label>Лимит /api/events по умолчанию
-            <input name="journal-limit" type="number" min="1" step="1" data-key="journal.journal_limit" data-type="int" required>
-          </label>
-          <label>Потолок /api/events
-            <input name="journal-max" type="number" min="1" step="1" data-key="journal.journal_limit_max" data-type="int" required>
-          </label>
-          <label>Сколько строк хранит журнал сессии
-            <input name="journal-cap" type="number" min="1" step="1" data-key="journal.journal_cap" data-type="int" required>
-          </label>
-        </div>
-      </fieldset>
+          <section class="set-card" id="sec-cargo">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Поток грузов</h2>
+                <p class="set-card-sum" id="sum-cargo"></p>
+              </div>
+              <div class="set-viz" id="cargo-mix" aria-hidden="true">
+                <div class="mix-bar"></div>
+                <div class="mix-legend"></div>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="carrier-per-day">Своих грузов у ТК</label>
+                  <p class="field-hint">У каждой ТК, в среднем.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="carrier-per-day" name="carrier-per-day" type="number" min="0.01" step="any" data-key="cargo.carrier_per_day" data-type="float" data-unit="в сутки" required><i>в сутки</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="forwarder-per-day">Грузов у экспедитора</label>
+                  <p class="field-hint">У каждого экспедитора, в среднем.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="forwarder-per-day" name="forwarder-per-day" type="number" min="0.01" step="any" data-key="cargo.forwarder_per_day" data-type="float" data-unit="в сутки" required><i>в сутки</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="shared-per-day">Общих лотов</label>
+                  <p class="field-hint">На весь рынок: один лот видят сразу несколько компаний.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="shared-per-day" name="shared-per-day" type="number" min="0.01" step="any" data-key="cargo.shared_per_day" data-type="float" data-unit="в сутки" required><i>в сутки</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="shared-min">Общий лот видят</label>
+                  <p class="field-hint">Сколько компаний видят один лот: от и до, не больше числа компаний.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><b>от</b><input id="shared-min" name="shared-min" type="number" min="1" step="1" aria-label="Общий лот, компаний от" data-key="cargo.shared_min" data-type="int" data-note="от" required></span>
+                  <span class="range-sep">–</span>
+                  <span class="unit-input"><b>до</b><input name="shared-max" type="number" min="1" step="1" aria-label="Общий лот, компаний до" data-key="cargo.shared_max" data-type="int" data-note="до" required><i>комп.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="window-min">Окно погрузки</label>
+                  <p class="field-hint">Окно погрузки в сутках: от и до, границы включены.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><b>от</b><input id="window-min" name="window-min" type="number" min="1" step="1" aria-label="Окно погрузки, сутки, от" data-key="cargo.load_window_days_min" data-type="int" data-note="от" required></span>
+                  <span class="range-sep">–</span>
+                  <span class="unit-input"><b>до</b><input name="window-max" type="number" min="1" step="1" aria-label="Окно погрузки, сутки, до" data-key="cargo.load_window_days_max" data-type="int" data-note="до" data-unit="сут" required><i>сут</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="expire-days">Снять груз через</label>
+                  <p class="field-hint">Груз без сделки снимается через столько суток после появления.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="expire-days" name="expire-days" type="number" min="1" step="1" data-key="cargo.expire_days" data-type="int" data-unit="сут" required><i>сут</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="ladder-step">Шаг лестницы цены</label>
+                  <p class="field-hint">Цена груза поднимается на ступень раз в столько часов.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="ladder-step" name="ladder-step" type="number" min="1" step="1" data-key="cargo.ladder_step_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
 
-      <fieldset>
-        <legend>Дневной агент ТК1</legend>
-        <div class="settings-grid">
-          <label>Модель
-            <input name="daily-agent-model" type="text" data-key="agent.model" data-type="text" required spellcheck="false">
-          </label>
-          <label>Температура
-            <input name="daily-agent-temperature" type="number" min="0" max="2" step="0.1" data-key="agent.temperature" data-type="float" required>
-          </label>
-          <label>Таймаут, секунды
-            <input name="daily-agent-timeout" type="number" min="1" step="1" data-key="agent.timeout_s" data-type="float" required>
-          </label>
-          <label>max_tokens
-            <input name="daily-agent-max-tokens" type="number" min="1" step="1" data-key="agent.max_tokens" data-type="int" required>
-          </label>
-          <label>Повтор при 429/5xx
-            <input name="daily-agent-retries" type="number" min="0" max="1" step="1" data-key="agent.retries" data-type="int" required>
-          </label>
-          <label>История, дней
-            <input name="daily-agent-history-days" type="number" min="1" max="90" step="1" data-key="agent.history_days" data-type="int" required>
-          </label>
-        </div>
-        <p class="settings-note">Вызов Chat Completions: json_schema из пяти чисел и русского reasoning, без потока, tools, vision, seed и top_p. Один повтор только на 429 и 5xx, не на неверный JSON. Ключ — переменная окружения OPENAI_API_KEY, в файл настроек не пишется. Агент выключен у всех компаний, кроме ТК1. В 18:00 прогон ждёт ответ, новые пять параметров действуют с 08:00 следующего дня. В запрос входят история дней и прошлые решения этой же компании.</p>
-      </fieldset>
+          <section class="set-card" id="sec-dialogs">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Диалоги и старт</h2>
+                <p class="set-card-sum" id="sum-dialogs"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="open-dialogs">Открытых диалогов не больше</label>
+                  <p class="field-hint">Лимит у каждой компании. ТК без свободного слота экспедитор пропускает.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="open-dialogs" name="open-dialogs" type="number" min="1" step="1" data-key="policy.open_dialogs_max" data-type="int" required><i>на компанию</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="start-trucks">Где стоят машины на старте</label>
+                  <p class="field-hint">Расстановка машин — со следующего сброса.</p>
+                </div>
+                <div class="field-control">
+                  <select id="start-trucks" name="start-trucks" data-key="policy.start_trucks" data-type="text">
+                    <option value="random">Случайно по всем городам</option>
+                    <option value="home">В домашнем городе ТК</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </section>
 
-      <fieldset>
-        <legend>Старт машин</legend>
-        <div class="settings-grid">
-          <label>Где стоят машины
-            <select name="start-trucks" data-key="policy.start_trucks" data-type="text">
-              <option value="random">Случайно по всем городам</option>
-              <option value="home">В домашнем городе ТК</option>
-            </select>
-          </label>
-        </div>
-        <p class="settings-note">Расстановка машин — со следующего сброса.</p>
-      </fieldset>
+          <section class="set-card" id="sec-agent">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Дневной агент ТК1</h2>
+                <p class="set-card-sum" id="sum-agent"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-model">Модель</label>
+                  <p class="field-hint">Ключ — переменная окружения OPENAI_API_KEY, в файл настроек не пишется.</p>
+                </div>
+                <div class="field-control">
+                  <input id="daily-agent-model" name="daily-agent-model" type="text" data-key="agent.model" data-type="text" required spellcheck="false" autocomplete="off">
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-temperature">Температура</label>
+                  <p class="field-hint">От 0 до 2.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="daily-agent-temperature" name="daily-agent-temperature" type="number" min="0" max="2" step="0.1" data-key="agent.temperature" data-type="float" required></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-timeout">Таймаут вызова</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="daily-agent-timeout" name="daily-agent-timeout" type="number" min="1" step="1" data-key="agent.timeout_s" data-type="float" data-unit="с" required><i>с</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-max-tokens">max_tokens</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="daily-agent-max-tokens" name="daily-agent-max-tokens" type="number" min="1" step="1" data-key="agent.max_tokens" data-type="int" required><i>токенов</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-retries">Повтор при 429/5xx</label>
+                  <p class="field-hint">Только на 429 и 5xx, не на неверный JSON.</p>
+                </div>
+                <div class="field-control">
+                  <select id="daily-agent-retries" name="daily-agent-retries" data-key="agent.retries" data-type="int">
+                    <option value="0">Без повтора</option>
+                    <option value="1">Один повтор</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="daily-agent-history-days">История в запросе</label>
+                  <p class="field-hint">Сколько прошлых дней ТК1 и её решений по параметрам уходит модели, от 1 до 90.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="daily-agent-history-days" name="daily-agent-history-days" type="number" min="1" max="90" step="1" data-key="agent.history_days" data-type="int" data-unit="дн." required><i>дней</i></span>
+                </div>
+              </div>
+            </div>
+            <details class="set-more">
+              <summary>Как устроен вызов</summary>
+              <p>Вызов Chat Completions: json_schema из пяти чисел и русского reasoning, без потока, tools, vision, seed и top_p. Агент выключен у всех компаний, кроме ТК1. В конце дня прогон ждёт ответ, новые пять параметров действуют с начала следующего дня. В запрос входят история дней и прошлые решения этой же компании.</p>
+            </details>
+          </section>
 
-      <div class="settings-actions">
-        <button type="submit" id="save">Сохранить</button>
-        <p id="settings-message" class="settings-msg" role="status"></p>
+          <section class="set-card" id="sec-journal">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Журнал</h2>
+                <p class="set-card-sum">Лимиты вывода журнала. На симуляцию не влияют.</p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="journal-query">Строк журнала на главной</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="journal-query" name="journal-query" type="number" min="1" step="1" data-key="journal.journal_query_limit" data-type="int" data-unit="строк" required><i>строк</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="journal-limit">Лимит /api/events по умолчанию</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="journal-limit" name="journal-limit" type="number" min="1" step="1" data-key="journal.journal_limit" data-type="int" data-unit="строк" required><i>строк</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="journal-max">Потолок /api/events</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="journal-max" name="journal-max" type="number" min="1" step="1" data-key="journal.journal_limit_max" data-type="int" data-unit="строк" required><i>строк</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="journal-cap">Журнал сессии хранит</label>
+                  <p class="field-hint">Старые строки сверх лимита отбрасываются.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="journal-cap" name="journal-cap" type="number" min="1" step="1" data-key="journal.journal_cap" data-type="int" data-unit="строк" required><i>строк</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="set-bar">
+            <div class="set-bar-info">
+              <span class="set-bar-state">Изменений нет</span>
+              <span class="set-bar-custom"></span>
+            </div>
+            <p id="settings-message" class="settings-msg" role="status" aria-live="polite"></p>
+            <div class="set-bar-actions">
+              <button type="button" class="btn-ghost" data-act="scenario" title="Подставить все значения из scenario.toml">Как в сценарии</button>
+              <button type="button" class="btn-ghost" data-act="revert" title="Вернуть сохранённые значения">Отменить</button>
+              <button type="submit" class="btn-primary" data-act="save" id="save" title="Ctrl+S">Сохранить</button>
+            </div>
+          </div>
+        </form>
       </div>
-    </form>
+    </main>
   </div>
-  <script src="/static/settings.js"></script>
+  <script src="/static/settings-kit.js?v=s1"></script>
+  <script src="/static/settings.js?v=s1"></script>
 </body>
 </html>

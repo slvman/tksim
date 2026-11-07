@@ -6,113 +6,272 @@
   <title>tksim · компания</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=553a">
+  <link rel="stylesheet" href="/static/settings.css?v=s1">
 </head>
 <body class="settings-page">
   <header class="top">
     <a class="brand" href="/">tksim</a>
     <a class="nav-link" href="/settings">Настройки</a>
     <a class="nav-link" href="/settings/companies" aria-current="page">Компании</a>
-    <div class="bus" id="company-kind">компания</div>
   </header>
-  <div class="settings-scroll">
-    <form id="company-form" class="settings-form">
-      <p class="settings-lead">Параметры одной компании. Сохраняются отдельно от scenario.toml и применяются к текущему прогону. Уже построенные рейсы не пересчитываются. Уже списанный месяц фиксированных расходов не переписывается.</p>
-      <label>Компания
-        <select id="company-pick"></select>
-      </label>
-
-      <fieldset>
-        <legend>Компания</legend>
-        <div class="settings-grid">
-          <label>Домашний город
-            <select name="home" data-key="home" data-type="text"></select>
-          </label>
-          <label>Фиксированные расходы, ₽ в месяц
-            <input name="fixed" type="number" min="0" step="1" data-key="fixed_cost_rub_per_month" data-type="int" required>
-          </label>
-          <label data-carrier>Себестоимость, ₽/км
-            <input name="rub-km" type="number" min="0.01" step="any" data-key="cost_rub_per_km" data-type="float" data-carrier required>
-          </label>
-          <label data-carrier>Машин в парке
-            <input name="fleet" type="number" min="1" step="1" data-key="fleet_size" data-type="int" data-carrier required>
-          </label>
-          <label>Незавершённых рейсов на машину
-            <input name="trips" type="number" min="1" step="1" data-key="max_open_trips" data-type="int" required>
-          </label>
+  <div class="set-shell">
+    <nav class="set-nav" id="set-nav" aria-label="Разделы настроек"></nav>
+    <main class="set-main">
+      <div class="set-page">
+        <div class="set-head">
+          <h1><span class="sw round" id="company-swatch" hidden></span><span id="company-title">Компания</span></h1>
+          <span class="set-chip" id="company-kind" hidden></span>
+          <a class="set-head-link" id="company-open" href="/" hidden>Страница компании →</a>
+          <p class="set-lead">Параметры одной компании. Сохраняются в company_settings.json поверх scenario.toml и действуют на следующие решения текущего прогона. Уже построенные рейсы не пересчитываются.</p>
         </div>
-        <p class="settings-note">Дом не переносит уже стоящие машины: новые грузы и следующий сброс его учитывают. Новые машины появляются сразу. Лишняя свободная уходит сразу, занятая остаётся до сброса.</p>
-      </fieldset>
 
-      <fieldset>
-        <legend>Маржа</legend>
-        <div class="settings-grid">
-          <label>Маржа, %
-            <input name="margin" type="number" min="0" step="any" data-key="margin_pct" data-type="float" required>
-          </label>
-          <label>Пол маржи, %
-            <input name="floor" type="number" min="0" step="any" data-key="margin_floor_pct" data-type="float" required>
-          </label>
-          <label>Подъём при широком разбросе, п.п.
-            <input name="lift" type="number" min="0" step="any" data-key="margin_lift_max_pct" data-type="float" required>
-          </label>
-          <label>Снижать маржу через, минуты
-            <input name="cut-after" type="number" min="0" step="1" data-key="margin_cut_after_min" data-type="int" required>
-          </label>
-          <label>Снижение маржи, п.п.
-            <input name="cut-points" type="number" min="0" step="any" data-key="margin_cut_points" data-type="float" required>
-          </label>
-          <label>Пауза до следующего раунда, часы
-            <input name="next-round" type="number" min="1" step="1" data-key="next_round_hours" data-type="int" required>
-          </label>
-        </div>
-      </fieldset>
+        <form id="company-form" class="set-form">
+          <section class="set-card" id="sec-company">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Компания</h2>
+                <p class="set-card-sum" id="sum-company"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="home">Домашний город</label>
+                  <p class="field-hint">Уже стоящие машины дом не переносит: его учитывают новые грузы и следующий сброс.</p>
+                </div>
+                <div class="field-control">
+                  <select id="home" name="home" data-key="home" data-type="text"></select>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="fixed">Фиксированные расходы</label>
+                  <p class="field-hint">Списываются по дням: месячная сумма делится на число дней месяца. Уже списанный день не переписывается, новая сумма — со следующего.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="fixed" name="fixed" type="number" min="0" step="1" data-key="fixed_cost_rub_per_month" data-type="int" data-unit="₽/мес" required><i>₽ в месяц</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
 
-      <fieldset>
-        <legend>Рассылка и окна</legend>
-        <div class="settings-grid">
-          <label>ТК в очереди раунда
-            <input name="fanout" type="number" min="0" step="1" data-key="fanout_local" data-type="int" required>
-          </label>
-          <label>Ширина рассылки Panda
-            <input name="fanout-panda" type="number" min="0" step="1" data-key="fanout_panda" data-type="int" required>
-          </label>
-          <label>Штраф рейтинга за отмену
-            <input name="cancel-penalty" type="number" min="0" step="any" data-key="cancel_rating_penalty" data-type="float" required>
-          </label>
-          <label>Окно сбора ответов, минуты
-            <input name="collect" type="number" min="0" step="1" data-key="forwarder_collect_min" data-type="int" required>
-          </label>
-          <label>Пол окна сбора, секунды
-            <input name="collect-floor" type="number" min="0" step="1" data-key="forwarder_collect_floor_real_s" data-type="int" required>
-          </label>
-          <label>Ожидание подтверждения, минуты
-            <input name="deal-wait" type="number" min="0" step="1" data-key="forwarder_deal_wait_min" data-type="int" required>
-          </label>
-          <label>Пол ожидания, секунды
-            <input name="deal-floor" type="number" min="0" step="1" data-key="forwarder_deal_wait_floor_real_s" data-type="int" required>
-          </label>
-          <label>Окно вариантов ТК, от минут
-            <input name="offer-min" type="number" min="0" step="1" data-key="carrier_offer_window_min" data-type="int" required>
-          </label>
-          <label>Окно вариантов ТК, до минут
-            <input name="offer-max" type="number" min="0" step="1" data-key="carrier_offer_window_max" data-type="int" required>
-          </label>
-          <label>Пауза ТК по сделке, минуты
-            <input name="stall" type="number" min="0" step="1" data-key="carrier_stall_max_min" data-type="int" required>
-          </label>
-          <label>Пол паузы ТК, секунды
-            <input name="stall-floor" type="number" min="0" step="1" data-key="carrier_stall_floor_real_s" data-type="int" required>
-          </label>
-        </div>
-        <p class="settings-note">Опрос по грузу идёт по одной ТК из очереди раунда. На локальной шине ширина Panda и три пола в секундах не удлиняют сроки: срок считается в минутах симуляции. Числа всё равно хранятся у компании. Штраф рейтинга — сколько «готовых» отнимает одна отмена предварительной сделки.</p>
-      </fieldset>
+          <section class="set-card" id="sec-fleet" data-for="carrier">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Парк</h2>
+                <p class="set-card-sum" id="sum-fleet"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="rub-km">Себестоимость километра</label>
+                  <p class="field-hint">Гружёный километр. Порожний подгон — доля этой цены из общих настроек.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="rub-km" name="rub-km" type="number" min="0.01" step="any" data-key="cost_rub_per_km" data-type="float" data-carrier data-unit="₽/км" required><i>₽/км</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="fleet-size">Машин в парке</label>
+                  <p class="field-hint">Новые машины появляются сразу. Лишняя свободная уходит сразу, занятая остаётся до сброса.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="fleet-size" name="fleet" type="number" min="1" step="1" data-key="fleet_size" data-type="int" data-carrier data-unit="маш." required><i>машин</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="trips">Незавершённых рейсов на машину</label>
+                  <p class="field-hint">Следующий рейс начинается там и тогда, где и когда кончается последний.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="trips" name="trips" type="number" min="1" step="1" data-key="max_open_trips" data-type="int" required><i>рейсов</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
 
-      <div class="settings-actions">
-        <button type="submit">Сохранить</button>
-        <p id="settings-message" class="settings-msg" role="status"></p>
+          <section class="set-card" id="sec-margin" data-for="forwarder">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Маржа экспедитора</h2>
+                <p class="set-card-sum" id="sum-margin"></p>
+              </div>
+              <div class="set-viz margin-scale" id="margin-scale" aria-hidden="true">
+                <div class="margin-track"><i class="margin-floor"></i><i class="margin-lift"></i><i class="margin-start"></i></div>
+                <div class="margin-ticks"></div>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="margin">Маржа</label>
+                  <p class="field-hint">Ставка ТК в раунде = цена груза × (1 − маржа).</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="margin" name="margin" type="number" min="0" step="any" data-key="margin_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="lift">Подъём при широком разбросе</label>
+                  <p class="field-hint">Если разброс ставок направления выше среднего, к марже добавляется случайно от 0 до этого числа.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><b>+</b><input id="lift" name="lift" type="number" min="0" step="any" data-key="margin_lift_max_pct" data-type="float" data-unit="п.п." required><i>п.п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="floor">Пол маржи</label>
+                  <p class="field-hint">Ниже маржа не опускается. Цена × (1 − пол) — наибольшая ставка, которую экспедитор готов платить.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="floor" name="floor" type="number" min="0" step="any" data-key="margin_floor_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="cut-points">Снижение маржи</label>
+                  <p class="field-hint">Когда ТК отказала «низкая ставка», а маржа выше пола: через столько минут маржа снижается и уходит новый раунд.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><b>−</b><input id="cut-points" name="cut-points" type="number" min="0" step="any" aria-label="Снижение маржи, п.п." data-key="margin_cut_points" data-type="float" data-note="на" data-unit="п.п." required><i>п.п.</i></span>
+                  <span class="unit-input"><b>через</b><input name="cut-after" type="number" min="0" step="1" aria-label="Снижать маржу через, минуты" data-key="margin_cut_after_min" data-type="int" data-note="через" data-unit="мин" required><i>мин</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="next-round">Пауза до следующего раунда</label>
+                  <p class="field-hint">Если никто не готов, а снижать маржу не из-за чего.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="next-round" name="next-round" type="number" min="1" step="1" data-key="next_round_hours" data-type="int" data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="set-card" id="sec-poll" data-for="forwarder">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Опрос ТК</h2>
+                <p class="set-card-sum" id="sum-poll"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="fanout">ТК в очереди раунда</label>
+                  <p class="field-hint">Первый запрос цены уходит им всем, ставка потом — по одной ТК из очереди.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="fanout" name="fanout" type="number" min="0" step="1" data-key="fanout_local" data-type="int" required><i>ТК</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="collect">Окно сбора ответов</label>
+                  <p class="field-hint">Сколько ждать ответа ТК на ставку. Пол в реальных секундах на локальной шине не действует.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="collect" name="collect" type="number" min="0" step="1" data-key="forwarder_collect_min" data-type="int" data-unit="мин" required><i>мин</i></span>
+                  <span class="unit-input"><b>пол</b><input name="collect-floor" type="number" min="0" step="1" aria-label="Пол окна сбора, секунды" data-key="forwarder_collect_floor_real_s" data-type="int" data-note="пол" data-unit="с" required><i>с</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="deal-wait">Ожидание подтверждения сделки</label>
+                  <p class="field-hint">Потом сделка предлагается следующему готовому ТК, первое предложение остаётся в силе. Пол на локальной шине не действует.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="deal-wait" name="deal-wait" type="number" min="0" step="1" data-key="forwarder_deal_wait_min" data-type="int" data-unit="мин" required><i>мин</i></span>
+                  <span class="unit-input"><b>пол</b><input name="deal-floor" type="number" min="0" step="1" aria-label="Пол ожидания, секунды" data-key="forwarder_deal_wait_floor_real_s" data-type="int" data-note="пол" data-unit="с" required><i>с</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="fanout-panda">Ширина рассылки Panda<span class="field-tag">резерв</span></label>
+                  <p class="field-hint">Зарезервировано для биржи. В локальной симуляции не используется, число хранится у компании.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="fanout-panda" name="fanout-panda" type="number" min="0" step="1" data-key="fanout_panda" data-type="int" required><i>ТК</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="set-card" id="sec-answer" data-for="carrier">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Ответы ТК</h2>
+                <p class="set-card-sum" id="sum-answer"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="offer-min">Окно вариантов</label>
+                  <p class="field-hint">Длина случайная в этих пределах. Пока окно открыто, ТК копит запросы, потом решает по самым дорогим.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><b>от</b><input id="offer-min" name="offer-min" type="number" min="0" step="1" aria-label="Окно вариантов ТК, от минут" data-key="carrier_offer_window_min" data-type="int" data-note="от" required></span>
+                  <span class="range-sep">–</span>
+                  <span class="unit-input"><b>до</b><input name="offer-max" type="number" min="0" step="1" aria-label="Окно вариантов ТК, до минут" data-key="carrier_offer_window_max" data-type="int" data-note="до" data-unit="мин" required><i>мин</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="stall">Пауза по предложению сделки</label>
+                  <p class="field-hint">Сколько ТК может молчать, если по той же машине идёт более выгодный диалог. Пол на локальной шине не действует.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="stall" name="stall" type="number" min="0" step="1" data-key="carrier_stall_max_min" data-type="int" data-unit="мин" required><i>мин</i></span>
+                  <span class="unit-input"><b>пол</b><input name="stall-floor" type="number" min="0" step="1" aria-label="Пол паузы ТК, секунды" data-key="carrier_stall_floor_real_s" data-type="int" data-note="пол" data-unit="с" required><i>с</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="set-card" id="sec-rating">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Рейтинг контрагентов</h2>
+                <p class="set-card-sum" id="sum-rating"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="cancel-penalty">Штраф за отмену</label>
+                  <p class="field-hint">Рейтинг контрагента у этой компании = (готовые − штраф × отмены) / запросы. Столько «готовых» отнимает одна его отмена предварительной сделки.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="cancel-penalty" name="cancel-penalty" type="number" min="0" step="any" data-key="cancel_rating_penalty" data-type="float" required><i>«готовых»</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <div class="set-bar">
+            <div class="set-bar-info">
+              <span class="set-bar-state">Изменений нет</span>
+              <span class="set-bar-custom"></span>
+            </div>
+            <p id="settings-message" class="settings-msg" role="status" aria-live="polite"></p>
+            <div class="set-bar-actions">
+              <button type="button" class="btn-ghost" data-act="scenario" title="Подставить все значения этой компании из scenario.toml">Как в сценарии</button>
+              <button type="button" class="btn-ghost" data-act="revert" title="Вернуть сохранённые значения">Отменить</button>
+              <button type="submit" class="btn-primary" data-act="save" title="Ctrl+S">Сохранить</button>
+            </div>
+          </div>
+        </form>
       </div>
-    </form>
+    </main>
   </div>
-  <script src="/static/company-settings.js"></script>
+  <script src="/static/settings-kit.js?v=s1"></script>
+  <script src="/static/company-settings.js?v=s1"></script>
 </body>
 </html>
