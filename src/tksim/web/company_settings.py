@@ -156,10 +156,10 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
     home = data["home"]
     if not isinstance(home, str) or home not in cities:
         raise SettingsError("Домашний город: нет такого города в сценарии")
-    window_min = _int(data["carrier_offer_window_min"], "Окно вариантов ТК, от", minimum=0)
-    window_max = _int(data["carrier_offer_window_max"], "Окно вариантов ТК, до", minimum=0)
+    window_min = _int(data["carrier_offer_window_min"], "Окно ожидания лучшего / «в круг», от", minimum=0)
+    window_max = _int(data["carrier_offer_window_max"], "Окно ожидания лучшего / «в круг», до", minimum=0)
     if window_min > window_max:
-        raise SettingsError("Окно вариантов ТК: минимум больше максимума")
+        raise SettingsError("Окно ожидания лучшего / «в круг»: минимум больше максимума")
     return CompanyPatch(
         home=home,
         fixed_cost_rub_per_month=_int(data["fixed_cost_rub_per_month"], "Фиксированные расходы", minimum=0),
@@ -187,8 +187,10 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         ),
         carrier_offer_window_min=window_min,
         carrier_offer_window_max=window_max,
-        carrier_stall_max_min=_int(data["carrier_stall_max_min"], "Пауза ТК", minimum=0),
-        carrier_stall_floor_real_s=_int(data["carrier_stall_floor_real_s"], "Пол паузы ТК", minimum=0),
+        carrier_stall_max_min=_int(data["carrier_stall_max_min"], "Пауза ради выгодного / «в круг»", minimum=0),
+        carrier_stall_floor_real_s=_int(
+            data["carrier_stall_floor_real_s"], "Пол паузы ради выгодного", minimum=0
+        ),
         cost_rub_per_km=None if kind != "carrier" else _float(data["cost_rub_per_km"], "Себестоимость, ₽/км", positive=True),
         fleet_size=None if kind != "carrier" else _int(data["fleet_size"], "Машин в парке", minimum=1),
     )

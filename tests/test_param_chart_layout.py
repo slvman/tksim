@@ -143,9 +143,9 @@ document.title = JSON.stringify({{
     return page
 
 
-def test_line_spans_dates_and_day_disclosure_is_visible(tmp_path: Path) -> None:
-    page = _page(tmp_path)
-    screenshot = tmp_path / "chart.png"
+def _chrome_dump(page: Path, tmp_path: Path, *, attempt: int) -> tuple[str, str]:
+    """Headless Chrome на CI иногда отдаёт пустой dump-dom (dbus/UPower) — вызывающий повторяет."""
+    screenshot = tmp_path / f"chart-{attempt}.png"
     command = [
         CHROME or "google-chrome",
         "--headless=new",
@@ -153,7 +153,7 @@ def test_line_spans_dates_and_day_disclosure_is_visible(tmp_path: Path) -> None:
         "--disable-gpu",
         "--disable-dev-shm-usage",
         "--no-first-run",
-        f"--user-data-dir={tmp_path / 'chrome'}",
+        f"--user-data-dir={tmp_path / f'chrome-{attempt}'}",
         "--window-size=1400,900",
         "--virtual-time-budget=4000",
         f"--screenshot={screenshot}",
@@ -166,9 +166,22 @@ def test_line_spans_dates_and_day_disclosure_is_visible(tmp_path: Path) -> None:
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         dumped, error = process.communicate()
-    dumped = html.unescape(dumped)
-    assert "<title>" in dumped and "pending" not in dumped.split("<title>", 1)[1].split("</title>", 1)[0], error
-    title = dumped.split("<title>", 1)[1].split("</title>", 1)[0]
+    return html.unescape(dumped), error
+
+
+def test_line_spans_dates_and_day_disclosure_is_visible(tmp_path: Path) -> None:
+    page = _page(tmp_path)
+    dumped = ""
+    error = ""
+    title = "pending"
+    for attempt in range(1, 4):
+        dumped, error = _chrome_dump(page, tmp_path, attempt=attempt)
+        if "<title>" not in dumped:
+            continue
+        title = dumped.split("<title>", 1)[1].split("</title>", 1)[0]
+        if title and title != "pending":
+            break
+    assert "<title>" in dumped and title != "pending", error
     metrics = json.loads(title)
     assert metrics["journalHeight"] >= 160, metrics
     assert metrics["seenVisible"] is True, metrics
