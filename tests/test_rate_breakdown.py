@@ -126,7 +126,9 @@ def test_cargo_card_exposes_breakdown_in_round_messages(tmp_path) -> None:
                     if row["type"] != "message":
                         continue
                     detail = row["detail"]
-                    if detail.get("kind") == "quote" and "loaded_cost_rub" in detail:
+                    # Ответ на запрос цены склеен со строкой запроса: разбивка — в её detail.
+                    quote = detail.get("kind") == "quote" or detail.get("reply_kind") == "quote"
+                    if quote and "loaded_cost_rub" in detail:
                         quotes.append((row["card_title"], detail))
                     if detail.get("kind") == "offer" and "rate_basis" in detail:
                         offers.append((row["card_title"], detail))

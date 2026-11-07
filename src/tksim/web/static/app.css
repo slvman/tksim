@@ -422,7 +422,11 @@ dialog.sheet {
   overflow: auto;
 }
 
-#dialogs li, #cargo-events li { padding: 6px 2px; border-top: 1px solid var(--line); }
+#dialogs li { padding: 6px 2px; border-top: 1px solid var(--line); }
+#cargo-events { list-style: none; margin: 0; padding: 0; }
+#cargo-events li { padding: 3px 2px; border-top: 1px solid var(--line); }
+#cargo-events .cargo-round ul { list-style: none; }
+#cargo-dialog h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
 #cargo-events li:hover { background: var(--panel-2); }
 #cargo-events .cargo-round summary { cursor: pointer; width: fit-content; outline: none; }
 #cargo-events .cargo-round summary:hover, #cargo-events .cargo-round summary:focus-visible { color: var(--amber); }
@@ -500,8 +504,33 @@ a.nav-link:visited {
   -webkit-text-fill-color: #e7eef4;
   text-decoration: none;
 }
-#cargo-life { margin: 0 0 12px; padding-left: 18px; }
-#cargo-life li { margin: 4px 0; }
+/* Сводка карточки груза: подпись слева, значение справа; опросы — во всю ширину. */
+#cargo-life.cargo-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  align-items: baseline;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.cargo-facts dt { color: var(--muted); font-size: 12px; }
+.cargo-facts dd { margin: 0; min-width: 0; font-variant-numeric: tabular-nums; }
+.cargo-facts dd.is-wide { grid-column: 1 / -1; }
+.card-table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.card-table th {
+  padding: 0 16px 2px 0;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  text-align: left;
+  white-space: nowrap;
+}
+.card-table td { padding: 1px 16px 1px 0; white-space: nowrap; }
+.card-table .num { text-align: right; }
+.card-table .card-mark { color: var(--muted); font-weight: 400; }
+.card-table .card-total td { border-top: 1px solid var(--line); padding-top: 3px; font-weight: 650; }
+.card-table .is-pos { color: var(--good); }
+.card-table .is-neg { color: var(--loss); }
 #cargo-life .cargo-polls { color: var(--text); }
 #cargo-life .cargo-polls summary { cursor: pointer; width: fit-content; outline: none; }
 #cargo-life .cargo-polls summary:hover, #cargo-life .cargo-polls summary:focus-visible { color: var(--amber); }
@@ -794,18 +823,50 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
   color: var(--muted);
   font-size: 12px;
 }
-.stat-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  margin: 0 0 4px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+/* ---------- Статистика рейсов ---------- */
+.trip-stats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-variant-numeric: tabular-nums; }
+.trip-stats h3 { margin: 6px 0 0; }
+.trip-stats .funnel-legend { margin-top: 0; }
+.ts-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ts-tiles .kpi { background: transparent; }
+.ts-tiles .kpi-v small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.ts-tiles .kpi-s { white-space: normal; }
+.ts-table { width: 100%; border-collapse: collapse; }
+.ts-table th,
+.ts-table td { padding: 3px 6px 3px 0; border-top: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.ts-table thead th { border-top: 0; font-size: 11px; font-weight: 650; color: var(--muted); white-space: normal; vertical-align: bottom; line-height: 1.2; }
+.ts-table tbody th { font-weight: 400; color: var(--muted); }
+.ts-table .num,
+.ts-money td { text-align: right; }
+.ts-money thead th + th { text-align: right; }
+.ts-table .t-mu,
+.ts-cmp .t-mu { color: var(--muted); font-size: 11px; margin-left: 4px; }
+.trip-stats .is-pos { color: var(--good); }
+.trip-stats .is-neg { color: var(--loss); }
+.ts-carriers tbody th { color: var(--text); }
+.ts-carriers .sw { margin-right: 6px; }
+.ts-km,
+.ts-util {
+  display: inline-flex;
+  width: 64px;
+  height: 8px;
+  vertical-align: middle;
+  border-radius: 2px;
+  background: var(--panel-2);
+  overflow: hidden;
 }
-.stat-line b {
-  color: var(--text);
-  font-weight: 650;
+.ts-km i { display: block; height: 100%; }
+.ts-km i.is-empty {
+  background: repeating-linear-gradient(135deg, var(--c) 0 2px, color-mix(in srgb, var(--c) 22%, transparent) 2px 5px);
 }
+.ts-util .meter { width: 100%; height: 100%; margin: 0; }
+.ts-km-n { margin-left: 5px; }
+.ts-cmp { display: grid; gap: 4px; }
+.ts-cmp-row { display: grid; grid-template-columns: 70px minmax(60px, 120px) minmax(0, 1fr); align-items: center; gap: 8px; }
+.ts-cmp-name { color: var(--muted); }
+.ts-cmp-track { height: 10px; border-radius: 2px; background: var(--panel-2); overflow: hidden; }
+.ts-cmp-track i { display: block; height: 100%; }
+.ts-cmp-val { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-scroll { overflow: auto; }
 .freight-table {
   width: 100%;
@@ -831,22 +892,115 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 .freight-empty { color: var(--muted); }
 .vs-up { color: #9ec5e8; }
 .vs-down { color: var(--danger); }
-.freight-trip-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  align-items: baseline;
-}
-.freight-meta,
-.freight-money {
-  margin: 2px 0 0;
-  color: var(--muted);
+/* ---------- Таблицы рейсов: «В пути», «Ожидание», «Завершённые» ---------- */
+.trip-panel .toolbar { margin-bottom: 4px; }
+.trip-count {
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.freight-money li {
-  border: 0;
-  padding: 1px 0;
+/* Одни ширины у трёх таблиц: колонки стоят друг под другом. Свободное место берёт «Рейс». */
+.trip-table {
+  table-layout: fixed;
+  min-width: 1320px;
+  font-size: 12px;
 }
+.trip-table th,
+.trip-table td {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trip-table td {
+  padding: 3px 8px 3px 0;
+  vertical-align: middle;
+}
+/* Заголовки уже значений: «Прибыль эксп.» переносится, а не обрезается. */
+.trip-table th {
+  white-space: normal;
+  vertical-align: bottom;
+  line-height: 1.2;
+}
+.trip-table th:nth-child(1) { width: 64px; }
+.trip-table th:nth-child(3) { width: 180px; }
+.trip-table th:nth-child(4),
+.trip-table th:nth-child(5) { width: 84px; }
+.trip-table th:nth-child(6) { width: 92px; }
+.trip-table th:nth-child(7),
+.trip-table th:nth-child(8) { width: 76px; }
+.trip-table th:nth-child(9) { width: 104px; }
+.trip-table th:nth-child(10) { width: 92px; }
+.trip-table th:nth-child(11) { width: 80px; }
+.trip-table th:nth-child(12) { width: 156px; }
+.trip-table tbody tr:hover { background: var(--panel-2); }
+.trip-table tfoot td {
+  border-top: 2px solid var(--line);
+  padding-top: 5px;
+  font-weight: 650;
+}
+.trip-table .trip-total { color: var(--muted); }
+.trip-table .trip-deal { color: var(--muted); }
+.trip-table .is-pos { color: var(--good); }
+.trip-table .trip-round { margin-left: 8px; }
+.trip-table .trip-round-pct { margin-left: 6px; color: var(--muted); }
+.trip-table .is-neg { color: var(--loss); }
+.trip-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 0;
+}
+/* Полоса хода рейса — та же азбука, что у «Парка»: штриховка — подгон, сплошная — гружёный путь. */
+.trip-bar {
+  position: relative;
+  display: inline-block;
+  width: 64px;
+  height: 9px;
+  margin-right: 8px;
+  border-radius: 2px;
+  background: var(--panel-2);
+  overflow: hidden;
+  vertical-align: -1px;
+}
+.trip-bar-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  opacity: 0.25;
+}
+.trip-bar-layer.is-done { opacity: 1; }
+.trip-bar.is-past { opacity: 0.6; }
+.trip-bar-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+}
+.trip-bar-now[hidden] { display: none; }
+.trip-bar-layer i { display: block; height: 100%; flex: none; }
+.trip-bar .seg-move { background: var(--c); }
+.trip-bar .seg-hold { background: color-mix(in srgb, var(--c) 45%, transparent); }
+.trip-bar .seg-empty {
+  background: repeating-linear-gradient(135deg, var(--c) 0 2px, color-mix(in srgb, var(--c) 22%, transparent) 2px 5px);
+}
+.trip-stage-deadhead,
+.trip-stage-to_pickup,
+.trip-stage-loading { color: var(--amber); }
+.trip-stage-unloading { color: #9ec5e8; }
+.trip-stage-delivered,
+.trip-stage-not_departed,
+.trip-stage-waits_load { color: var(--muted); }
 
 /* ---------- Плитки показателей («Сейчас») ---------- */
 .kpis {

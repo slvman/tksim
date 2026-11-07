@@ -415,7 +415,15 @@ def test_cargo_card_journal_has_every_event(tmp_path):
             assert set(logged) <= set(ids)
             conversations = {c.conversation_id for c in sim.bus.conversations.values() if c.cargo_id == cargo_id}
             sent = [m.message_id for m in sim.bus.messages.values() if m.conversation_id in conversations]
-            assert [row["id"] for row in rows if row["type"] == "message"] == sent
+            # Ответ ТК на запрос склеен со строкой запроса: каждое сообщение учтено ровно один раз, по порядку шины.
+            shown = []
+            for row in rows:
+                if row["type"] == "message":
+                    shown.append(row["id"])
+                    if row.get("reply_id"):
+                        shown.append(row["reply_id"])
+            assert sorted(shown, key=sent.index) == sent
+            assert [row["id"] for row in rows if row["type"] == "message"] == [m for m in sent if m in ids]
             assert "offer" not in {row["type"] for row in rows}
             states = [row["detail"].get("state") for row in rows if row["type"] == "cargo"]
             assert "searching" in states
@@ -770,9 +778,11 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert "cargo-row" in js
         assert "cargo-${stateKey}" in js or "cargo-" in js
         # Панели рейсов/грузов: без «в рейсе»/«поиск»/дат в строке списка.
+        # Даты есть только в таблицах рейсов вкладки «Грузы и рейсы», не в списке «Рейсы» на «Сейчас».
         assert "label(trip.status)" not in js
-        assert "when(trip.arrive_at)" not in js
-        assert "when(trip.unload_end)" not in js
+        trip_panel = js[js.index("function renderTrips()") : js.index("function renderCargos()")]
+        assert "when(trip.arrive_at)" not in trip_panel
+        assert "when(trip.unload_end)" not in trip_panel
         assert "погрузка ${windowText}" not in js
         assert "label(cargo.state)" not in js
         company_js = client.get("/static/company.js").text

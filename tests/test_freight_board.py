@@ -321,6 +321,14 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
 
     going = board["in_transit_rows"][0]
     assert going["phase"] == "in_transit"
+    # Точки плана для полосы хода рейса на вкладке «Грузы и рейсы».
+    assert going["from_city"] == "vlg"
+    assert going["loaded_km"] == 820
+    assert going["deadhead_km"] == 0
+    plan = sim.plans["C-GO"]
+    assert going["arrive_pickup"] == plan.arrive_pickup.isoformat()
+    assert going["load_start"] == plan.load_start.isoformat()
+    assert going["load_end"] == plan.load_end.isoformat()
     assert going["customer_id"] == "Эксп1"
     assert going["carrier_id"] == "ТК1"
     assert going["pair_cargo_id"] == "C-DONE"
@@ -351,6 +359,110 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
     assert live_by_id["C-HOLD"]["carrier_id"] is None
     assert "C-DONE" not in live_by_id
     assert "C-GONE" not in live_by_id
+
+    # Этап — ключ для подписи в таблице и полосы статистики.
+    stages = {row["cargo_id"]: row["stage"] for row in snap["trips"]}
+    assert stages == {
+        "C-GO": "loaded",
+        "C-ROLL": "deadhead",
+        "C-WAIT": "not_departed",
+        "C-HOLD": "not_departed",
+        "C-DONE": "delivered",
+    }
+
+    # Доход ТК с круга: оба плеча по выезду, маржа — к сумме себестоимостей, как в правиле пары.
+    round_trip = going["round_trip"]
+    assert round_trip == done["round_trip"]
+    assert [leg["cargo_id"] for leg in round_trip["legs"]] == ["C-DONE", "C-GO"]
+    lines = [
+        next(line for line in sim.deal_money(cargo_id) if line["role"] == "carrier") for cargo_id in ("C-DONE", "C-GO")
+    ]
+    assert round_trip["carrier_id"] == "ТК1"
+    assert round_trip["revenue_rub"] == sum(line["revenue_rub"] for line in lines)
+    assert round_trip["cost_rub"] == sum(line["cost_rub"] for line in lines)
+    assert round_trip["profit_rub"] == round_trip["revenue_rub"] - round_trip["cost_rub"]
+    assert round_trip["margin_pct"] == pytest.approx(100 * round_trip["profit_rub"] / round_trip["cost_rub"])
+    assert [leg["recognized"] for leg in round_trip["legs"]] == [True, False]
+    assert round_trip["recognized"] is False
+    assert next(row for row in snap["trips"] if row["cargo_id"] == "C-WAIT")["round_trip"] is None
+
+
+def test_trip_stats_stages_money_rounds_and_carriers(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    # Круг ТК1: одно плечо доставлено, второе едет.
+    sim.add_cargo(_cargo(now, cargo_id="C-A", state="delivered"))
+    sim.plans["C-A"] = _plan(
+        "C-A",
+        now,
+        depart_at=now - timedelta(hours=6),
+        arrive_pickup=now - timedelta(hours=6),
+        load_start=now - timedelta(hours=6),
+        load_end=now - timedelta(hours=3),
+        arrive_dest=now - timedelta(hours=1),
+        unload_end=now,
+    )
+    sim.deals["C-A"] = _deal("C-A", now, pair_cargo_id="C-B", pair_deal_id="D-C-B")
+    sim.add_cargo(_cargo(now, cargo_id="C-B", state="in_transit", origin="kzn", dest="msk", origin_city_id=80, dest_city_id=3611))
+    sim.plans["C-B"] = _plan("C-B", now, origin_city="kzn", dest_city="msk")
+    sim.deals["C-B"] = _deal("C-B", now, pair_cargo_id="C-A", pair_deal_id="D-C-A", carrier_rate_rub=9_000)
+    # Одиночный рейс ТК2: машина ещё не выехала.
+    sim.add_cargo(_cargo(now, cargo_id="C-S", state="assigned", origin="msk", dest="yar"))
+    sim.plans["C-S"] = _plan(
+        "C-S",
+        now,
+        truck_id="ТК2-1",
+        dest_city="yar",
+        depart_at=now + timedelta(hours=2),
+        arrive_pickup=now + timedelta(hours=2),
+        load_start=now + timedelta(hours=2),
+        load_end=now + timedelta(hours=2),
+        arrive_dest=now + timedelta(hours=8),
+        unload_end=now + timedelta(hours=8),
+    )
+    sim.deals["C-S"] = _deal("C-S", now, carrier_id="ТК2", truck_id="ТК2-1", deal_id="D-C-S")
+
+    trips = build_snapshot(sim, pulse=None)["freight"]["trips"]
+    assert trips["trips_total"] == 3
+    assert trips["stages"]["delivered"] == 1
+    assert trips["stages"]["loaded"] == 1
+    assert trips["stages"]["not_departed"] == 1
+    assert sum(trips["stages"].values()) == 3
+    waiting = next(row for row in trips["waiting_rows"] if row["cargo_id"] == "C-S")
+    assert waiting["status"] == "to_pickup" and waiting["stage"] == "not_departed"
+
+    lines = {cargo_id: {line["role"]: line for line in sim.deal_money(cargo_id)} for cargo_id in ("C-A", "C-B", "C-S")}
+    done = trips["money"]["completed"]
+    live = trips["money"]["active"]
+    assert done["trips"] == 1 and live["trips"] == 2
+    assert done["price_rub"] == 15_000 and live["price_rub"] == 30_000
+    assert done["carrier_profit_rub"] == lines["C-A"]["carrier"]["profit_rub"]
+    assert live["forwarder_profit_rub"] == lines["C-B"]["forwarder"]["profit_rub"] + lines["C-S"]["forwarder"]["profit_rub"]
+    assert done["carrier_margin_pct"] == pytest.approx(
+        100 * lines["C-A"]["carrier"]["profit_rub"] / lines["C-A"]["carrier"]["cost_rub"]
+    )
+    assert done["forwarder_margin_pct"] == pytest.approx(100 * 3_000 / 15_000)
+
+    rounds = trips["rounds"]
+    pair_profit = lines["C-A"]["carrier"]["profit_rub"] + lines["C-B"]["carrier"]["profit_rub"]
+    pair_cost = lines["C-A"]["carrier"]["cost_rub"] + lines["C-B"]["carrier"]["cost_rub"]
+    assert rounds["pairs"] == 1 and rounds["trips"] == 2 and rounds["single_trips"] == 1
+    assert rounds["profit_rub"] == pair_profit
+    assert rounds["margin_pct"] == pytest.approx(100 * pair_profit / pair_cost)
+    assert rounds["single_profit_rub"] == lines["C-S"]["carrier"]["profit_rub"]
+    assert rounds["trip_share_pct"] == pytest.approx(200 / 3)
+
+    carriers = {row["id"]: row for row in trips["carriers"]}
+    assert set(carriers) == {"ТК1", "ТК2", "ТК3"}
+    tk1 = carriers["ТК1"]
+    assert (tk1["active"], tk1["completed"], tk1["rounds"]) == (1, 1, 1)
+    assert tk1["loaded_km"] == 1640 and tk1["empty_km"] == 0
+    assert tk1["profit_rub"] == pair_profit
+    assert tk1["earned_rub"] == lines["C-A"]["carrier"]["profit_rub"]
+    assert tk1["expected_rub"] == lines["C-B"]["carrier"]["profit_rub"]
+    assert tk1["utilization_pct"] is not None
+    assert (carriers["ТК2"]["active"], carriers["ТК2"]["rounds"]) == (1, 0)
+    assert carriers["ТК3"]["profit_rub"] == 0 and carriers["ТК3"]["margin_pct"] is None
 
 
 def test_freight_lists_every_completed_trip_and_the_map_keeps_twenty(engine: WorldEngine) -> None:
@@ -419,6 +531,13 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'id="trips-waiting"' in page
         assert 'id="trips-done"' in page
         assert ">В пути<" in page and ">Ожидание<" in page and ">Завершённые<" in page
+        # Рейсы — таблицы, строка на рейс, а не абзацы в списке.
+        for table_id in ("trips-transit", "trips-waiting", "trips-done"):
+            assert f'<table class="freight-table trip-table" id="{table_id}">' in page
+            assert f'id="{table_id}-count"' in page
+        assert '<ul id="trips-' not in page
+        assert "<tfoot></tfoot>" in page
+        assert "прибыль ожидается" in page and "прибыль заработана" in page
         assert 'id="panel-trips"' in page and 'id="panel-cargos"' in page
         assert "один груз" not in page
         assert "selectDash" in js
@@ -427,7 +546,10 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "один груз" in js
         assert "нет данных ATI" in js
         assert "средняя ATI" in js
-        assert "ещё не выехал" in js
+        assert "не выехал" in js
+        assert "ждёт погрузки" in js
+        assert "const TRIP_COLUMNS" in js
+        assert "function freightTripItem" not in js
         assert "function cargoStateRu" in js
         assert 'state === "in_transit") return "в пути"' in js
         assert "label(state)" in js
@@ -495,6 +617,55 @@ console.log(JSON.stringify({
 }));
 """
 
+TRIP_TABLE_HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+eval(fs.readFileSync(process.argv[3], "utf8"));
+const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
+const stageSrc = src.match(/const TRIP_STAGE_RU = \{[\s\S]*?\n\};\n/)[0];
+eval(stageSrc.replace("const TRIP_STAGE_RU", "var TRIP_STAGE_RU"));
+eval(["tripStage", "tripMoney", "tripTotals", "tripDealText", "tripParts", "workSpan", "tripProgress"].map(pick).join("\n"));
+const H = 3600000;
+const t0 = Date.parse("2026-11-04T09:00:00+03:00");
+const iso = (ms) => new Date(ms).toISOString();
+const own = {
+  kind: "own_fleet", customer_id: "ТК1", carrier_id: "ТК1", price_rub: 100000, rate_rub: 100000,
+  money: [{ company_id: "ТК1", role: "carrier", revenue_rub: 100000, cost_rub: 80000, profit_rub: 20000 }],
+};
+const carriage = {
+  kind: "carriage", customer_id: "Эксп1", carrier_id: "ТК2", price_rub: 60000, rate_rub: 50000,
+  money: [
+    { company_id: "Эксп1", role: "forwarder", revenue_rub: 60000, cost_rub: 50000, profit_rub: 10000 },
+    { company_id: "ТК2", role: "carrier", revenue_rub: 50000, cost_rub: 55000, profit_rub: -5000 },
+  ],
+};
+const plan = {
+  origin: "msk", from_city: "vlg",
+  depart_at: iso(t0), arrive_pickup: iso(t0 + 2 * H), load_start: iso(t0 + 3 * H),
+  load_end: iso(t0 + 5 * H), arrive_at: iso(t0 + 8 * H), unload_end: iso(t0 + 10 * H),
+};
+const local = { ...plan, from_city: "msk", depart_at: plan.load_start };
+console.log(JSON.stringify({
+  stages: Object.fromEntries(
+    ["not_departed", "deadhead", "to_pickup", "waits_load", "loading", "loaded", "unloading", "delivered", "bogus"].map((stage) => [stage, tripStage({ stage })]),
+  ),
+  own: tripMoney(own),
+  carriage: tripMoney(carriage),
+  noDeal: tripMoney({ kind: null, price_rub: null, rate_rub: null, money: [] }),
+  totals: tripTotals([own, carriage]),
+  emptyTotals: tripTotals([{ money: [] }]),
+  deals: [tripDealText(own), tripDealText(carriage), tripDealText({})],
+  signed: [signedMoney(12000), signedMoney(-9487), signedMoney(0), signedMoney(null)],
+  parts: tripParts(plan).map(([kind, a, b]) => [kind, (b - a) / H]),
+  localParts: tripParts(local).map(([kind, a, b]) => [kind, (b - a) / H]),
+  progress: [
+    tripProgress(t0, t0 + 10 * H, t0 - H),
+    tripProgress(t0, t0 + 10 * H, t0 + 5 * H),
+    tripProgress(t0, t0 + 10 * H, t0 + 11 * H),
+  ],
+}));
+"""
+
 
 @needs_node
 def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
@@ -515,3 +686,42 @@ def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
     assert payload["gap"][-1] == "—"
     assert payload["one"][-1] == "5000 ₽, один груз"
     assert "нет данных ATI" not in payload["one"][-1]
+
+
+@needs_node
+def test_trip_table_stage_money_and_bar(tmp_path: Path) -> None:
+    harness = tmp_path / "trip_table.js"
+    harness.write_text(TRIP_TABLE_HARNESS, encoding="utf-8")
+    out = subprocess.run(
+        ["node", str(harness), str(STATIC / "app.js"), str(STATIC / "format.js")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout
+    payload = json.loads(out)
+    assert payload["stages"] == {
+        "not_departed": "не выехал",
+        "deadhead": "подгон",
+        "to_pickup": "к погрузке",
+        "waits_load": "ждёт погрузки",
+        "loading": "погрузка",
+        "loaded": "гружёный",
+        "unloading": "выгрузка",
+        "delivered": "доставлен",
+        "bogus": "",
+    }
+    # Свой парк: ставки ТК и прибыли экспедитора нет, себестоимость — у ТК.
+    assert payload["own"] == {"price": 100000, "rate": None, "cost": 80000, "forwarder": None, "carrier": 20000}
+    assert payload["carriage"] == {"price": 60000, "rate": 50000, "cost": 55000, "forwarder": 10000, "carrier": -5000}
+    assert payload["noDeal"] == {"price": None, "rate": None, "cost": None, "forwarder": None, "carrier": None}
+    # Итого: суммы по тем, у кого число есть; пустая колонка — «—», не ноль.
+    assert payload["totals"] == {"price": 160000, "rate": 50000, "cost": 135000, "forwarder": 10000, "carrier": 15000}
+    assert payload["emptyTotals"]["forwarder"] is None
+    assert payload["deals"] == ["свой парк", "Эксп1 → ТК2", "—"]
+    assert payload["signed"] == ["+12\xa0000", "−9\xa0487", "0", "—"]
+    # Подгон, стоянка до погрузки, путь, выгрузка — как на диаграмме «Парк»; пустые отрезки отбрасываются.
+    assert payload["parts"] == [["empty", 2], ["hold", 3], ["move", 3], ["hold", 2]]
+    # Машина уже в городе погрузки: подгона нет.
+    assert payload["localParts"] == [["hold", 2], ["move", 3], ["hold", 2]]
+    assert payload["progress"] == [0, 0.5, 1]

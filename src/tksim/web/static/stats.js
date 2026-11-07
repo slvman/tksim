@@ -234,6 +234,162 @@ function renderCargoFunnel(cargo) {
     <div class="funnel-legend">${legend}</div>`;
 }
 
+/* ---------- рейсы (вкладка «Грузы и рейсы») ---------- */
+
+// Этапы по ходу рейса; подписи — те же, что в таблицах рейсов (TRIP_STAGE_RU в app.js).
+const TRIP_STAGE_BAR = [
+  ["not_departed", "не выехал", "#5d6b7c"],
+  ["deadhead", "подгон", "repeating-linear-gradient(135deg, #f0b429 0 2px, rgba(240, 180, 41, 0.25) 2px 5px)"],
+  ["to_pickup", "к погрузке", "#c88f12"],
+  ["waits_load", "ждёт погрузки", "#8796a8"],
+  ["loading", "погрузка", "#f0b429"],
+  ["loaded", "гружёный", "#6cb0f0"],
+  ["unloading", "выгрузка", "#9ec5e8"],
+  ["delivered", "доставлен", "#55c48b"],
+];
+
+function signedRubText(value) {
+  return value == null ? "—" : rubText(value, true);
+}
+
+function marginText(value) {
+  return value == null ? "—" : pctText(value, 1);
+}
+
+function signedSpan(value, text) {
+  const n = Math.round(Number(value) || 0);
+  const cls = n > 0 ? "is-pos" : n < 0 ? "is-neg" : "";
+  return `<span class="${cls}">${esc(text)}</span>`;
+}
+
+function tripStageBar(trips) {
+  const stages = trips.stages || {};
+  const total = trips.trips_total || 0;
+  const bar = TRIP_STAGE_BAR.map(([key, name, fill]) => {
+    const count = stages[key] || 0;
+    if (!count) return "";
+    const tip = `<b>${name}</b>: ${count} (${pctText((100 * count) / (total || 1))})`;
+    return `<i style="flex:${count} 0 0;background:${fill}" data-tip="${esc(tip)}"></i>`;
+  }).join("");
+  // Погрузка и выгрузка мгновенны: «ждёт погрузки», «погрузка», «выгрузка» в легенде — только если такие рейсы есть.
+  const always = new Set(["not_departed", "deadhead", "loaded", "delivered"]);
+  const legend = TRIP_STAGE_BAR.filter(([key]) => always.has(key) || stages[key])
+    .map(([key, name, fill]) => `<span class="${stages[key] ? "" : "is-zero"}"><i class="sw" style="background:${fill}"></i>${name} <b>${stages[key] || 0}</b></span>`)
+    .join("");
+  return `
+    <div class="funnel-head">в пути <b>${trips.in_transit || 0}</b> · ожидание <b>${trips.waiting || 0}</b> · завершены <b>${trips.completed || 0}</b> · всего <b>${total}</b></div>
+    <div class="funnel" role="img" aria-label="Рейсы по этапам">${bar || '<i class="funnel-empty"></i>'}</div>
+    <div class="funnel-legend">${legend}</div>`;
+}
+
+function tripTiles(trips) {
+  const km = (trips.loaded_km || 0) + (trips.empty_km || 0);
+  const rounds = trips.rounds || {};
+  const tile = (title, value, viz, sub) =>
+    `<div class="kpi"><div class="kpi-l">${title}</div><div class="kpi-v">${value}</div><div class="kpi-viz">${viz}</div><div class="kpi-s">${sub}</div></div>`;
+  const avg = (value) => (value == null ? "—" : absNum(value));
+  return `<div class="ts-tiles">${[
+    tile("Загрузка парка", pctText(trips.utilization_pct), meter(trips.utilization_pct, CH.amber), "рабочее время под рейсами"),
+    tile(
+      "Порожний пробег",
+      pctText(trips.empty_share_pct, 1),
+      meter(trips.empty_share_pct, CH.slate),
+      `${absNum(trips.empty_km)} из ${absNum(km)} км · на рейс ${avg(trips.avg_empty_km)} + ${avg(trips.avg_loaded_km)} км`,
+    ),
+    tile(
+      "Рейсы в круге",
+      `${absNum(rounds.trips)} <small>из ${absNum(trips.trips_total)}</small>`,
+      meter(rounds.trip_share_pct, CH.green),
+      `${absNum(rounds.pairs)} кругов · доход ТК ${signedRubText(rounds.profit_rub)}`,
+    ),
+  ].join("")}</div>`;
+}
+
+function tripMoneyTable(trips) {
+  const done = (trips.money && trips.money.completed) || {};
+  const live = (trips.money && trips.money.active) || {};
+  const row = (name, a, b, tip) =>
+    `<tr${tip ? ` data-tip="${esc(tip)}"` : ""}><th>${name}</th><td>${a}</td><td>${b}</td></tr>`;
+  const profit = (block, key, marginKey) =>
+    `${signedSpan(block[key], signedRubText(block[key]))} <span class="t-mu">${marginText(block[marginKey])}</span>`;
+  return `<table class="ts-table ts-money">
+    <thead><tr><th>₽</th><th>заработано</th><th>ожидается</th></tr></thead>
+    <tbody>
+      ${row("Рейсов", absNum(done.trips), absNum(live.trips))}
+      ${row("Оборот по цене заказчика", rubText(done.price_rub), rubText(live.price_rub))}
+      ${row("Прибыль экспедиторов", profit(done, "forwarder_profit_rub", "forwarder_margin_pct"), profit(live, "forwarder_profit_rub", "forwarder_margin_pct"), "маржа — к цене заказчика")}
+      ${row("Прибыль ТК", profit(done, "carrier_profit_rub", "carrier_margin_pct"), profit(live, "carrier_profit_rub", "carrier_margin_pct"), "маржа — к себестоимости рейсов")}
+    </tbody>
+  </table>`;
+}
+
+/** Круг против одиночного рейса: маржа ТК двумя полосами на одной шкале. */
+function tripRoundCompare(trips) {
+  const rounds = trips.rounds || {};
+  const items = [
+    ["в круге", rounds.margin_pct, rounds.profit_rub, `${absNum(rounds.trips)} рейсов, ${absNum(rounds.pairs)} кругов`],
+    ["одиночные", rounds.single_margin_pct, rounds.single_profit_rub, `${absNum(rounds.single_trips)} рейсов`],
+  ];
+  const top = Math.max(1, ...items.map(([, margin]) => Math.abs(Number(margin) || 0)));
+  const rows = items
+    .map(([name, margin, profit, sub]) => {
+      const width = (100 * Math.abs(Number(margin) || 0)) / top;
+      const color = (Number(margin) || 0) < 0 ? CH.red : CH.green;
+      return `<div class="ts-cmp-row">
+        <span class="ts-cmp-name">${name}</span>
+        <span class="ts-cmp-track"><i style="width:${width.toFixed(1)}%;background:${color}"></i></span>
+        <span class="ts-cmp-val"><b>${marginText(margin)}</b> · ${signedSpan(profit, signedRubText(profit))} <span class="t-mu">${sub}</span></span>
+      </div>`;
+    })
+    .join("");
+  return `<div class="ts-cmp">${rows}</div>`;
+}
+
+function tripCarrierTable(trips) {
+  const rows = trips.carriers || [];
+  if (!rows.length) return "";
+  const maxKm = Math.max(1, ...rows.map((row) => (row.loaded_km || 0) + (row.empty_km || 0)));
+  const body = rows
+    .map((row) => {
+      const color = companyColor(row.id);
+      const km = (row.loaded_km || 0) + (row.empty_km || 0);
+      const loadedW = (100 * (row.loaded_km || 0)) / maxKm;
+      const emptyW = (100 * (row.empty_km || 0)) / maxKm;
+      const kmTip = `<b>${esc(row.id)}</b>: гружёных ${absNum(row.loaded_km)} км, порожних ${absNum(row.empty_km)} км (${marginText(row.empty_share_pct)})${row.rub_per_km == null ? "" : `<br>выручка ТК ${absNum(row.rub_per_km)} ₽ на км пробега`}`;
+      const profitTip = `<b>${esc(row.id)}</b>: выручка ${rubText(row.revenue_rub)} − себестоимость ${rubText(row.cost_rub)}<br>заработано ${signedRubText(row.earned_rub)} · ожидается ${signedRubText(row.expected_rub)}`;
+      return `<tr>
+        <th><i class="sw round" style="background:${color}"></i>${esc(row.id)}</th>
+        <td class="num">${absNum(row.active)} · ${absNum(row.completed)}</td>
+        <td data-tip="${esc(kmTip)}"><span class="ts-km"><i style="width:${loadedW.toFixed(1)}%;background:${color}"></i><i class="is-empty" style="width:${emptyW.toFixed(1)}%;--c:${color}"></i></span><span class="ts-km-n">${absNum(km)}</span><span class="t-mu">${pctText(row.empty_share_pct)}</span></td>
+        <td><span class="ts-util">${meter(row.utilization_pct, color)}</span><span class="ts-km-n">${pctText(row.utilization_pct)}</span></td>
+        <td class="num" data-tip="${esc(profitTip)}">${signedSpan(row.profit_rub, signedMoney(row.profit_rub))}</td>
+        <td class="num">${marginText(row.margin_pct)}</td>
+        <td class="num">${absNum(row.rounds)}</td>
+      </tr>`;
+    })
+    .join("");
+  return `<table class="ts-table ts-carriers">
+    <thead><tr><th>ТК</th><th class="num">в деле · заверш.</th><th>пробег, км · доля порожнего</th><th>загрузка</th><th class="num">прибыль, ₽</th><th class="num">маржа</th><th class="num">круги</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
+}
+
+function renderTripStats(trips) {
+  const box = document.querySelector("#trip-stats");
+  if (!box) return;
+  const sig = { ...trips, in_transit_rows: undefined, waiting_rows: undefined, completed_rows: undefined };
+  if (unchanged("trip-stats", sig)) return;
+  box.innerHTML = `
+    ${tripStageBar(trips)}
+    ${tripTiles(trips)}
+    <h3>Деньги рейсов</h3>
+    ${tripMoneyTable(trips)}
+    <h3>Маржа ТК: круг и одиночный рейс</h3>
+    ${tripRoundCompare(trips)}
+    <h3>По ТК</h3>
+    ${tripCarrierTable(trips)}`;
+}
+
 /* ---------- итог в карточке компании ---------- */
 
 function companyMoney(id) {
