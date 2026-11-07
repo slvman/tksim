@@ -425,6 +425,13 @@ dialog.sheet {
 #dialogs li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #cargo-events { list-style: none; margin: 0; padding: 0; }
 #cargo-events li { padding: 3px 2px; border-top: 1px solid var(--line); }
+#cargo-events li.journal-date {
+  color: var(--muted);
+  font-size: 12px;
+  border-top: 0;
+  padding: 8px 2px 0;
+}
+#cargo-events li.journal-date:hover { background: transparent; }
 #cargo-events .cargo-round ul { list-style: none; }
 #cargo-dialog h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
 #cargo-events li:hover { background: var(--panel-2); }
@@ -529,6 +536,7 @@ a.nav-link:visited {
 .card-table .num { text-align: right; }
 .card-table .card-mark { color: var(--muted); font-weight: 400; }
 .card-table .card-total td { border-top: 1px solid var(--line); padding-top: 3px; font-weight: 650; }
+.card-table tr.card-empty td { color: var(--muted); font-weight: 400; }
 .card-table .is-pos { color: var(--good); }
 .card-table .is-neg { color: var(--loss); }
 #cargo-life .cargo-polls { color: var(--text); }
@@ -553,6 +561,11 @@ a.entity-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+#cargo-dialog a.entity-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
 }
 .sheet-head h2 { margin: 0 0 4px; }
 .sheet-head #event-time,

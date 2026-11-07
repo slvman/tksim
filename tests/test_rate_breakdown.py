@@ -47,9 +47,10 @@ def test_carrier_quote_breakdown_without_empty(engine: WorldEngine) -> None:
     assert quote["rate_rub"] == loaded + quote["empty_cost_rub"] + quote["margin_rub"]
     note = _rate_breakdown_note(quote)
     assert note is not None
-    assert "база 10\u00a0000 ₽" in note
-    assert "порожний" not in note
-    assert f"маржа {quote['margin_pct']:g}%" in note
+    assert note.startswith("рейс 10\u00a0000")
+    assert "порож" not in note
+    assert "₽" not in note
+    assert f"маржа {_money_note(quote['margin_rub'])} ({_pct(quote['margin_pct'])})" in note
 
 
 def test_carrier_quote_breakdown_with_empty_leg(engine: WorldEngine) -> None:
@@ -74,8 +75,9 @@ def test_carrier_quote_breakdown_with_empty_leg(engine: WorldEngine) -> None:
     assert quote["margin_rub"] == quote["rate_rub"] - (loaded + empty)
     note = _rate_breakdown_note(quote)
     assert note is not None
-    assert f"порожний {plan.deadhead_km} км" in note
-    assert f"{_money_note(empty)} ₽" in note
+    assert f"порож. {_money_note(empty)} ({plan.deadhead_km} км)" in note
+    assert "₽" not in note
+    assert "база" not in note
 
 
 def test_forwarder_offer_breakdown_margin_and_ceiling(engine: WorldEngine) -> None:
@@ -93,7 +95,8 @@ def test_forwarder_offer_breakdown_margin_and_ceiling(engine: WorldEngine) -> No
     assert offer_env["margin_pct"] == 10
     assert offer_env["margin_rub"] == 10_000 - ceiling
     note = _rate_breakdown_note(offer_env)
-    assert note is not None and note.startswith("потолок ·")
+    assert note is not None and note.startswith("маржа ")
+    assert "потолок" not in note and "цена" not in note and "₽" not in note
 
 
 def test_forwarder_offer_breakdown_accepts_carrier_quote(engine: WorldEngine) -> None:
@@ -109,7 +112,8 @@ def test_forwarder_offer_breakdown_accepts_carrier_quote(engine: WorldEngine) ->
     assert offer_env["price_rub"] == 12_500
     assert offer_env["margin_rub"] == 12_500 - 11_200
     note = _rate_breakdown_note(offer_env)
-    assert note is not None and note.startswith("ставка ТК ·")
+    assert note is not None and note.startswith("маржа ")
+    assert "ставка ТК" not in note and "цена" not in note and "₽" not in note
 
 
 def test_cargo_card_exposes_breakdown_in_round_messages(tmp_path) -> None:
@@ -136,19 +140,26 @@ def test_cargo_card_exposes_breakdown_in_round_messages(tmp_path) -> None:
                 break
         assert quotes and offers
         title, detail = quotes[0]
-        assert "база" in title
+        assert "рейс" in title
+        assert "база" not in title and "₽" not in title
         assert detail["rate_rub"] == detail["loaded_cost_rub"] + detail["empty_cost_rub"] + detail["margin_rub"]
         if detail["empty_km"]:
-            assert "порожний" in title
+            assert "порож." in title
             assert detail["empty_cost_rub"] > 0
         else:
-            assert "порожний" not in title
+            assert "порож" not in title
             assert detail["empty_cost_rub"] == 0
         offer_title, offer_detail = offers[0]
         assert offer_detail["rate_basis"] in {"margin", "counter", "ceiling"}
-        assert "маржа" in offer_title or "ставка ТК" in offer_title or "потолок" in offer_title
+        assert "предлагаю" in offer_title.lower() and "маржа" in offer_title
+        assert "₽" not in offer_title and "цена" not in offer_title
         assert offer_detail["margin_rub"] == offer_detail["price_rub"] - offer_detail["rate_rub"]
 
 
 def _money_note(value: int) -> str:
     return f"{value:,}".replace(",", "\u00a0")
+
+
+def _pct(value: float) -> str:
+    text = f"{round(float(value), 2):.2f}".rstrip("0").rstrip(".")
+    return f"{text}%"

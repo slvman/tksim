@@ -347,25 +347,29 @@ function lineMarginPct(line) {
 /* ---------- Карточка груза: шапка и сводка (главная и страница компании) ---------- */
 
 /**
- * Шапка одной строкой: состояние, ставка, вес, когда создан и погрузка — днями, без времени, кто видит.
- * Окна погрузки нет: есть рейс — день погрузки по плану, нет — до какого дня груз ещё можно погрузить.
+ * Первая строка шапки: номер, дата появления, направление, даты погрузки. Днями, без времени.
+ * Окна погрузки нет: есть рейс — день погрузки по плану (оба дня, если они разные),
+ * нет — до какого дня груз ещё можно погрузить.
  */
 function cargoHeadText(card) {
-  // У снятого груза подписи состояния и причины совпадают («срок вышел»): «снят: срок вышел», а не дважды.
-  const state = card.state === "expired" ? `снят${card.close_reason ? `: ${label(card.close_reason)}` : ""}` : label(card.state);
-  const bits = [
-    state,
-    card.price_rub == null ? "без ставки" : `${money(card.price_rub)} ₽`,
-    card.weight_t == null ? null : `${card.weight_t} т`,
-    `создан ${day(card.created_at)}`,
-    card.trip && card.trip.load_start
-      ? `погрузка ${day(card.trip.load_start)}`
-      : card.load_deadline
-        ? `погрузка до ${day(card.load_deadline)}`
-        : null,
-  ];
-  if (card.visibility && card.visibility.length) bits.push(`видят ${card.visibility.join(", ")}`);
-  return bits.filter(Boolean).join(" · ");
+  const direction =
+    card.origin && card.dest && typeof cityName === "function" ? `${cityName(card.origin)} → ${cityName(card.dest)}` : "";
+  let load = "";
+  const trip = card.trip;
+  if (trip && trip.load_start) {
+    const start = day(trip.load_start);
+    const end = trip.load_end ? day(trip.load_end) : "";
+    load = end && end !== start ? `погрузка ${start}–${end}` : `погрузка ${start}`;
+  } else if (card.load_deadline) {
+    load = `погрузка до ${day(card.load_deadline)}`;
+  }
+  return [card.id, card.created_at ? `создан ${day(card.created_at)}` : "", direction, load].filter(Boolean).join(" · ");
+}
+
+/** Вторая строка шапки: только кто видит груз. */
+function cargoSeenText(card) {
+  const names = card.visibility && card.visibility.length ? card.visibility.join(", ") : "—";
+  return `Видят ${names}`;
 }
 
 function cardDealText(card) {
@@ -382,6 +386,24 @@ function cardTripText(trip) {
   const km = `${money(trip.loaded_km)} км${trip.deadhead_km ? ` + ${money(trip.deadhead_km)} км порожний` : ""}`;
   // Погрузка и выгрузка мгновенны: прибытие и есть выгрузка.
   return [trip.truck_id, km, `выезд ${when(trip.depart_at)}`, `прибытие ${when(trip.arrive_dest)}`].join(" · ");
+}
+
+/** Сделка ведёт на карточку груза, рейс — на карточку рейса. id рейса = cargo_id. */
+function cardEntityLink(kind, id, text) {
+  const link = document.createElement("a");
+  link.href = entityHref(kind, id);
+  link.className = "linkish";
+  link.textContent = text;
+  link.addEventListener("click", (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    if (kind === "trip") {
+      if (typeof openTrip === "function") openTrip(id);
+      return;
+    }
+    if (typeof openCargo === "function") openCargo(id);
+  });
+  return link;
 }
 
 function cardCell(tag, text, className) {
@@ -408,27 +430,48 @@ function cardTable(className, head, rows) {
   return table;
 }
 
-/** Деньги сделки по сторонам: выручка, расход (ставка ТК или себестоимость), прибыль и маржа. */
+/** «порожний пробег · Краснодар → Москва · 1 350 км · 75 600 ₽». Города — если известны. */
+function emptyRunLabel(km, rub, from, to) {
+  const route = from && to && typeof cityName === "function" ? `${cityName(from)} → ${cityName(to)} · ` : "";
+  return `порожний пробег · ${route}${money(km)} км · ${money(rub)} ₽`;
+}
+
+function carrierEmpty(line) {
+  const km = Number(line && line.empty_km);
+  const rub = Number(line && line.empty_cost_rub);
+  if (!(km > 0) || !Number.isFinite(rub)) return null;
+  return { km, rub, from: line.empty_from, to: line.empty_to };
+}
+
+/** Деньги сделки по сторонам: выручка, расход, порожний этого груза, прибыль и маржа.
+ * Колонка «Расход на пор.пробег» — рубли deadhead_km этой ТК, уже внутри её расхода.
+ * Нет порожнего — пусто, не ноль сверху. Подпись роли рядом с компанией не пишем.
+ */
 function cardMoneyTable(lines) {
-  const earned = lines.every((line) => line.recognized);
+  const earned = lines.length > 0 && lines.every((line) => line.recognized);
   const rows = lines.map((line) => {
     const tr = document.createElement("tr");
     const costName = line.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+    const empty = line.role === "carrier" ? carrierEmpty(line) : null;
     const cost = cardCell("td", money(line.cost_rub), "num");
-    cost.title = costName;
+    cost.title = empty ? `${costName}: включая ${emptyRunLabel(empty.km, empty.rub, empty.from, empty.to)}` : costName;
+    const emptyCell = cardCell("td", empty ? money(empty.rub) : "—", "num");
+    if (empty) emptyCell.title = emptyRunLabel(empty.km, empty.rub, empty.from, empty.to);
     tr.append(
-      cardCell("td", `${line.company_id} · ${line.role === "forwarder" ? "экспедитор" : "ТК"}`),
+      cardCell("td", line.company_id),
       cardCell("td", money(line.revenue_rub), "num"),
       cost,
+      emptyCell,
       cardCell("td", signedMoney(line.profit_rub), `num ${signClass(line.profit_rub)}`),
       cardCell("td", pctOne(lineMarginPct(line)), "num"),
     );
     return tr;
   });
   return cardTable("card-money", [
-    [earned ? "заработано, ₽" : "ожидается, ₽", "card-mark"],
+    [earned ? "заработано, ₽" : "", "card-mark"],
     ["Выручка", "num"],
     ["Расход", "num", "у экспедитора — ставка ТК, у ТК — себестоимость рейса"],
+    ["Расход на пор.пробег", "num", "рубли порожнего пробега этого груза, уже внутри расхода ТК"],
     ["Прибыль", "num"],
     ["Маржа", "num", "у экспедитора — от цены заказчика, у ТК — от себестоимости"],
   ], rows);
@@ -436,11 +479,25 @@ function cardMoneyTable(lines) {
 
 /**
  * Доход ТК с круга: оба плеча одной машины и итог. Маржа — как в правиле пары:
- * (ставки − себестоимости) / себестоимости.
+ * (ставки − себестоимости) / себестоимости. Порожний — своя строка под грузом,
+ * чья себестоимость его уже включает; в цифре гружёного плеча этих рублей нет.
  */
 function cardRoundTable(round, currentId) {
   const rows = round.legs.map((leg) => {
     const tr = document.createElement("tr");
+    if (leg.kind === "empty") {
+      tr.className = "card-empty";
+      const name = cardCell("td", emptyRunLabel(leg.empty_km, leg.cost_rub, leg.origin, leg.dest));
+      if (leg.cargo_id) name.title = `в себестоимости ${leg.cargo_id}`;
+      tr.append(
+        name,
+        cardCell("td", "—", "num"),
+        cardCell("td", `${money(leg.cost_rub)} ₽`, "num"),
+        cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
+        cardCell("td", leg.recognized ? "заработано" : "", "card-mark"),
+      );
+      return tr;
+    }
     const name = document.createElement("td");
     const text = `${leg.cargo_id} · ${cityName(leg.origin)} → ${cityName(leg.dest)}`;
     if (leg.cargo_id === currentId) {
@@ -463,7 +520,7 @@ function cardRoundTable(round, currentId) {
       cardCell("td", money(leg.revenue_rub), "num"),
       cardCell("td", money(leg.cost_rub), "num"),
       cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
-      cardCell("td", leg.recognized ? "заработано" : "ожидается", "card-mark"),
+      cardCell("td", leg.recognized ? "заработано" : "", "card-mark"),
     );
     return tr;
   });
@@ -493,8 +550,8 @@ function cargoFacts(card, polls) {
   if (card.ready && card.ready.length) {
     rows.push(["Готовы", card.ready.map((row) => `${row.carrier_id} · ${row.truck_id} · ${label(row.state)}`).join("; ")]);
   }
-  if (card.deal) rows.push(["Сделка", cardDealText(card)]);
-  if (card.trip) rows.push(["Рейс", cardTripText(card.trip)]);
+  if (card.deal) rows.push(["Сделка", cardEntityLink("cargo", card.id, cardDealText(card))]);
+  if (card.trip) rows.push(["Рейс", cardEntityLink("trip", card.id, cardTripText(card.trip))]);
   if (card.deal && card.deal.money && card.deal.money.length) rows.push(["Деньги", cardMoneyTable(card.deal.money)]);
   if (card.deal && card.deal.round_trip) rows.push(["Круг", cardRoundTable(card.deal.round_trip, card.id)]);
   return rows;
@@ -513,4 +570,52 @@ function renderCargoFacts(list, card, polls) {
     }
     list.append(cardCell("dt", term), value);
   }
+}
+
+/** Серая строка даты в журнале карточки. На событиях остаётся только время. */
+function journalDateItem(date) {
+  const item = document.createElement("li");
+  item.className = "journal-date";
+  item.textContent = date;
+  return item;
+}
+
+/**
+ * Журнал карточки: серая дата, когда день меняется (и перед первым днём).
+ * grouped — группы раундов, если есть groupRounds. Дата внутри раунда не прячется
+ * за сменой дня снаружи: следующий день после группы сравнивается с последней датой внутри.
+ */
+function journalPieces(events, grouped) {
+  const source = grouped && typeof groupRounds === "function" ? groupRounds(events) : events.map((row) => ({ row }));
+  const pieces = [];
+  let prev = "";
+  for (const entry of source) {
+    if (entry.row) {
+      const date = entry.row.card_date || "";
+      if (date && date !== prev) {
+        pieces.push({ kind: "date", text: date });
+        prev = date;
+      }
+      pieces.push({ kind: "row", row: entry.row });
+      continue;
+    }
+    const first = (entry.rows[0] && entry.rows[0].card_date) || "";
+    if (first && first !== prev) {
+      pieces.push({ kind: "date", text: first });
+      prev = first;
+    }
+    let innerPrev = first;
+    const inner = [];
+    for (const row of entry.rows) {
+      const date = row.card_date || "";
+      if (date && date !== innerPrev) {
+        inner.push({ kind: "date", text: date });
+        innerPrev = date;
+      }
+      inner.push({ kind: "row", row });
+    }
+    pieces.push({ kind: "round", round: entry.round, rows: entry.rows, inner });
+    prev = innerPrev || prev;
+  }
+  return pieces;
 }

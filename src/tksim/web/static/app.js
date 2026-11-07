@@ -1194,8 +1194,15 @@ function syncTripBars(root, now) {
 }
 
 function roundTripTip(round) {
-  const lines = [`<b>Круг ${esc(round.carrier_id)}</b> · ${round.recognized ? "заработано" : "ожидается"}`];
+  const lines = [`<b>Круг ${esc(round.carrier_id)}</b>${round.recognized ? " · заработано" : ""}`];
   for (const leg of round.legs) {
+    if (leg.kind === "empty") {
+      const label = typeof emptyRunLabel === "function"
+        ? emptyRunLabel(leg.empty_km, leg.cost_rub, leg.origin, leg.dest)
+        : `порожний пробег ${money(leg.empty_km)} км · ${money(leg.cost_rub)} ₽`;
+      lines.push(`${esc(label)}${leg.cargo_id ? ` · ${esc(leg.cargo_id)}` : ""}`);
+      continue;
+    }
     lines.push(
       `${esc(leg.cargo_id)} ${esc(cityName(leg.origin))} → ${esc(cityName(leg.dest))}: ${money(leg.revenue_rub)} − ${money(leg.cost_rub)} = ${signedMoney(leg.profit_rub)} ₽`,
     );
@@ -1748,9 +1755,10 @@ function roundBlock(group, open, getRows) {
   head.textContent = roundSummary(group);
   head.addEventListener("click", () => roundChoice.open.set(group.round, !block.open));
   const list = document.createElement("ul");
-  list.replaceChildren(...group.rows.map((row) => {
+  list.replaceChildren(...(group.inner || group.rows.map((row) => ({ kind: "row", row }))).map((part) => {
+    if (part.kind === "date") return journalDateItem(part.text);
     const item = document.createElement("li");
-    item.append(eventButton(row, getRows));
+    item.append(eventButton(part.row, getRows));
     return item;
   }));
   block.append(head, list);
@@ -1771,18 +1779,23 @@ async function loadCargo(cargoId) {
   openCargoId = want;
   if (roundChoice.cargoId !== want) roundChoice = { cargoId: want, open: new Map() };
   const title = document.querySelector("#cargo-title");
-  title.textContent = `${card.id} ${cityName(card.origin)} → ${cityName(card.dest)}`;
+  title.textContent = cargoHeadText(card);
   title.href = entityHref(openCargoKind, want);
-  document.querySelector("#cargo-state").textContent = cargoHeadText(card);
+  document.querySelector("#cargo-state").textContent = cargoSeenText(card);
   bindShare(document.querySelector("#cargo-share"), openCargoKind, want);
   renderCargoFacts(document.querySelector("#cargo-life"), card, pollsBlock(card, pollsOpen));
   const getRows = () => cargoCardEvents(card);
-  const items = groupRounds(card.events);
-  const lastRound = Math.max(0, ...items.filter((item) => item.round != null).map((item) => item.round));
-  document.querySelector("#cargo-events").replaceChildren(...items.map((entry) => {
+  const pieces = journalPieces(card.events, true);
+  const lastRound = Math.max(0, ...pieces.filter((piece) => piece.kind === "round").map((piece) => piece.round));
+  document.querySelector("#cargo-events").replaceChildren(...pieces.map((piece) => {
+    if (piece.kind === "date") return journalDateItem(piece.text);
+    if (piece.kind === "round") {
+      const item = document.createElement("li");
+      item.append(roundBlock(piece, roundChoice.open.get(piece.round) ?? piece.round === lastRound, getRows));
+      return item;
+    }
     const item = document.createElement("li");
-    if (entry.row) item.append(eventButton(entry.row, getRows));
-    else item.append(roundBlock(entry, roundChoice.open.get(entry.round) ?? entry.round === lastRound, getRows));
+    item.append(eventButton(piece.row, getRows));
     return item;
   }));
   cargoPager.sync();

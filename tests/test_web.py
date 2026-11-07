@@ -337,7 +337,7 @@ def test_cargo_card_journal_skips_header_repeats(tmp_path):
                 assert client.app.state.session.sim._route(cargo["origin"], cargo["dest"]) not in short
                 detail = row["detail"]
                 if row["type"] == "cargo" and "previous_price_rub" in detail:
-                    assert short == f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+                    assert short == f"Ставка: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
                 elif row["type"] == "cargo":
                     assert short.split(". Прибыль: ")[0] == label(detail["state"]).capitalize()
                 elif row["type"] == "message":

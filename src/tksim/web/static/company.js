@@ -774,15 +774,17 @@ async function loadCargo(cargoId) {
   if (stamp !== cargoGen || cargoFetchWant !== want || entityFetchStale(openCargoId, want, cargoDialog.open)) return undefined;
   openCargoId = want;
   const title = document.querySelector("#cargo-title");
-  title.textContent = `${card.id} ${cityName(card.origin)}→${cityName(card.dest)}`;
+  title.textContent = cargoHeadText(card);
   title.href = entityHref(openCargoKind, want);
-  document.querySelector("#cargo-state").textContent = cargoHeadText(card);
+  document.querySelector("#cargo-state").textContent = cargoSeenText(card);
   bindShare(document.querySelector("#cargo-share"), openCargoKind, want);
   renderCargoFacts(document.querySelector("#cargo-life"), card, pollsBlock(card, pollsOpen));
   const getRows = () => card.events || [];
   const events = document.querySelector("#cargo-events");
   events.replaceChildren(
-    ...card.events.map((row) => {
+    ...journalPieces(card.events, false).map((piece) => {
+      if (piece.kind === "date") return journalDateItem(piece.text);
+      const row = piece.row;
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
