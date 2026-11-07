@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tksim · маржа</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/app.css?v=f3a1">
+  <link rel="stylesheet" href="/static/margin.css?v=1">
+</head>
+<body class="margin-page">
+  <header class="top">
+    <a class="brand" href="/">tksim</a>
+    <a class="nav-link" href="/margin" aria-current="page">Маржа</a>
+    <a class="nav-link" href="/settings">Настройки</a>
+    <a class="nav-link" href="/settings/companies">Компании</a>
+    <div class="bus" id="margin-source">—</div>
+  </header>
+  <div class="margin-scroll">
+    <p class="margin-lead">Как экспедитор и ТК делят цену груза во времени. Числа — из текущего прогона: километры сценария, средние ATI, ₽/км и параметры компаний. Страница проигрывает правила агентов для одного груза, одной ТК и одной машины; в прогоне на груз претендуют три ТК и все их машины.</p>
+    <p id="margin-error" class="margin-error" role="alert" hidden></p>
+
+    <form id="margin-controls" class="mg-controls" autocomplete="off">
+      <fieldset>
+        <legend>Груз</legend>
+        <div class="mg-grid">
+          <label>Откуда<select id="f-origin"></select></label>
+          <label>Куда<select id="f-dest"></select></label>
+          <label>Чей груз
+            <select id="f-channel">
+              <option value="forwarder">экспедитора — торг с ТК</option>
+              <option value="own">свой груз ТК — свой парк</option>
+            </select>
+          </label>
+          <label data-forwarder>Экспедитор<select id="f-forwarder"></select></label>
+          <label>Появился в<select id="f-appear"></select></label>
+          <label>Рост цены, % средней в час
+            <select id="f-step">
+              <option value="0">0 % (10 % грузов)</option>
+              <option value="2">2 %</option>
+              <option value="2.5">2,5 %</option>
+              <option value="3">3 %</option>
+              <option value="3.5" selected>3,5 %</option>
+              <option value="4">4 %</option>
+              <option value="4.5">4,5 %</option>
+              <option value="5">5 % (30 % грузов)</option>
+            </select>
+          </label>
+          <label>Погрузка с, сутки после появления<select id="f-load-start"></select></label>
+          <label>Окно погрузки, сутки<select id="f-load-length"></select></label>
+          <label data-forwarder><span>Подъём маржи, п. п.: <output id="f-lift-out">0</output></span>
+            <input id="f-lift" type="range" min="0" max="20" step="1" value="0">
+          </label>
+        </div>
+        <p class="mg-note" id="f-lane-note"></p>
+      </fieldset>
+      <fieldset>
+        <legend>ТК и машина</legend>
+        <div class="mg-grid">
+          <label>ТК<select id="f-carrier"></select></label>
+          <label>Машина свободна в<select id="f-truck-city"></select></label>
+          <label>Простой к появлению груза, ч
+            <input id="f-idle" type="number" min="0" max="200" step="1" value="0">
+          </label>
+          <label>Рейсов не домой в хвосте<select id="f-away">
+            <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+          </select></label>
+        </div>
+        <p class="mg-note" id="f-carrier-note"></p>
+      </fieldset>
+      <fieldset>
+        <legend>Пять параметров порога ТК</legend>
+        <div class="mg-grid mg-grid-5">
+          <label>Маржа рейса домой, п. п.<input id="t-home" type="number" step="0.5"></label>
+          <label>Скидка за 3 ч простоя, п. п.<input id="t-idle" type="number" step="0.5"></label>
+          <label>Надбавка за рейс не домой, п. п.<input id="t-chain" type="number" step="0.5"></label>
+          <label>Порог круга, %<input id="t-round" type="number" step="0.5"></label>
+          <label>Шаг уступки, п. п.<input id="t-concession" type="number" step="0.5"></label>
+        </div>
+        <p class="mg-note"><button type="button" id="t-reset">Как в прогоне</button> <span id="t-note"></span></p>
+      </fieldset>
+    </form>
+
+    <section class="mg-kpis" id="mg-kpis" aria-label="Итог по грузу"></section>
+
+    <section class="panel mg-panel">
+      <div class="toolbar">
+        <h2>Ставки во времени</h2>
+        <span class="panel-note" id="timeline-note">рабочие часы 08:00–18:00, ночи нет · наведите курсор или фокус и стрелки ← →</span>
+      </div>
+      <div class="mg-legend" id="timeline-legend" role="group" aria-label="Линии графика"></div>
+      <div class="mg-chart" id="timeline"></div>
+      <details class="mg-table-wrap">
+        <summary>Таблица по часам</summary>
+        <div id="timeline-table"></div>
+      </details>
+    </section>
+
+    <div class="mg-row">
+      <section class="panel mg-panel">
+        <div class="toolbar"><h2>Как делится цена в момент сделки</h2></div>
+        <div id="split"></div>
+      </section>
+      <section class="panel mg-panel">
+        <div class="toolbar"><h2>Из чего складывается маржа машины</h2><span class="panel-note" id="waterfall-note"></span></div>
+        <div class="mg-chart" id="waterfall"></div>
+        <p class="mg-formula" id="waterfall-formula"></p>
+      </section>
+    </div>
+
+    <section class="panel mg-panel">
+      <div class="toolbar"><h2>Ход торга</h2><span class="panel-note">по правилам агентов, для одной ТК и одной машины</span></div>
+      <ol class="mg-steps" id="chronology"></ol>
+    </section>
+
+    <section class="panel mg-panel">
+      <div class="toolbar">
+        <h2>Карта направлений</h2>
+        <label class="mg-inline">показать
+          <select id="hm-metric">
+            <option value="hours">часы до сделки</option>
+            <option value="forwarder">маржа экспедитора, % цены</option>
+            <option value="carrier">маржа ТК, % себестоимости</option>
+          </select>
+        </label>
+        <span class="panel-note" id="heatmap-note"></span>
+      </div>
+      <div id="heatmap" class="mg-heatmap"></div>
+      <div class="mg-legend" id="heatmap-legend"></div>
+    </section>
+
+    <section class="panel mg-panel">
+      <div class="toolbar"><h2>Круг: два рейса одной машиной</h2><span class="panel-note" id="round-note"></span></div>
+      <div class="mg-grid mg-grid-round">
+        <label><span>Второе плечо: из <b id="rt-from">—</b> в</span><select id="rt-dest"></select></label>
+        <label>Ставка второго плеча, ₽<input id="rt-rate" type="number" min="0" step="100"></label>
+        <p class="mg-note"><button type="button" id="rt-reset">Старт лестницы второго груза</button></p>
+      </div>
+      <div class="mg-chart" id="roundtrip"></div>
+      <p class="mg-formula" id="roundtrip-text"></p>
+    </section>
+
+    <section class="panel mg-panel mg-formulas">
+      <div class="toolbar"><h2>Формулы</h2><span class="panel-note">подробно — docs/rules.md</span></div>
+      <ul>
+        <li><b>Цена заказчика</b> (лестница): старт = средняя ATI − 5 %; каждый шаг лестницы (1 рабочий час) + средняя × шаг; шаг на груз один: 0 % (10 % грузов), 2–5 % (60 %), 5 % (30 %); потолок = средняя + 40 %.</li>
+        <li><b>Себестоимость ТК</b> = ₽/км ТК × км плеча сценария + порожний подгон: ₽/км × доля порожнего × км до города погрузки. Каждое слагаемое округляется до рубля отдельно.</li>
+        <li><b>Маржа машины</b>, п. п. поверх себестоимости = направление (домой — параметр, из дома 12, мимо дома 10) − min(8, часы простоя / 3 × скидка) + min(9, рейсы не домой в хвосте × надбавка), зажать в 0…30; на чужой запрос ещё − шаг уступки.</li>
+        <li><b>Порог ТК</b> = наименьшая целая ставка ≥ себестоимость × (1 + маржа / 100). Мгновенное «Готов» — с маржой + 5 п. п., иначе окно вариантов 0–20 мин.</li>
+        <li><b>Экспедитор</b>: сначала спрашивает цену у ТК. Ставка ТК ≤ потолка (цена × (1 − пол маржи 10 %)) — берёт её. Выше — шлёт свой максимум (потолок), получает «низкая ставка, готов от X» и ждёт, пока потолок по растущей цене дорастёт до X. Ставка раунда для ТК без встречной — цена × (1 − маржа): старт 15 %, + 0…20 п. п. на направлениях с разбросом выше среднего, через 30 мин после отказа «низкая ставка» − 10 п. п., не ниже пола.</li>
+        <li><b>Прибыль</b>: экспедитор — цена на момент сделки − ставка ТК; ТК — ставка − себестоимость (свой груз: цена − себестоимость). Признаётся при доставке. Фиксированные расходы — месячная сумма / дни месяца каждый день, от рейсов не зависят.</li>
+        <li><b>Круг</b>: одна машина, два рейса подряд; пара берётся, если (ставка₁ + ставка₂ − себестоимость₁ − себестоимость₂) / (себестоимость₁ + себестоимость₂) строго больше порога круга. Одно плечо может быть ниже своего порога и даже себестоимости.</li>
+        <li><b>Время</b>: часы, простой, лестница, окна и паузы считают только рабочий день; с 17:40 новый диалог не начинается, в 18:00 диалоги прерываются, встречная ТК у экспедитора сохраняется. Груз без сделки снимают через 7 суток. Параметры ТК1 в 18:00 может переписать дневной агент — график держит текущие весь срок.</li>
+      </ul>
+    </section>
+  </div>
+  <div class="mg-tooltip" id="mg-tooltip" role="status" hidden></div>
+  <script src="/static/margin-model.js?v=1"></script>
+  <script src="/static/margin.js?v=1"></script>
+</body>
+</html>

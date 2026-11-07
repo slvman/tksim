@@ -1,0 +1,362 @@
+/* Модель маржи для страницы «Маржа». Чистые функции без DOM.
+ *
+ * Формулы повторяют src/tksim/agents/rules.py и src/tksim/cargo/ladder.py один в один:
+ * тест tests/test_margin_page.py гоняет их через node и сверяет с Python.
+ * simulate() проигрывает один груз и одну машину одной ТК по правилам торга
+ * (src/tksim/agents/forwarder.py, carrier.py) в рабочем времени симуляции.
+ */
+(function (root) {
+  "use strict";
+
+  /* Целые рубли, половина вверх, как Decimal(str(x)).quantize(ROUND_HALF_UP).
+   * String(x) в JS и str(x) в Python дают одно и то же кратчайшее десятичное представление. */
+  function rubles(value) {
+    const negative = value < 0;
+    const text = String(Math.abs(value));
+    let whole;
+    if (text.includes("e")) {
+      whole = Math.floor(Math.abs(value) + 0.5);
+    } else {
+      const [intPart, fracPart = ""] = text.split(".");
+      whole = Number(intPart) + (fracPart.length && fracPart[0] >= "5" ? 1 : 0);
+    }
+    return negative && whole !== 0 ? -whole : whole;
+  }
+
+  /* --- rules.py --- */
+
+  const INSTANT_MARGIN_EXTRA = 5.0;
+
+  function offerRate(price, marginPct) {
+    return rubles(price * (1 - marginPct / 100));
+  }
+
+  function startingMarginPct({ desired, liftMax, spread, meanSpread, roll }) {
+    if (spread != null && meanSpread != null && spread > meanSpread) return desired + roll * liftMax;
+    return desired;
+  }
+
+  function reduceMargin(margin, points, floor) {
+    return Math.max(floor, margin - points);
+  }
+
+  function directionMargin(origin, dest, home, homeMargin = 4.0) {
+    if (dest === home && origin !== home) return homeMargin;
+    if (origin === home) return 12.0;
+    return 10.0;
+  }
+
+  function idleRelief(hours, perThreeHours = 1.0) {
+    const h = hours < 0 ? 0 : hours;
+    return Math.min(8.0, (h / 3.0) * perThreeHours);
+  }
+
+  function chainMargin(awayTrips, perTrip = 3.0) {
+    return Math.min(9.0, awayTrips * perTrip);
+  }
+
+  function carrierMargin({ direction, idleHours, awayTrips, idleDiscount = 1.0, chainSurcharge = 3.0 }) {
+    const raw = direction - idleRelief(idleHours, idleDiscount) + chainMargin(awayTrips, chainSurcharge);
+    return Math.min(30.0, Math.max(0.0, raw));
+  }
+
+  function passesMargin(rate, cost, margin) {
+    return rate + 1e-6 >= cost * (1 + margin / 100);
+  }
+
+  function minimumRate(cost, margin) {
+    const threshold = cost * (1 + margin / 100);
+    let candidate = Math.max(0, Math.ceil(threshold - 1e-6));
+    if (!passesMargin(candidate, cost, margin)) candidate += 1;
+    while (candidate > 0 && passesMargin(candidate - 1, cost, margin)) candidate -= 1;
+    return candidate;
+  }
+
+  function combinedMarginClears(rateA, rateB, costA, costB, thresholdPct = 5.0) {
+    const total = costA + costB;
+    if (total <= 0) return false;
+    return (rateA + rateB) * 100 > total * (100 + thresholdPct);
+  }
+
+  function minimumCombinedRate(partnerRate, cost, partnerCost, thresholdPct = 5.0) {
+    const need = (cost + partnerCost) * (100 + thresholdPct) - partnerRate * 100;
+    if (need <= 0) return 0;
+    let candidate = Math.floor(need / 100) + 1;
+    if (!combinedMarginClears(candidate, partnerRate, cost, partnerCost, thresholdPct)) candidate += 1;
+    while (candidate > 0 && combinedMarginClears(candidate - 1, partnerRate, cost, partnerCost, thresholdPct)) {
+      candidate -= 1;
+    }
+    return candidate;
+  }
+
+  /* --- ladder.py --- */
+
+  function makeLadder(averageRub, stepPct, startDelta = -0.05, ceilingDelta = 0.4) {
+    const average = rubles(averageRub);
+    return {
+      average,
+      stepPct,
+      start: rubles(average * (1 + startDelta)),
+      ceiling: rubles(average * (1 + ceilingDelta)),
+    };
+  }
+
+  function ladderPrice(ladder, steps) {
+    const grown = ladder.start + ladder.average * (ladder.stepPct / 100) * steps;
+    if (grown >= ladder.ceiling) return Math.trunc(ladder.ceiling);
+    return rubles(grown);
+  }
+
+  /* --- себестоимость (runner._cost / _empty_cost) --- */
+
+  function loadedCost(costPerKm, km) {
+    return rubles(costPerKm * km);
+  }
+
+  function emptyCost(costPerKm, factor, deadheadKm) {
+    if (deadheadKm <= 0) return 0;
+    return rubles(costPerKm * factor * deadheadKm);
+  }
+
+  /* --- время: рабочие часы с момента появления груза --- */
+
+  function makeClock({ dayStartMin, dayEndMin, cutoffMin, appearMin }) {
+    const dayHours = (dayEndMin - dayStartMin) / 60;
+    const offset = Math.min(Math.max(0, (appearMin - dayStartMin) / 60), dayHours);
+    const eps = 1e-9;
+    function split(t) {
+      let total = offset + t;
+      let day = Math.floor((total + eps) / dayHours);
+      let inDay = total - day * dayHours;
+      if (inDay < 0) inDay = 0;
+      return { day, inDay };
+    }
+    return {
+      dayHours,
+      offset,
+      split,
+      /* Можно ли открыть диалог: до конца дня больше dialog_cutoff_min. */
+      dialogsAllowed(t) {
+        const { inDay } = split(t);
+        return dayHours - inDay > cutoffMin / 60 + eps;
+      },
+      /* Ближайшее утро после t, в часах от появления. */
+      nextMorning(t) {
+        const { day } = split(t);
+        return (day + 1) * dayHours - offset;
+      },
+      /* Минуты от полуночи и номер дня для подписи. */
+      wall(t) {
+        const { day, inDay } = split(t);
+        return { day, minutes: Math.round(dayStartMin + inDay * 60) };
+      },
+    };
+  }
+
+  function truckMargin(input, idleHours, negotiate) {
+    const t = input.tuning;
+    const direction = directionMargin(input.origin, input.dest, input.home, t.home_direction_margin);
+    const relief = idleRelief(idleHours, t.idle_margin_discount);
+    const chain = chainMargin(input.awayTrips, t.chain_surcharge);
+    const raw = direction - relief + chain;
+    const clamped = carrierMargin({
+      direction,
+      idleHours,
+      awayTrips: input.awayTrips,
+      idleDiscount: t.idle_margin_discount,
+      chainSurcharge: t.chain_surcharge,
+    });
+    const concession = negotiate ? t.concession_step : 0;
+    return { direction, relief, chain, raw, clamped, concession, margin: clamped - concession };
+  }
+
+  /* Один груз, одна ТК, одна машина. Время — рабочие часы с появления груза.
+   *
+   * input: avg, km, deadheadKm, costPerKm, emptyFactor, origin, dest, home, tuning,
+   *   idle0, awayTrips, stepPct, ladderStepHours, channel ("forwarder" | "own"),
+   *   policy {margin_pct, margin_floor_pct, margin_cut_after_min, margin_cut_points, next_round_hours},
+   *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, kmPerDay,
+   *   loadStartDays, loadLengthDays, expireDays, startDelta, ceilingDelta, sampleMinutes
+   */
+  function simulate(input) {
+    const clock = makeClock(input);
+    const dayHours = clock.dayHours;
+    const horizon = input.expireDays * dayHours;
+    const loaded = loadedCost(input.costPerKm, input.km);
+    const empty = emptyCost(input.costPerKm, input.emptyFactor, input.deadheadKm);
+    const cost = loaded + empty;
+    const deadheadHours = input.deadheadKm > 0 ? (input.deadheadKm / input.kmPerDay) * dayHours : 0;
+    const loadFrom = input.loadStartDays * dayHours;
+    const loadTo = loadFrom + input.loadLengthDays * dayHours;
+    const latestDeal = loadTo - deadheadHours;
+    const negotiate = input.channel === "forwarder";
+    const floor = input.policy.margin_floor_pct;
+    const stepH = input.ladderStepHours;
+    const ladder = input.avg == null ? null : makeLadder(input.avg, input.stepPct, input.startDelta, input.ceilingDelta);
+
+    const price = (t) => (ladder ? ladderPrice(ladder, Math.floor((t + 1e-9) / stepH)) : null);
+    const marginAt = (t) => truckMargin(input, input.idle0 + t, negotiate);
+    const threshold = (t) => minimumRate(cost, marginAt(t).margin);
+    const instant = (t) => minimumRate(cost, marginAt(t).margin + INSTANT_MARGIN_EXTRA);
+    const fits = (t) => t <= latestDeal + 1e-9;
+
+    let quote = null;
+    let deal = null;
+    let failure = null;
+    let cutAt = null;
+
+    if (!ladder) {
+      if (negotiate) {
+        failure = { kind: "gap" };
+      } else if (!fits(0)) {
+        failure = { kind: "late", t: 0 };
+      } else {
+        deal = { t: 0, rate: 0, price: 0, instant: true };
+      }
+    } else if (negotiate) {
+      const t1 = clock.dialogsAllowed(0) ? 0 : clock.nextMorning(0);
+      if (t1 > horizon) {
+        failure = { kind: "expired", t: horizon };
+      } else if (!fits(t1)) {
+        failure = { kind: "late", t: t1 };
+      } else {
+        const q = threshold(t1);
+        const c1 = offerRate(price(t1), floor);
+        quote = { t: t1, rate: q, ceiling: c1, price: price(t1), margin: marginAt(t1), accepted: q <= c1 };
+        if (q <= c1) {
+          deal = { t: t1, rate: q, price: price(t1), instant: passesMargin(q, cost, marginAt(t1).margin + INSTANT_MARGIN_EXTRA) };
+        } else if (input.startMargin > floor) {
+          /* Максимум экспедитора ушёл и получил «низкая ставка»: через margin_cut_after_min маржа раунда падает. */
+          cutAt = t1 + input.policy.margin_cut_after_min / 60;
+        }
+        if (q > c1) {
+          let found = null;
+          for (let k = Math.floor((t1 + 1e-9) / stepH) + 1; k * stepH <= horizon + 1e-9; k += 1) {
+            let t = k * stepH;
+            if (offerRate(ladderPrice(ladder, k), floor) < q) continue;
+            if (!clock.dialogsAllowed(t)) t = clock.nextMorning(t);
+            found = t;
+            break;
+          }
+          if (found === null || found > horizon + 1e-9) {
+            const capped = offerRate(ladder.ceiling, floor) < q || input.stepPct <= 0;
+            failure = { kind: capped ? "never" : "expired", t: horizon };
+          } else if (!fits(found)) {
+            failure = { kind: "late", t: found };
+          } else {
+            deal = { t: found, rate: q, price: price(found), instant: passesMargin(q, cost, marginAt(found).margin + INSTANT_MARGIN_EXTRA) };
+          }
+        }
+      }
+    } else {
+      /* Свой груз ТК: каждый проход сравнивает текущую цену с порогом машины (без шага уступки). */
+      let found = null;
+      for (let minute = 0; minute <= Math.round(horizon * 60); minute += 1) {
+        const t = minute / 60;
+        if (!fits(t)) break;
+        if (passesMargin(price(t), cost, marginAt(t).margin)) {
+          found = t;
+          break;
+        }
+      }
+      if (found === null) {
+        const lastFit = Math.min(horizon, Math.max(0, latestDeal));
+        const reachable = passesMargin(price(horizon), cost, marginAt(horizon).margin);
+        failure = latestDeal < horizon && reachable ? { kind: "late", t: lastFit } : { kind: "never", t: horizon };
+      } else {
+        deal = { t: found, rate: price(found), price: price(found), instant: true };
+      }
+    }
+    if (deal) {
+      deal.cost = cost;
+      deal.loaded = loaded;
+      deal.empty = empty;
+      deal.carrierProfit = deal.rate - cost;
+      deal.forwarderProfit = negotiate ? deal.price - deal.rate : 0;
+      deal.margin = marginAt(deal.t);
+    }
+
+    /* Ставка раунда экспедитора: цена × (1 − маржа). Снижение маржи — один раз, через
+     * margin_cut_after_min после отказа «низкая ставка», не ниже пола. */
+    const cutMargin = reduceMargin(input.startMargin, input.policy.margin_cut_points, floor);
+    const roundRate = (t) => {
+      if (!ladder) return null;
+      const m = cutAt !== null && t + 1e-9 >= cutAt ? cutMargin : input.startMargin;
+      return offerRate(price(t), m);
+    };
+
+    const sampleStep = (input.sampleMinutes || 5) / 60;
+    const samples = [];
+    for (let i = 0; !input.noSamples && i * sampleStep <= horizon + 1e-9; i += 1) {
+      const t = Math.min(horizon, i * sampleStep);
+      samples.push(sampleAt(t));
+    }
+    function sampleAt(t) {
+      const m = marginAt(t);
+      return {
+        t,
+        price: price(t),
+        ceiling: ladder ? offerRate(price(t), floor) : null,
+        round: roundRate(t),
+        threshold: minimumRate(cost, m.margin),
+        instant: minimumRate(cost, m.margin + INSTANT_MARGIN_EXTRA),
+        cost,
+        margin: m,
+        idle: input.idle0 + t,
+      };
+    }
+
+    return {
+      horizon,
+      sampleStep,
+      dayHours,
+      clock,
+      ladder,
+      cost,
+      loaded,
+      empty,
+      deadheadHours,
+      loadFrom,
+      loadTo,
+      latestDeal,
+      quote,
+      deal,
+      failure,
+      cutAt,
+      cutMargin,
+      startMargin: input.startMargin,
+      floor,
+      samples,
+      sampleAt,
+      marginAt,
+      price,
+      threshold,
+      instant,
+    };
+  }
+
+  const api = {
+    INSTANT_MARGIN_EXTRA,
+    rubles,
+    offerRate,
+    startingMarginPct,
+    reduceMargin,
+    directionMargin,
+    idleRelief,
+    chainMargin,
+    carrierMargin,
+    passesMargin,
+    minimumRate,
+    combinedMarginClears,
+    minimumCombinedRate,
+    makeLadder,
+    ladderPrice,
+    loadedCost,
+    emptyCost,
+    makeClock,
+    truckMargin,
+    simulate,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.MarginModel = api;
+})(typeof window !== "undefined" ? window : globalThis);
