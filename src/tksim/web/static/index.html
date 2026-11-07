@@ -30,7 +30,8 @@
   <nav class="dash-tabs" aria-label="Разделы дашборда">
     <button type="button" class="dash-tab is-on" id="tab-map" data-dash="map" role="tab" aria-controls="view-map" aria-selected="true">Сейчас</button>
     <button type="button" class="dash-tab" id="tab-log" data-dash="log" role="tab" aria-controls="view-log" aria-selected="false">Журнал</button>
-    <button type="button" class="dash-tab" id="tab-freight" data-dash="freight" role="tab" aria-controls="view-freight" aria-selected="false">Грузы и рейсы</button>
+    <button type="button" class="dash-tab" id="tab-cargo" data-dash="cargo" role="tab" aria-controls="view-cargo" aria-selected="false">Грузы</button>
+    <button type="button" class="dash-tab" id="tab-freight" data-dash="freight" role="tab" aria-controls="view-freight" aria-selected="false">Рейсы</button>
     <button type="button" class="dash-tab" id="tab-report" data-dash="report" role="tab" aria-controls="view-report" aria-selected="false">Итоги</button>
   </nav>
   <main class="board" id="view-map" role="tabpanel" aria-labelledby="tab-map">
@@ -99,8 +100,8 @@
       <ul id="dialogs"></ul>
     </section>
   </main>
-  <main class="freight-board" id="view-freight" role="tabpanel" aria-labelledby="tab-freight" hidden>
-    <section class="panel" id="panel-cargo-stats">
+  <main class="freight-board" id="view-cargo" role="tabpanel" aria-labelledby="tab-cargo" hidden>
+    <section class="panel wide" id="panel-cargo-stats">
       <h2>Грузы</h2>
       <div id="cargo-stats" class="funnel-box"></div>
       <h3>Направления</h3>
@@ -122,11 +123,6 @@
         </table>
       </div>
     </section>
-    <section class="panel" id="panel-trip-stats">
-      <h2>Рейсы</h2>
-      <div id="trip-stats" class="trip-stats"></div>
-      <p class="freight-note">Все рейсы прогона, кроме снятых; километры — по планам. Деньги завершённых рейсов заработаны, остальных — ожидаются. Маржа экспедитора — к цене заказчика, ТК — к себестоимости, круга — прибыль двух плеч к их себестоимости, как в правиле пары.</p>
-    </section>
     <section class="panel wide" id="panel-live-cargos">
       <h2>Живые грузы</h2>
       <p class="freight-note">По времени последнего обновления. «К средней» — отклонение ставки груза от средней ATI этого направления (снимок или демо-ставки). Нет числа ATI — «нет данных ATI».</p>
@@ -147,6 +143,13 @@
           <tbody></tbody>
         </table>
       </div>
+    </section>
+  </main>
+  <main class="freight-board" id="view-freight" role="tabpanel" aria-labelledby="tab-freight" hidden>
+    <section class="panel wide" id="panel-trip-stats">
+      <h2>Рейсы</h2>
+      <div id="trip-stats" class="trip-stats"></div>
+      <p class="freight-note">Все рейсы прогона, кроме снятых; километры — по планам. Деньги завершённых рейсов заработаны, остальных — ожидаются. Маржа экспедитора — к цене заказчика, ТК — к себестоимости, круга — прибыль двух плеч к их себестоимости, как в правиле пары.</p>
     </section>
     <section class="panel wide trip-panel" id="panel-trips-transit">
       <div class="toolbar">

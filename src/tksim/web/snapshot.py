@@ -250,7 +250,7 @@ def _freight(
     cache: dict[tuple[int, int, str, float], float | None],
     fleet: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Сводка вкладки «Грузы и рейсы»: доли направлений этого прогона и три списка рейсов."""
+    """Сводка вкладок «Грузы» и «Рейсы»: доли направлений этого прогона и три списка рейсов."""
     cargos = list(sim.cargos.values())
     created = len(cargos)
     delivered = sum(1 for cargo in cargos if cargo.state == "delivered")
@@ -370,7 +370,7 @@ def _carrier_totals(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
 
 
 def _trip_stats(sim: WorldSim, rows: list[dict[str, Any]], fleet: list[dict[str, Any]]) -> dict[str, Any]:
-    """Статистика вкладки «Грузы и рейсы»: этапы, пробег, деньги, круги против одиночных рейсов и разбивка по ТК."""
+    """Статистика вкладки «Рейсы»: этапы, пробег, деньги, круги против одиночных рейсов и разбивка по ТК."""
     stages = {key: 0 for key in TRIP_STAGES}
     for row in rows:
         stages[row["stage"]] += 1
