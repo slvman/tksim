@@ -198,10 +198,22 @@ def seconds_until_close(moment: datetime, day_start: time, day_end: time) -> int
     return max(0, (close - moment) // timedelta(seconds=1))
 
 
-def movement_seconds(km: int, km_per_day: int, day_seconds: int) -> int:
-    if km < 0 or km_per_day <= 0 or day_seconds <= 0:
-        raise ValueError("movement arguments must be positive")
-    return (km * day_seconds + km_per_day // 2) // km_per_day
+# Скорость машины, если в сценарии или в настройках поля ещё нет.
+DEFAULT_TRUCK_SPEED_KMH = 70
+
+
+def movement_seconds(km: int, speed_kmh: int) -> int:
+    """Рабочие секунды пути: километры делятся на скорость, км/ч.
+
+    Ноль километров — ноль секунд. Неположительная скорость не делится: берётся 70 км/ч.
+    Длина рабочего дня на скорость не влияет: те же километры занимают те же рабочие часы.
+    """
+    if km < 0:
+        raise ValueError("movement distance must be >= 0")
+    if km == 0:
+        return 0
+    speed = speed_kmh if speed_kmh > 0 else DEFAULT_TRUCK_SPEED_KMH
+    return (km * 3600 + speed // 2) // speed
 
 
 def add_movement(start: datetime, seconds: int, *, day_start: time, day_end: time) -> datetime:

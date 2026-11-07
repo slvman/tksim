@@ -24,6 +24,7 @@ from tksim.agents.daily import (
 )
 from tksim.resources import runtime_dir
 from tksim.scenario import START_TRUCKS, Policy, Scenario
+from tksim.world.movement import DEFAULT_TRUCK_SPEED_KMH
 
 JOURNAL_QUERY_LIMIT = 80
 JOURNAL_LIMIT = 100
@@ -42,7 +43,7 @@ class SystemSettings:
     day_end: str
     dialog_cutoff_min: int
     default_local: int
-    km_per_day: int
+    speed_kmh: int
     empty_cost_factor: float
     open_dialogs_max: int
     carrier_per_day: float
@@ -73,7 +74,7 @@ class SystemSettings:
             day_end=scenario.day_end.strftime("%H:%M"),
             dialog_cutoff_min=scenario.dialog_cutoff_min,
             default_local=scenario.speed.default_local,
-            km_per_day=scenario.km_per_day,
+            speed_kmh=scenario.speed_kmh,
             empty_cost_factor=scenario.empty_cost_factor,
             open_dialogs_max=scenario.policy.open_dialogs_max,
             carrier_per_day=cargo.carrier_per_day,
@@ -148,7 +149,7 @@ class SystemSettings:
             day_end=day_end,
             dialog_cutoff_min=dialog_cutoff_min,
             default_local=default_local,
-            km_per_day=_positive_int(_need(movement, "km_per_day", "Километров в сутки"), "Километров в сутки"),
+            speed_kmh=_truck_speed(movement),
             empty_cost_factor=_non_negative_float(
                 _need(movement, "empty_cost_factor", "Порожний, доля ₽/км"),
                 "Порожний, доля ₽/км",
@@ -217,7 +218,7 @@ class SystemSettings:
             },
             "speed": {"default_local": self.default_local},
             "movement": {
-                "km_per_day": self.km_per_day,
+                "speed_kmh": self.speed_kmh,
                 "empty_cost_factor": self.empty_cost_factor,
             },
             "policy": {
@@ -312,7 +313,7 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         day_start=_clock(settings.day_start),
         day_end=_clock(settings.day_end),
         dialog_cutoff_min=settings.dialog_cutoff_min,
-        km_per_day=settings.km_per_day,
+        speed_kmh=settings.speed_kmh,
         empty_cost_factor=settings.empty_cost_factor,
     )
 
@@ -330,6 +331,13 @@ def _need(row: dict[str, Any], key: str, label: str) -> Any:
     if key not in row:
         raise SettingsError(f"Нет поля «{label}»")
     return row[key]
+
+
+def _truck_speed(movement: dict[str, Any]) -> int:
+    """Нет поля — 70 км/ч. Неположительное и не целое отвергаются, файл не переписывается."""
+    if "speed_kmh" not in movement:
+        return DEFAULT_TRUCK_SPEED_KMH
+    return _positive_int(movement["speed_kmh"], "Скорость, км/ч")
 
 
 def _positive_int(value: Any, label: str) -> int:

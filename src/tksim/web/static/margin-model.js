@@ -175,7 +175,7 @@
    * input: avg, km, deadheadKm, costPerKm, emptyFactor, origin, dest, home, tuning,
    *   idle0, awayTrips, stepPct, ladderStepHours, channel ("forwarder" | "own"),
    *   policy {margin_pct, margin_floor_pct, margin_cut_after_min, margin_cut_points, next_round_hours},
-   *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, kmPerDay,
+   *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, speedKmh,
    *   expireDays, startDelta, ceilingDelta, boardMinutes, sampleMinutes
    *
    * boardMinutes — окно вариантов ТК: если ставка не проходит мгновенное «Готов», ТК отвечает,
@@ -194,7 +194,9 @@
     const loaded = loadedCost(input.costPerKm, input.km);
     const empty = emptyCost(input.costPerKm, input.emptyFactor, input.deadheadKm);
     const cost = loaded + empty;
-    const deadheadHours = input.deadheadKm > 0 ? (input.deadheadKm / input.kmPerDay) * dayHours : 0;
+    const speed = Number(input.speedKmh);
+    const kmh = Number.isFinite(speed) && speed > 0 ? speed : 70;
+    const deadheadHours = input.deadheadKm > 0 ? input.deadheadKm / kmh : 0;
     const latestDeal = horizon - deadheadHours;
     const negotiate = input.channel === "forwarder";
     const floor = input.policy.margin_floor_pct;

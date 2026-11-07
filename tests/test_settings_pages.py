@@ -77,13 +77,13 @@ def test_system_defaults_stay_at_scenario_after_save(tmp_path: Path) -> None:
         before = client.get("/api/settings/defaults").json()
         assert before == client.get("/api/settings").json()
         body = client.get("/api/settings").json()
-        body["movement"]["km_per_day"] = 480
+        body["movement"]["speed_kmh"] = 480
         body["day"]["start"] = "09:00"
         assert client.post("/api/settings", json=body).status_code == 200
-        assert client.get("/api/settings").json()["movement"]["km_per_day"] == 480
+        assert client.get("/api/settings").json()["movement"]["speed_kmh"] == 480
         after = client.get("/api/settings/defaults").json()
         assert after == before
-        assert after["movement"]["km_per_day"] == 600
+        assert after["movement"]["speed_kmh"] == 70
         assert after["day"]["start"] == "08:00"
 
 

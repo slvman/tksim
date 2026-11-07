@@ -334,7 +334,7 @@
       dayEndMin: parseHHMM(d.day.end),
       cutoffMin: d.day.dialog_cutoff_min,
       appearMin: c.appearMin,
-      kmPerDay: d.movement.km_per_day,
+      speedKmh: d.movement.speed_kmh,
       expireDays: d.cargo.expire_days,
       startDelta: d.ladder.start_delta,
       ceilingDelta: d.ladder.ceiling_delta,

@@ -93,6 +93,7 @@ def test_margin_model_carries_live_inputs(tmp_path, monkeypatch):
     assert forwarder["policy"]["margin_pct"] == 15
     assert forwarder["policy"]["margin_floor_pct"] == 10
     assert forwarder["policy"]["margin_lift_max_pct"] == 20
+    assert model["movement"]["speed_kmh"] == 70
     assert model["movement"]["empty_cost_factor"] == 0.8
     assert model["day"] == {"start": "08:00", "end": "18:00", "dialog_cutoff_min": 20}
     assert model["constants"] == {
@@ -272,7 +273,7 @@ def _input(**overrides: object) -> dict:
         "dayEndMin": 1080,
         "cutoffMin": 20,
         "appearMin": 540,
-        "kmPerDay": 600,
+        "speedKmh": 60,  # 600 км / 10 ч: сроки подгона ниже завязаны на 60 км/ч, не на умолчание 70
         "expireDays": 7,
         "boardMinutes": 0,
         "startDelta": -0.05,
