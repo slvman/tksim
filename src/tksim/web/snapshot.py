@@ -223,6 +223,7 @@ def _cargo_row(
         cache=cache,
     )
     updated = cargo.updated_at or cargo.created_at
+    deal = sim.deals.get(cargo.cargo_id)
     return {
         "id": cargo.cargo_id,
         "owner": cargo.owner_company_id,
@@ -230,6 +231,7 @@ def _cargo_row(
         "origin": cargo.origin,
         "dest": cargo.dest,
         "state": cargo.state,
+        "carrier_id": None if deal is None else deal.carrier_id,
         "price_rub": cargo.price_rub,
         "shared": cargo.shared,
         "weight_t": cargo.weight_t,
