@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.cargo.ladder import (
@@ -181,6 +182,107 @@ def test_lower_max_does_not_cut_a_price_that_already_rose(engine: WorldEngine) -
     assert cargo.price_rub == ladder.start_rub + 1_000
 
 
+def test_live_percent_changes_preserve_prices_and_journal(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "history.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = client.app.state.session
+        now = session.engine.clock.now
+        cargo = _cargo(now, make_ladder(10_000, 5), "C-HISTORY")
+        session.sim.add_cargo(cargo)
+        settings = client.get("/api/settings").json()
+        # Higher/lower steps, a disabled interval and resuming the original step.
+        for hour, pct, expected in [
+            (2, 5, 10_500), (3, 8, 11_300), (5, 0, 11_300), (6, 2, 11_500), (7, 5, 12_000)
+        ]:
+            previous = cargo.price_rub
+            settings["cargo"]["unclaimed_raise_pct"] = pct
+            saved = client.post("/api/settings", json=settings)
+            assert saved.status_code == 200, saved.text
+            session.sim._refresh()
+            assert cargo.price_rub == previous
+            session.engine.clock.jump_to(now + timedelta(hours=hour))
+            session.sim._refresh()
+            session._capture()  # Publishing clears sim.price_raises; it cannot hold the baseline.
+            assert cargo.price_rub == expected
+            session.sim._refresh()
+            assert not session.sim.price_raises
+
+        rows = [
+            row
+            for row in session.journal
+            if row["detail"].get("cargo_id") == cargo.cargo_id and "previous_price_rub" in row["detail"]
+        ]
+        assert [
+            (row["sim_at"], row["detail"]["previous_price_rub"], row["detail"]["price_rub"]) for row in rows
+        ] == [
+            ((now + timedelta(hours=hour)).isoformat(), before, after)
+            for hour, before, after in [
+                (1, 9500, 10_000), (2, 10_000, 10_500), (3, 10_500, 11_300),
+                (6, 11_300, 11_500), (7, 11_500, 12_000)
+            ]
+        ]
+        assert cargo.updated_at == now + timedelta(hours=7)
+
+
+def test_raising_a_cap_does_not_replay_elapsed_steps(engine: WorldEngine) -> None:
+    _set(engine, unclaimed_raise_max_group_pct=0)
+    sim = _sim(engine)
+    now = engine.clock.now
+    cargo = _cargo(now, make_ladder(10_000, 5), "C-CAP-HISTORY")
+    sim.add_cargo(cargo)
+    engine.clock.jump_to(now + timedelta(hours=4))
+    sim._refresh()
+    assert cargo.price_rub == 10_000
+    sim.price_raises.clear()
+    _set(engine, unclaimed_raise_max_group_pct=40)
+    engine.clock.jump_to(now + timedelta(hours=5))
+    sim._refresh()
+    assert cargo.price_rub == 10_500
+    assert [(row.previous_rub, row.price_rub, row.sim_at) for row in sim.price_raises] == [
+        (10_000, 10_500, now + timedelta(hours=5))
+    ]
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_fractional_steps_keep_original_rounding(engine: WorldEngine, batched: bool) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    ladder = make_ladder(10_001, 2.345)
+    cargo = _cargo(now, ladder, "C-FRACTIONAL")
+    sim.add_cargo(cargo)
+    for hour in ([8] if batched else range(1, 9)):
+        engine.clock.jump_to(now + timedelta(hours=hour))
+        sim._refresh()
+        assert cargo.price_rub == ladder.price_after(hour)
+    assert [(row.previous_rub, row.price_rub) for row in sim.price_raises] == [
+        (ladder.price_after(hour - 1), ladder.price_after(hour)) for hour in range(1, 9)
+    ]
+
+
+@pytest.mark.parametrize("old_interval,new_interval", [(1, 2), (2, 1)])
+def test_live_interval_change_rebases_processed_steps(engine: WorldEngine, old_interval: int, new_interval: int) -> None:
+    _set(engine, ladder_step_hours=old_interval)
+    sim = _sim(engine)
+    now = engine.clock.now
+    cargo = _cargo(now, make_ladder(10_000, 5), "C-INTERVAL")
+    sim.add_cargo(cargo)
+    engine.clock.jump_to(now + timedelta(hours=3))
+    sim._refresh()
+    previous = cargo.price_rub
+    sim.price_raises.clear()
+    _set(engine, ladder_step_hours=new_interval)
+    assert sim._next_price_at() == now + timedelta(hours=4)
+    sim._refresh()
+    assert cargo.price_rub == previous
+    assert not sim.price_raises
+    engine.clock.jump_to(now + timedelta(hours=4))
+    sim._refresh()
+    assert cargo.price_rub == previous + 500
+    assert [(row.previous_rub, row.price_rub, row.sim_at) for row in sim.price_raises] == [
+        (previous, previous + 500, now + timedelta(hours=4))
+    ]
+
+
 def test_saved_percent_is_system_wide_and_negative_is_not_stored(tmp_path: Path) -> None:
     path = tmp_path / "system_settings.json"
     app = create_app(db_path=tmp_path / "raise.sqlite", seed=4, autostart=False, settings_path=path)
@@ -237,7 +339,8 @@ def test_saved_percent_is_system_wide_and_negative_is_not_stored(tmp_path: Path)
         assert "unclaimed_raise_pct" not in move_html
         assert "unclaimed_raise_max_carrier_pct" not in move_html
         assert "unclaimed_raise_max_group_pct" not in move_html
-        assert "km_per_day" in move_html
+        for key in body["movement"]:
+            assert f'data-key="movement.{key}"' in move_html
         for field_id in ("unclaimed-raise", "unclaimed-raise-max-carrier", "unclaimed-raise-max-group"):
             tag = re.search(rf'<input id="{field_id}"[^>]*>', page)
             assert tag is not None
