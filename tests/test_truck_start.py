@@ -55,7 +55,7 @@ def test_start_placement_does_not_shift_the_cargo_stream(scenario: Scenario, tmp
         with WorldEngine(world_scenario, seed=4, db_path=tmp_path / name) as world:
             sim = WorldSim(world, open_default_provider(tmp_path / "rates"), seed=4)
             born = sim.generator.pop_due(world.clock.start + timedelta(days=3))
-            return [(c.cargo_id, c.origin, c.dest, c.load_from, c.visibility) for c in born]
+            return [(c.cargo_id, c.origin, c.dest, c.created_at, c.visibility) for c in born]
 
     (tmp_path / "rates").mkdir()
     home = cargos(scenario, "home.sqlite")
