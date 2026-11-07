@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import tomllib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
 
+from tksim.resources import resource_path
 from tksim.world.clock import SPEED_PRESETS, ensure_msk
 from tksim.world.movement import clock_seconds, day_length_seconds, in_work
 
@@ -132,7 +134,6 @@ class CargoParams:
     shared_max: int
     expire_days: int
     shared_per_day: float
-    home_origin_bias: float
     ladder_step_hours: int = 1
 
 
@@ -219,7 +220,7 @@ def with_company_tuning(scenario: Scenario, company_id: str, tuning: CarrierTuni
 
 
 def scenario_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "scenario.toml"
+    return resource_path("scenario.toml")
 
 
 def load_scenario(path: Path | None = None) -> Scenario:
@@ -284,7 +285,7 @@ def _cities(raw: dict[str, Any]) -> tuple[City, ...]:
         lon = float(row["lon"])
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise ScenarioError(f"coordinates out of range for {code}")
-        weight = float(row["demand_weight"])
+        weight = _positive_float(row["demand_weight"], f"{code}.demand_weight")
         if weight <= 0:
             raise ScenarioError(f"demand_weight must be positive for {code}")
         timezone = str(row.get("timezone") or "")
@@ -351,12 +352,10 @@ def _policy(raw: dict[str, Any]) -> Policy:
     if start_trucks not in START_TRUCKS:
         raise ScenarioError('policy.start_trucks must be "random" or "home"')
     cancel_penalty = row.get("cancel_rating_penalty", defaults["cancel_rating_penalty"].default)
-    if isinstance(cancel_penalty, bool) or not isinstance(cancel_penalty, (int, float)) or float(cancel_penalty) < 0:
-        raise ScenarioError("policy.cancel_rating_penalty must be a number >= 0")
     return Policy(
-        margin_pct=float(row["margin_pct"]),
-        margin_floor_pct=float(row["margin_floor_pct"]),
-        margin_lift_max_pct=float(row["margin_lift_max_pct"]),
+        margin_pct=_non_negative_float(row["margin_pct"], "policy.margin_pct"),
+        margin_floor_pct=_non_negative_float(row["margin_floor_pct"], "policy.margin_floor_pct"),
+        margin_lift_max_pct=_non_negative_float(row["margin_lift_max_pct"], "policy.margin_lift_max_pct"),
         fanout_local=int(row["fanout_local"]),
         fanout_panda=int(row["fanout_panda"]),
         forwarder_collect_min=int(row["forwarder_collect_min"]),
@@ -365,9 +364,9 @@ def _policy(raw: dict[str, Any]) -> Policy:
         open_dialogs_max=int(row["open_dialogs_max"]),
         forwarder_collect_floor_real_s=int(row["forwarder_collect_floor_real_s"]),
         margin_cut_after_min=int(row["margin_cut_after_min"]),
-        margin_cut_points=float(row["margin_cut_points"]),
+        margin_cut_points=_non_negative_float(row["margin_cut_points"], "policy.margin_cut_points"),
         next_round_hours=int(row["next_round_hours"]),
-        cancel_rating_penalty=float(cancel_penalty),
+        cancel_rating_penalty=_non_negative_float(cancel_penalty, "policy.cancel_rating_penalty"),
         start_trucks=start_trucks,
         **timeouts,
     )
@@ -495,8 +494,8 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
     else:
         ladder_step_hours = 1
     return CargoParams(
-        carrier_per_day=float(row["carrier_per_day"]),
-        forwarder_per_day=float(row["forwarder_per_day"]),
+        carrier_per_day=_non_negative_float(row["carrier_per_day"], "cargo.carrier_per_day"),
+        forwarder_per_day=_non_negative_float(row["forwarder_per_day"], "cargo.forwarder_per_day"),
         weight_t=_full_truck_weight(row["weight_t"]),
         volume_m3=_full_truck_volume(row["volume_m3"]),
         load_window_days_min=int(row["load_window_days_min"]),
@@ -505,7 +504,6 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         shared_max=int(row["shared_max"]),
         expire_days=int(row["expire_days"]),
         shared_per_day=_positive_float(row["shared_per_day"], "cargo.shared_per_day"),
-        home_origin_bias=_positive_float(row["home_origin_bias"], "cargo.home_origin_bias"),
         ladder_step_hours=ladder_step_hours,
     )
 
@@ -608,12 +606,12 @@ def _positive_int(value: object, label: str) -> int:
 
 
 def _positive_float(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or float(value) <= 0:
         raise ScenarioError(f"{label} must be positive")
     return float(value)
 
 
 def _non_negative_float(value: object, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or float(value) < 0:
         raise ScenarioError(f"{label} must be a number >= 0")
     return float(value)

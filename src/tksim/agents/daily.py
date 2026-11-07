@@ -336,11 +336,15 @@ def daily_history(
     history: list[dict[str, Any]] = []
     for day in opening_days:
         opening, close = _day_window(sim, day)
-        day_len = sim._elapsed(opening, close)
         idle = 0.0
-        for truck in sim.engine.trucks.values():
+        for truck in (*sim.engine.trucks.values(), *sim.engine.retired_trucks.values()):
             if truck.company_id != company_id:
                 continue
+            day_len = sum(
+                sim._elapsed(max(start, opening), min(end or close, close))
+                for start, end in sim.engine.truck_periods[truck.truck_id]
+                if max(start, opening) < min(end or close, close)
+            )
             busy = 0
             for binding in truck.bindings:
                 left = binding.start if binding.start > opening else opening
@@ -351,7 +355,7 @@ def daily_history(
         loaded = 0.0
         empty = 0.0
         for plan in sim.plans.values():
-            owner = sim.engine.trucks.get(plan.truck_id)
+            owner = sim.engine.trucks.get(plan.truck_id) or sim.engine.retired_trucks.get(plan.truck_id)
             if owner is None or owner.company_id != company_id:
                 continue
             empty += _km_share(sim, plan.depart_at, plan.arrive_pickup, opening, close, plan.deadhead_km)
@@ -437,11 +441,13 @@ def company_view(
     """Только то, что видит эта компания. Чужие параметры, журналы и себестоимость не входят."""
     company = sim._company(company_id)
     closed = ensure_msk(closed_at)
+    dates = _history_dates(sim, closed, history_days)
+    first = datetime.combine(dates[0] if dates else closed.date(), datetime.min.time(), tzinfo=MSK)
     now = sim.engine.clock.now
     deals: list[dict[str, Any]] = []
     empty_km = 0
     for plan in sim.plans.values():
-        truck = sim.engine.trucks.get(plan.truck_id)
+        truck = sim.engine.trucks.get(plan.truck_id) or sim.engine.retired_trucks.get(plan.truck_id)
         if truck is None or truck.company_id != company_id:
             continue
         empty_km += plan.deadhead_km
@@ -452,9 +458,13 @@ def company_view(
         if cargo is None:
             continue
         stored = sim.plans.get(deal.cargo_id)
+        if deal.created_at > closed:
+            continue
+        if cargo.state == "delivered" and (stored is None or stored.unload_end < first) and deal.created_at < first:
+            continue
         deadhead = 0 if stored is None else stored.deadhead_km
-        loaded = sim._cost(cargo, company_id)
-        empty = sim._empty_cost(company_id, deadhead)
+        loaded = deal.loaded_cost_rub if deal.loaded_cost_rub is not None else sim._cost(cargo, company_id)
+        empty = deal.empty_cost_rub if deal.empty_cost_rub is not None else sim._empty_cost(company_id, deadhead)
         loaded_rub = 0 if loaded is None else loaded
         empty_rub = 0 if empty is None else empty
         if deal.kind == "own_fleet":
@@ -500,27 +510,34 @@ def company_view(
             }
         )
     dialogs: list[dict[str, Any]] = []
-    for conversation in sorted(sim.bus.conversations.values(), key=lambda item: item.conversation_id):
+    for conversation in sim.bus.conversations.values():
         if company_id not in {conversation.forwarder_id, conversation.carrier_id}:
             continue
         messages = []
         for message in sim.bus.messages_in(conversation.conversation_id):
+            if message.sim_at is not None and not first <= ensure_msk(message.sim_at) <= closed:
+                continue
             messages.append(
                 {
                     "sender": message.sender,
-                    "text": message.text,
+                    "text": message.text[:2000],
+                    "text_truncated": len(message.text) > 2000,
                     "sim_at": None if message.sim_at is None else ensure_msk(message.sim_at).isoformat(),
                 }
             )
+        if not messages:
+            continue
         dialogs.append(
             {
                 "conversation_id": conversation.conversation_id,
                 "cargo_id": conversation.cargo_id,
                 "forwarder_id": conversation.forwarder_id,
                 "carrier_id": conversation.carrier_id,
-                "messages": messages,
+                "messages": messages[-20:],
+                "omitted_messages": max(0, len(messages) - 20),
             }
         )
+    dialogs.sort(key=lambda row: row["messages"][-1]["sim_at"] or "")
     day_revenue = 0
     day_cost = 0
     day_profit = 0
@@ -534,6 +551,8 @@ def company_view(
         day_profit += entry.profit_rub
     fixed_day = daily_fixed_rub(company.fixed_cost_rub_per_month, closed.year, closed.month)
     days, decisions = daily_history(sim, closed_at, company_id=company_id, history_days=history_days)
+    deals, omitted_deals = _bounded_details(deals, 20_000)
+    dialogs, omitted_dialogs = _bounded_details(dialogs, 40_000)
     return {
         "company_id": company_id,
         "sim_date": closed.strftime("%d.%m.%Y"),
@@ -561,7 +580,24 @@ def company_view(
         "empty_km": empty_km,
         "deals": deals,
         "dialogs": dialogs,
+        "detail_window_start": first.isoformat(),
+        "omitted": {"deals": omitted_deals, "dialogs": omitted_dialogs},
     }
+
+
+MAX_PROMPT_DATA_CHARS = 100_000
+
+
+def _bounded_details(rows: list[dict[str, Any]], budget: int) -> tuple[list[dict[str, Any]], int]:
+    kept: list[dict[str, Any]] = []
+    used = 0
+    for row in reversed(rows):
+        size = len(json.dumps(row, ensure_ascii=False))
+        if used + size > budget:
+            continue
+        kept.append(row)
+        used += size
+    return list(reversed(kept)), len(rows) - len(kept)
 
 
 def build_prompt(
@@ -571,11 +607,16 @@ def build_prompt(
     company_id: str = DAILY_COMPANY,
     history_days: int = DEFAULT_HISTORY_DAYS,
 ) -> str:
-    payload = json.dumps(
-        company_view(sim, closed_at, company_id=company_id, history_days=history_days),
-        ensure_ascii=False,
-        sort_keys=True,
-    )
+    data = company_view(sim, closed_at, company_id=company_id, history_days=history_days)
+    payload = json.dumps(data, ensure_ascii=False, sort_keys=True)
+    # Итоги и параметры сохраняются полностью. При огромной истории удаляем старые детали,
+    # явно сообщая модели, сколько строк не вошло; бюджет не зависит от длины прогона.
+    for key in ("dialogs", "deals", "decisions", "fleet", "history"):
+        while len(payload) > MAX_PROMPT_DATA_CHARS and data[key]:
+            count = max(1, len(data[key]) // 2)
+            del data[key][:count]
+            data["omitted"][key] = data["omitted"].get(key, 0) + count
+            payload = json.dumps(data, ensure_ascii=False, sort_keys=True)
     return (
         "Ты настраиваешь только пять параметров компании ТК1, чтобы максимизировать её прибыль: "
         "выручка минус себестоимость гружёного пробега минус себестоимость порожнего пробега "

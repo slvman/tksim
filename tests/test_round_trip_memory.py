@@ -176,7 +176,7 @@ def test_valid_answer_proposes_and_confirms_both_legs_before_booking(engine: Wor
     assert sim.carrier.memory["ТК1"]["C-BACK"].rate_rub == CLEARS
     _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
     calls = {"n": 0}
-    original = sim._try_commit
+    original = sim._try_commit_many
 
     def wrapped(plan, **kwargs):
         for offer_id in ("out", "back"):
@@ -188,10 +188,10 @@ def test_valid_answer_proposes_and_confirms_both_legs_before_booking(engine: Wor
         calls["n"] += 1
         return original(plan, **kwargs)
 
-    sim._try_commit = wrapped
+    sim._try_commit_many = wrapped
     _answer(sim)
 
-    assert calls["n"] == 2
+    assert calls["n"] == 1
     assert set(sim.deals) == {"C-OUT", "C-BACK"}
     assert sim.deals["C-OUT"].carrier_rate_rub == CLEARS
     assert sim.deals["C-BACK"].carrier_rate_rub == answered

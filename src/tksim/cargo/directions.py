@@ -37,7 +37,9 @@ class CargoDirections:
 
 
 def cargo_directions_path() -> Path:
-    return Path(__file__).resolve().parents[3] / "data" / "cargo_directions.json"
+    from tksim.resources import resource_path
+
+    return resource_path("data/cargo_directions.json")
 
 
 def load_cargo_directions(scenario: Scenario, path: Path | None = None) -> CargoDirections:

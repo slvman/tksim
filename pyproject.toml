@@ -33,6 +33,14 @@ testpaths = ["tests"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+exclude = ["/.env", "/.env.*", "/secrets.toml", "/system_settings.json", "/company_settings.json"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"scenario.toml" = "tksim/_data/scenario.toml"
+"data" = "tksim/_data/data"
+"tests/fixtures/average_prices_demo.json" = "tksim/_data/average_prices_demo.json"
+
 [tool.ruff]
 target-version = "py312"
 line-length = 120

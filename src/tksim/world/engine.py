@@ -96,6 +96,8 @@ class WorldEngine:
             bus_mode=bus_mode,
         )
         self.trucks: dict[str, TruckRuntime] = {}
+        self.retired_trucks: dict[str, TruckRuntime] = {}
+        self.truck_periods: dict[str, list[tuple[datetime, datetime | None]]] = {}
         for spec in scenario.trucks:
             city = start_city(scenario, spec, seed)
             truck = TruckRuntime(
@@ -105,6 +107,7 @@ class WorldEngine:
                 city_id=city.city_id,
             )
             self.trucks[spec.truck_id] = truck
+            self.truck_periods[spec.truck_id] = [(self.clock.now, None)]
             self._persist(truck)
         self._heap: list[tuple[datetime, int]] = []
         self._wakeups: dict[int, tuple[str, str, str]] = {}
@@ -203,29 +206,61 @@ class WorldEngine:
         window_from: datetime,
         window_to: datetime,
     ) -> CommandResult:
+        return self.assign_many([(truck_id, Binding(cargo_id, origin, dest, window_from, window_to))])
+
+    def assign_many(self, assignments: list[tuple[str, Binding]]) -> CommandResult:
+        """Проверить всю цепочку до первой записи, затем забронировать её целиком."""
+        prepared: list[tuple[str, Binding]] = []
+        lengths = {key: len(truck.bindings) for key, truck in self.trucks.items()}
+        rejection: tuple[str, str, str] | None = None
+        try:
+            for truck_id, binding in assignments:
+                reason = self._assignment_error(truck_id, binding)
+                if reason is not None:
+                    rejection = (truck_id, binding.cargo_id, reason)
+                    break
+                truck = self.trucks[truck_id]
+                if binding not in truck.bindings:
+                    truck.bindings.append(binding)
+                    prepared.append((truck_id, binding))
+        finally:
+            for key, length in lengths.items():
+                del self.trucks[key].bindings[length:]
+        if rejection is not None:
+            self._reject(*rejection)
+            return CommandResult(False, rejection[2])
+        for truck_id, binding in prepared:
+            self._assign_binding(truck_id, binding)
+        self._drain()
+        self.audit()
+        return CommandResult(True, None)
+
+    def _assignment_error(self, truck_id: str, binding: Binding) -> str | None:
+        cargo_id, origin, dest = binding.cargo_id, binding.origin, binding.dest
+        window_from, window_to = binding.start, binding.end
         result = self._validate_assign(truck_id, cargo_id, origin, dest, window_from, window_to)
         if result is not None:
-            self._reject(truck_id, cargo_id, result)
-            return CommandResult(False, result)
+            return result
         truck = self.trucks[truck_id]
         duplicate = self._same_binding(truck, cargo_id, origin, dest, window_from, window_to)
         if duplicate:
-            return CommandResult(True, None)
+            return None
         if self._cargo_owner(cargo_id) is not None:
-            self._reject(truck_id, cargo_id, "cargo_taken")
-            return CommandResult(False, "cargo_taken")
+            return "cargo_taken"
         if any(_overlaps(binding.start, binding.end, window_from, window_to) for binding in truck.bindings):
-            self._reject(truck_id, cargo_id, "double_cargo")
-            return CommandResult(False, "double_cargo")
+            return "double_cargo"
         candidate = Binding(cargo_id, origin, dest, window_from, window_to)
         if not self._itinerary_ok(truck, candidate):
-            self._reject(truck_id, cargo_id, "late")
-            return CommandResult(False, "late")
+            return "late"
         open_bindings = [binding for binding in truck.bindings if binding.end > self.clock.now]
         if len(open_bindings) >= self.scenario.find_company(truck.company_id).policy.max_open_trips:
-            self._reject(truck_id, cargo_id, "hold_taken")
-            return CommandResult(False, "hold_taken")
-        binding = candidate
+            return "hold_taken"
+        return None
+
+    def _assign_binding(self, truck_id: str, binding: Binding) -> None:
+        truck = self.trucks[truck_id]
+        cargo_id, origin, dest = binding.cargo_id, binding.origin, binding.dest
+        window_from, window_to = binding.start, binding.end
         truck.bindings.append(binding)
         self._schedule(window_from, "binding_started", truck_id, cargo_id)
         self._schedule(window_to, "binding_ended", truck_id, cargo_id)
@@ -241,9 +276,6 @@ class WorldEngine:
             },
         )
         self._persist(truck)
-        self._drain()
-        self.audit()
-        return CommandResult(True, None)
 
     def cargo_at(self, truck_id: str, moment: datetime) -> str | None:
         ensure_msk(moment)
@@ -328,7 +360,7 @@ class WorldEngine:
         )
 
     def _cargo_owner(self, cargo_id: str) -> str | None:
-        for truck in self.trucks.values():
+        for truck in (*self.trucks.values(), *self.retired_trucks.values()):
             if any(binding.cargo_id == cargo_id for binding in truck.bindings):
                 return truck.truck_id
         return None
@@ -429,7 +461,8 @@ class WorldEngine:
     def sync_roster(self) -> list[str]:
         """Привести живые машины к ``scenario.trucks``.
 
-        Новые появляются сразу. Лишняя свободная уходит сразу. Занятая остаётся до сброса:
+        Новые появляются сразу. Лишняя свободная уходит сразу, история сохраняется.
+        Незавершённая бронь удерживает машину до следующей синхронизации или сброса:
         её id возвращается, чтобы страница могла об этом сказать.
         """
         wanted = {spec.truck_id for spec in self.scenario.trucks}
@@ -437,13 +470,19 @@ class WorldEngine:
         for truck_id, truck in list(self.trucks.items()):
             if truck_id in wanted:
                 continue
-            if _truck_idle(truck):
+            if _truck_idle(truck, self.clock.now):
                 del self.trucks[truck_id]
-                self.store.delete_truck(self.run_id, truck_id)
+                self.retired_trucks[truck_id] = truck
+                start, _end = self.truck_periods[truck_id][-1]
+                self.truck_periods[truck_id][-1] = (start, self.clock.now)
             else:
                 pending.append(truck_id)
         for spec in self.scenario.trucks:
             if spec.truck_id in self.trucks:
+                continue
+            if spec.truck_id in self.retired_trucks:
+                self.trucks[spec.truck_id] = self.retired_trucks.pop(spec.truck_id)
+                self.truck_periods[spec.truck_id].append((self.clock.now, None))
                 continue
             city = start_city(self.scenario, spec, self.seed)
             truck = TruckRuntime(
@@ -453,6 +492,7 @@ class WorldEngine:
                 city_id=city.city_id,
             )
             self.trucks[spec.truck_id] = truck
+            self.truck_periods[spec.truck_id] = [(self.clock.now, None)]
             self._persist(truck)
         self.flush()
         return sorted(pending)
@@ -479,12 +519,12 @@ class WorldEngine:
         self.store.append_event(self.run_id, self._seq, self.clock.now, event_type, refs, payload)
 
 
-def _truck_idle(truck: TruckRuntime) -> bool:
+def _truck_idle(truck: TruckRuntime, now: datetime) -> bool:
     return (
         truck.state == "free"
         and truck.cargo_id is None
         and truck.hold_cargo_id is None
-        and not truck.bindings
+        and all(binding.end <= now for binding in truck.bindings)
     )
 
 

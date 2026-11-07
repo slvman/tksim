@@ -2,7 +2,6 @@
 
 import re
 
-import pytest
 from fastapi.testclient import TestClient
 
 from tksim.sim.runner import _money
@@ -13,7 +12,6 @@ DELIVERED = re.compile(
 )
 
 
-@pytest.mark.skip(reason="400 тиков UI: проверка круга раздувает прогон")
 def test_cargo_rows_name_cities(tmp_path):
     app = create_app(db_path=tmp_path / "route.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:

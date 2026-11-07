@@ -22,7 +22,8 @@ from tksim.agents.daily import (
     DEFAULT_TIMEOUT_S,
     DailyCallConfig,
 )
-from tksim.scenario import START_TRUCKS, Policy, Scenario, scenario_path
+from tksim.resources import runtime_dir
+from tksim.scenario import START_TRUCKS, Policy, Scenario
 
 JOURNAL_QUERY_LIMIT = 80
 JOURNAL_LIMIT = 100
@@ -49,7 +50,6 @@ class SystemSettings:
     carrier_per_day: float
     forwarder_per_day: float
     shared_per_day: float
-    home_origin_bias: float
     shared_min: int
     shared_max: int
     expire_days: int
@@ -85,7 +85,6 @@ class SystemSettings:
             carrier_per_day=cargo.carrier_per_day,
             forwarder_per_day=cargo.forwarder_per_day,
             shared_per_day=cargo.shared_per_day,
-            home_origin_bias=cargo.home_origin_bias,
             shared_min=cargo.shared_min,
             shared_max=cargo.shared_max,
             expire_days=cargo.expire_days,
@@ -186,10 +185,6 @@ class SystemSettings:
             shared_per_day=_positive_float(
                 _need(cargo, "shared_per_day", "Общих лотов в сутки"), "Общих лотов в сутки"
             ),
-            home_origin_bias=_positive_float(
-                _need(cargo, "home_origin_bias", "Вес домашнего города"),
-                "Вес домашнего города",
-            ),
             shared_min=shared_min,
             shared_max=shared_max,
             expire_days=_positive_int(_need(cargo, "expire_days", "Срок снятия, сутки"), "Срок снятия, сутки"),
@@ -257,7 +252,6 @@ class SystemSettings:
                 "carrier_per_day": self.carrier_per_day,
                 "forwarder_per_day": self.forwarder_per_day,
                 "shared_per_day": self.shared_per_day,
-                "home_origin_bias": self.home_origin_bias,
                 "shared_min": self.shared_min,
                 "shared_max": self.shared_max,
                 "expire_days": self.expire_days,
@@ -284,7 +278,7 @@ class SystemSettings:
 
 
 def system_settings_path() -> Path:
-    return scenario_path().with_name("system_settings.json")
+    return runtime_dir() / "system_settings.json"
 
 
 def load_system_settings(scenario: Scenario, path: Path) -> SystemSettings:
@@ -329,7 +323,6 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         carrier_per_day=settings.carrier_per_day,
         forwarder_per_day=settings.forwarder_per_day,
         shared_per_day=settings.shared_per_day,
-        home_origin_bias=settings.home_origin_bias,
         shared_min=settings.shared_min,
         shared_max=settings.shared_max,
         expire_days=settings.expire_days,
@@ -382,13 +375,13 @@ def _non_negative_int(value: Any, label: str) -> int:
 
 
 def _positive_float(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or float(value) <= 0:
         raise SettingsError(f"{label}: нужно число больше 0")
     return float(value)
 
 
 def _non_negative_float(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or float(value) < 0:
         raise SettingsError(f"{label}: нужно число от 0")
     return float(value)
 

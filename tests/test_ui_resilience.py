@@ -409,6 +409,9 @@ def test_pages_have_offline_banner_and_favicon(tmp_path):
 
 def test_city_tooltip_is_dark(tmp_path):
     chrome = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
+    mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if chrome is None and mac_chrome.is_file():
+        chrome = str(mac_chrome)
     if chrome is None:
         pytest.skip("нужен chrome")
     page = tmp_path / "tip.html"
