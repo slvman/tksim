@@ -99,6 +99,8 @@ const sandbox = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   journalEl: new Node_("ul"),
   dialogsEl: new Node_("ul"),
+  dialogSearch: { value: "" },
+  dialogStatus: { value: "" },
   clockTime: (value) => value,
   cityText: (text) => text,
   when: (value) => value,
@@ -112,7 +114,7 @@ function rowsScenario() {
   run("let journalRows = []; let dialogRows = []; const renderSigs = new Map();");
   run("const entityHref = (kind, id) => `/?${kind}=${encodeURIComponent(id)}`;");
   run("const samePageEntityClick = () => true;");
-  for (const name of ["unchanged", "replaceRows", "rowItem", "rowLink", "renderJournal", "renderDialogs"]) run(grab(name));
+  for (const name of ["unchanged", "replaceRows", "rowItem", "rowLink", "renderJournal", "visibleDialogs", "renderDialogs"]) run(grab(name));
   const journal = (rows) => {
     sandbox.rows = rows;
     run("journalRows = rows; renderJournal();");
@@ -126,7 +128,7 @@ function rowsScenario() {
   const buttons = items.map((li) => li.children.map((child) => [child.tag, child.type]));
   items[1].children[0].keydown("Enter");
   items[1].children[0].keydown(" ");
-  const dialogData = [{ id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1" }];
+  const dialogData = [{ id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1", status: "открыт", open: true }];
   sandbox.dialogData = dialogData;
   run("dialogRows = dialogData; renderDialogs();");
   const dialogLink = sandbox.dialogsEl.children[0].children[0];
