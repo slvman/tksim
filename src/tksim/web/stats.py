@@ -13,7 +13,6 @@ from typing import Any
 from tksim.ledger import daily_fixed_rub
 from tksim.sim.runner import WorldSim
 from tksim.world.clock import MSK
-from tksim.world.movement import work_between
 
 # Окно диаграммы парка с запасом: страница рисует 3 дня назад и 2 вперёд от своих часов.
 FLEET_BACK = timedelta(days=4)
@@ -172,14 +171,12 @@ def _ladder(sim: WorldSim) -> dict[str, int]:
 def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
     """Рейсы каждой машины в окне вокруг «сейчас» и её загрузка с начала прогона.
 
-    Загрузка считается как в сводке прогона: рабочее время под бронью к рабочему времени со старта.
-    Машина уже в городе погрузки выезжает в начале погрузки: arrive_pickup у неё раньше depart_at.
+    Загрузка — как в сводке прогона: рабочее время с грузом (погрузка — выгрузка) к рабочему времени
+    со старта; порожний подгон и простой — отдельными долями. Машина уже в городе погрузки выезжает
+    в начале погрузки: arrive_pickup у неё раньше depart_at.
     """
-    scenario = sim.engine.scenario
-    start = sim.engine.clock.start
     window_from = now - FLEET_BACK
     window_to = now + FLEET_AHEAD
-    span = work_between(start, now, day_start=scenario.day_start, day_end=scenario.day_end) if now > start else 0
     trips: dict[str, list[dict[str, Any]]] = {}
     for cargo_id, plan in sim.plans.items():
         cargo = sim.cargos.get(cargo_id)
@@ -206,12 +203,7 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
         )
     trucks: list[dict[str, Any]] = []
     for truck in sim.engine.trucks.values():
-        busy = 0
-        for binding in truck.bindings:
-            left = max(binding.start, start)
-            right = min(binding.end, now)
-            if right > left:
-                busy += work_between(left, right, day_start=scenario.day_start, day_end=scenario.day_end)
+        loaded_s, deadhead_s, truck_span = sim.truck_time(truck)
         rows = trips.get(truck.truck_id, [])
         rows.sort(key=lambda row: row["depart_at"])
         trucks.append(
@@ -220,7 +212,9 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
                 "company_id": truck.company_id,
                 "city": truck.city,
                 "state": truck.state,
-                "utilization_pct": 100.0 * busy / span if span > 0 else 0.0,
+                "utilization_pct": 100.0 * loaded_s / truck_span if truck_span > 0 else 0.0,
+                "deadhead_time_pct": 100.0 * deadhead_s / truck_span if truck_span > 0 else 0.0,
+                "idle_pct": 100.0 * (truck_span - loaded_s - deadhead_s) / truck_span if truck_span > 0 else 0.0,
                 "trips": rows,
             }
         )

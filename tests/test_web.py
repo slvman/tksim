@@ -90,10 +90,11 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert "data-company-mode" not in page.text
         assert "Компактно" not in page.text and "Подробно" not in page.text
         assert 'id="map-details"' not in page.text
-        assert 'id="side-grid"' not in page.text or True
         assert 'class="side-grid"' in page.text
-        assert 'id="panel-trips"' in page.text
-        assert 'id="panel-cargos"' in page.text
+        # На «Сейчас» нет списков рейсов и грузов; компании — отдельным блоком на всю ширину.
+        assert 'id="panel-trips"' not in page.text
+        assert 'id="panel-cargos"' not in page.text
+        assert 'id="panel-companies"' in page.text
         assert 'id="panel-journal"' in page.text
         assert 'id="panel-dialogs"' in page.text
         assert 'id="view-log"' in page.text
@@ -107,7 +108,9 @@ def test_state_lists_world(tmp_path, monkeypatch):
         js = client.get("/static/app.js").text
         assert "/company/" in js
         assert "dialogs_in" in js and "↓" in js
-        assert "open_cargos" in js and "active_trips" in js and "is-zero" in js
+        # Тело карточки компании собирает stats.js (показатели по роли).
+        cards_js = client.get("/static/stats.js").text
+        assert "open_cargos" in cards_js and "active_trips" in cards_js and "is-zero" in cards_js
         assert "showPane" not in js
         assert 'log: "#view-log"' in js
         assert "visibleDialogs" in js
@@ -759,30 +762,27 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert ".log-board" in css
         assert ".dialog-pulse" in css
         assert "aspect-ratio" in css
-        assert "0.58fr" in css
+        assert "grid-template-columns: auto minmax(420px, 1fr)" in css
         assert "leaflet-control-attribution" in css
         assert "background: var(--ink)" in css
-        assert "companiesBlockHeight" in js
-        assert "minmax(0, 1fr) auto auto" in css
-        # Список компаний без скролла: overflow hidden, не auto.
-        assert "#companies" in css
-        companies_css = css[css.index("#companies") : css.index("#companies") + 280]
+        assert "companiesBlockHeight" not in js
+        assert ".companies-panel" in css
+        companies_panel = css[css.index(".companies-panel {") : css.index(".companies-panel {") + 120]
+        assert "grid-column: 1 / -1" in companies_panel
+        # Карточки компаний сеткой без скролла: overflow hidden, не auto.
+        companies_css = css[css.index("#companies {") : css.index("#companies {") + 280]
+        assert "repeat(auto-fill" in companies_css
         assert "overflow: hidden" in companies_css
         assert "overflow: auto" not in companies_css
         js = client.get("/static/app.js").text
-        assert "card-earned" in js
-        assert "is-neg" in js
+        cards_js = client.get("/static/stats.js").text
+        assert "card-earned" in cards_js
+        assert "is-neg" in cards_js
         assert "заработано ${money" not in js
         assert "заработано ${" not in js
-        assert "tripExceptionNote" in js
-        assert "cargo-row" in js
-        assert "cargo-${stateKey}" in js or "cargo-" in js
-        # Панели рейсов/грузов: без «в рейсе»/«поиск»/дат в строке списка.
-        # Даты есть только в таблицах рейсов вкладки «Грузы и рейсы», не в списке «Рейсы» на «Сейчас».
+        # Списков «Рейсы» и «Грузы» на «Сейчас» больше нет.
+        assert "function renderTrips()" not in js and "function renderCargos()" not in js
         assert "label(trip.status)" not in js
-        trip_panel = js[js.index("function renderTrips()") : js.index("function renderCargos()")]
-        assert "when(trip.arrive_at)" not in trip_panel
-        assert "when(trip.unload_end)" not in trip_panel
         assert "погрузка ${windowText}" not in js
         assert "label(cargo.state)" not in js
         company_js = client.get("/static/company.js").text
@@ -1056,4 +1056,4 @@ def test_map_fit_leaves_room_for_city_labels(tmp_path):
     lock = body("function lockMapLimits(")
     assert "map.getBounds()" in lock and "map.setMaxBounds(limit)" in lock
     cities = body("function fitCities(")
-    assert "map.fitBounds" not in cities and cities.count("fitFrame(frame, cities)") == 2
+    assert "map.fitBounds" not in cities and cities.count("fitFrame(frame, cities)") == 1

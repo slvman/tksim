@@ -538,7 +538,8 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert '<ul id="trips-' not in page
         assert "<tfoot></tfoot>" in page
         assert "прибыль ожидается" in page and "прибыль заработана" in page
-        assert 'id="panel-trips"' in page and 'id="panel-cargos"' in page
+        # Списки «Рейсы» и «Грузы» на «Сейчас» убраны: рейсы и грузы — на этой вкладке.
+        assert 'id="panel-trips"' not in page and 'id="panel-cargos"' not in page
         assert "один груз" not in page
         assert "selectDash" in js
         assert 'entityHref("cargo"' in js

@@ -175,6 +175,20 @@ function meter(value, color) {
   return `<div class="meter" role="img" aria-label="${esc(pctText(value))}"><i style="width:${width.toFixed(1)}%;background:${color}"></i></div>`;
 }
 
+/** Время парка: с грузом, порожний подгон, простой — одна полоса. Загрузка — первая доля. */
+function timeShareBar(loaded, deadhead, color = CH.amber) {
+  const clamp = (v) => Math.max(0, Math.min(100, Number(v) || 0));
+  const a = clamp(loaded);
+  const b = Math.min(100 - a, clamp(deadhead));
+  const idle = Math.max(0, 100 - a - b);
+  const tip = `с грузом <b>${pctText(a)}</b> · порожний подгон ${pctText(b)} · простой ${pctText(idle)}<br><span class="t-mu">доли рабочего времени с начала прогона</span>`;
+  return `<div class="meter share-meter" role="img" aria-label="${esc(`с грузом ${pctText(a)}, подгон ${pctText(b)}, простой ${pctText(idle)}`)}" data-tip="${esc(tip)}"><i style="width:${a.toFixed(1)}%;background:${color}"></i><i class="is-deadhead" style="width:${b.toFixed(1)}%;--c:${color}"></i></div>`;
+}
+
+function timeShareText(trips) {
+  return `подгон ${pctText(trips.deadhead_time_pct)} · простой ${pctText(trips.idle_pct)}`;
+}
+
 /* ---------- плитки «Сейчас» ---------- */
 
 function fixedPerDayText() {
@@ -192,7 +206,7 @@ function renderKpis() {
   const trips = state.freight.trips || {};
   const totals = stats.days.map((_, i) => sum(stats.companies.map((row) => row.cum_rub[i])));
   const earned = sum(state.companies.map((company) => company.earned_rub));
-  if (unchanged("kpis", [stats.cargos, totals, earned, cargo, trips.utilization_pct, trips.empty_share_pct, trips.empty_km, trips.loaded_km, state.trucks.length])) return;
+  if (unchanged("kpis", [stats.cargos, totals, earned, cargo, trips.utilization_pct, trips.deadhead_time_pct, trips.idle_pct, trips.empty_share_pct, trips.empty_km, trips.loaded_km, state.trucks.length])) return;
   const today = stats.days.length - 1;
   const created = cargo.created || 0;
   const full = stats.cargos.created.slice(0, Math.max(1, today));
@@ -206,7 +220,7 @@ function renderKpis() {
     tile("Грузы в работе", absNum(cargo.open), sparkBars(stats.cargos.created, CH.amber, today), `появляется ~${f1(perDay).replace(".", ",")} в сутки · по дням`),
     tile("Доставлено", absNum(cargo.delivered), sparkBars(stats.cargos.delivered, CH.green, today), `${pctText(created ? (100 * (cargo.delivered || 0)) / created : 0)} созданных · по дням`),
     tile("Снято без перевозки", absNum(cargo.expired), meter(expiredPct, CH.red), `${pctText(expiredPct)} созданных: машину не нашли`, expiredPct >= 10 ? " is-bad" : ""),
-    tile("Загрузка парка", pctText(trips.utilization_pct), meter(trips.utilization_pct, CH.amber), `${state.trucks.length} машин · ${inWork} грузов в деле`),
+    tile("Загрузка парка", pctText(trips.utilization_pct), timeShareBar(trips.utilization_pct, trips.deadhead_time_pct), `с грузом · ${timeShareText(trips)} · ${state.trucks.length} машин, ${inWork} грузов в деле`),
     tile("Порожний пробег", pctText(trips.empty_share_pct), meter(trips.empty_share_pct, CH.slate), `${absNum(trips.empty_km)} из ${absNum(km)} км`),
     tile(`Итог ${state.companies.length} компаний`, rubText(earned), sparkLine(totals, earned < 0 ? CH.red : CH.green), fixedPerDayText(), earned < 0 ? " is-neg" : ""),
   ].join("");
@@ -289,7 +303,7 @@ function tripTiles(trips) {
     `<div class="kpi"><div class="kpi-l">${title}</div><div class="kpi-v">${value}</div><div class="kpi-viz">${viz}</div><div class="kpi-s">${sub}</div></div>`;
   const avg = (value) => (value == null ? "—" : absNum(value));
   return `<div class="ts-tiles">${[
-    tile("Загрузка парка", pctText(trips.utilization_pct), meter(trips.utilization_pct, CH.amber), "рабочее время под рейсами"),
+    tile("Загрузка парка", pctText(trips.utilization_pct), timeShareBar(trips.utilization_pct, trips.deadhead_time_pct), `время с грузом · ${timeShareText(trips)}`),
     tile(
       "Порожний пробег",
       pctText(trips.empty_share_pct, 1),
@@ -361,7 +375,7 @@ function tripCarrierTable(trips) {
         <th><i class="sw round" style="background:${color}"></i>${esc(row.id)}</th>
         <td class="num">${absNum(row.active)} · ${absNum(row.completed)}</td>
         <td data-tip="${esc(kmTip)}"><span class="ts-km"><i style="width:${loadedW.toFixed(1)}%;background:${color}"></i><i class="is-empty" style="width:${emptyW.toFixed(1)}%;--c:${color}"></i></span><span class="ts-km-n">${absNum(km)}</span><span class="t-mu">${pctText(row.empty_share_pct)}</span></td>
-        <td><span class="ts-util">${meter(row.utilization_pct, color)}</span><span class="ts-km-n">${pctText(row.utilization_pct)}</span></td>
+        <td><span class="ts-util">${timeShareBar(row.utilization_pct, row.deadhead_time_pct, color)}</span><span class="ts-km-n">${pctText(row.utilization_pct)}</span></td>
         <td class="num" data-tip="${esc(profitTip)}">${signedSpan(row.profit_rub, signedMoney(row.profit_rub))}</td>
         <td class="num">${marginText(row.margin_pct)}</td>
         <td class="num">${absNum(row.rounds)}</td>
@@ -437,6 +451,123 @@ function companyPlSig(company) {
   return [company.expected_rub, money ? money.margin_rub : null, money ? money.fixed_rub : null];
 }
 
+/* ---------- карточки компаний на «Сейчас» ---------- */
+
+function carrierRow(id) {
+  const rows = (state.freight && state.freight.trips && state.freight.trips.carriers) || [];
+  return rows.find((row) => row.id === id) || null;
+}
+
+/** Короткая сумма для тесной сетки: «−40 тыс ₽», «1,2 млн ₽». */
+function shortRub(value, sign = false) {
+  const n = Number(value) || 0;
+  const head = n < 0 ? "−" : sign && n > 0 ? "+" : "";
+  const a = Math.abs(n);
+  if (a >= 1e6) return `${head}${(a / 1e6).toFixed(1).replace(".", ",")} млн ₽`;
+  if (a >= 1e4) return `${head}${Math.round(a / 1e3)} тыс ₽`;
+  return `${head}${absNum(a)} ₽`;
+}
+
+function cardStat(label, value, tip = "", tone = "") {
+  const tipAttr = tip ? ` data-tip="${esc(tip)}"` : "";
+  return `<div class="cs${tone}"${tipAttr}><dt>${label}</dt><dd>${value}</dd></div>`;
+}
+
+function companyCardStats(company) {
+  const c = company.counts || {};
+  const money = companyMoney(company.id);
+  const expected = Number(company.expected_rub) || 0;
+  const expectedStat = cardStat(
+    "Ожидается",
+    expected ? signedSpan(expected, shortRub(expected, true)) : '<span class="t-mu">—</span>',
+    `прибыль по сделкам в работе: ${rubText(expected, true)}, признаётся при доставке`,
+  );
+  if (company.kind === "carrier") {
+    const row = carrierRow(company.id) || {};
+    const util = row.utilization_pct ?? 0;
+    const utilTip = `с грузом ${pctText(util)} · порожний подгон ${pctText(row.deadhead_time_pct)} · простой ${pctText(row.idle_pct)}<br><span class="t-mu">среднее по ${absNum(row.trucks || c.trucks)} машинам, рабочее время с начала прогона</span>`;
+    const km = (row.loaded_km || 0) + (row.empty_km || 0);
+    return [
+      cardStat("Загрузка", `${pctText(util)}${timeShareBar(util, row.deadhead_time_pct, company.color)}`, utilTip),
+      cardStat(
+        "Порожн.",
+        row.empty_share_pct == null ? "—" : pctText(row.empty_share_pct),
+        `порожний подгон ${absNum(row.empty_km)} из ${absNum(km)} км пробега`,
+      ),
+      cardStat(
+        "Маржа",
+        marginText(row.margin_pct),
+        `прибыль ${signedRubText(row.profit_rub)} к себестоимости ${rubText(row.cost_rub)} · завершённые рейсы и в деле`,
+        row.margin_pct != null && row.margin_pct < 0 ? " is-neg" : "",
+      ),
+      cardStat("Рейсы", `${absNum(row.active)} <small>· ${absNum(row.completed)}</small>`, "в деле · завершённые"),
+      cardStat("₽/км", row.rub_per_km == null ? "—" : absNum(row.rub_per_km), "выручка ТК на километр пробега, порожний включён"),
+      expectedStat,
+    ].join("");
+  }
+  const revenue = money ? money.revenue_rub : 0;
+  const margin = money && revenue > 0 ? (100 * money.margin_rub) / revenue : null;
+  return [
+    cardStat("Нераспр.", absNum(c.open_cargos), "свои живые грузы без сделки", c.open_cargos ? " is-warn" : ""),
+    cardStat("В работе", absNum(c.active_trips), "перевозки в исполнении"),
+    cardStat("Сделки", absNum(c.deals), "сделки с начала прогона"),
+    cardStat("Выручка", money ? shortRub(revenue) : "—", `признанная выручка доставленных грузов: ${rubText(revenue)}`),
+    cardStat(
+      "Маржа",
+      marginText(margin),
+      money ? `валовая маржа ${rubText(money.margin_rub)} к выручке` : "",
+      margin != null && margin < 0 ? " is-neg" : "",
+    ),
+    expectedStat,
+  ].join("");
+}
+
+/** Строка под показателями: то, чего нет в сетке. */
+function companyCardFoot(company) {
+  const c = company.counts || {};
+  const part = (value, text, hint) => `<span class="${value ? "" : "is-zero"}" title="${esc(hint)}"><b>${absNum(value)}</b> ${text}</span>`;
+  if (company.kind === "carrier") {
+    const row = carrierRow(company.id) || {};
+    return [
+      part(c.trucks, "машин", "машин в парке"),
+      part(c.free, "св.", "свободные машины сейчас"),
+      part(row.rounds, "кругов", "пары рейсов «в круг» с участием ТК"),
+      part(c.open_cargos, "предл.", "предложенные актуальные грузы"),
+    ].join("");
+  }
+  const money = companyMoney(company.id);
+  return [
+    part(c.cargos, "грузов видно", "живые грузы, которые видит экспедитор, включая общие"),
+    money ? `<span title="постоянные расходы с начала прогона · ${absNum(company.fixed_cost_rub_per_month)} ₽/мес">расходы <b>${shortRub(-money.fixed_rub)}</b></span>` : "",
+  ].join("");
+}
+
+function companyCardSpark(company) {
+  const row = companyMoney(company.id);
+  if (!row || !row.cum_rub || !row.cum_rub.length) return "";
+  const last = row.cum_rub[row.cum_rub.length - 1];
+  return sparkLine(row.cum_rub, last < 0 ? CH.red : CH.green);
+}
+
+/** Тело карточки компании: шапка, итог полосой, накопленный итог по дням и показатели по роли. */
+function companyCardHtml(company) {
+  const amount = Number(company.earned_rub) || 0;
+  const kind = company.kind === "carrier" ? "ТК" : "экспедитор";
+  const home = company.home && typeof cityName === "function" ? cityName(company.home) : company.home || "";
+  const earnedCls = `card-earned${amount < 0 ? " is-neg" : ""}${amount === 0 ? " is-zero" : ""}`;
+  return `<header>
+      <span class="card-name"><i class="swatch" style="background:${esc(company.color)}"></i>${esc(company.name)}<span class="card-kind">${esc(kind)}${home ? ` · ${esc(home)}` : ""}</span></span>
+      <span class="${earnedCls}">${esc(rubText(amount))}</span>
+    </header>
+    <div class="card-pl">${companyPlHtml(company)}</div>
+    <div class="card-spark" data-tip="${esc(`<b>${esc(company.name)}</b>: накопленный итог на конец дня`)}">${companyCardSpark(company)}</div>
+    <dl class="card-stats">${companyCardStats(company)}</dl>`;
+}
+
+function companyCardSig(company) {
+  return [companyPlSig(company), companyMoney(company.id), carrierRow(company.id)];
+}
+
 /* ---------- диаграмма парка ---------- */
 
 const fleetEl = document.querySelector("#fleet");
@@ -452,8 +583,16 @@ function fleetTripIds() {
   return uniqueIds(fleet.trucks.flatMap((truck) => truck.trips.map((trip) => trip.cargo_id)));
 }
 
-/** Высота строки машины: на невысоком экране «Парк» тоньше, спискам под ним остаётся место. */
+/** Высота строки машины: «Парк» заполняет свою панель по высоте; без размера панели — по высоте окна. */
 function fleetRowHeight() {
+  const trucks = (state && state.stats && state.stats.fleet && state.stats.fleet.trucks) || [];
+  const room = fleetEl ? fleetEl.clientHeight : 0;
+  if (room > 0 && trucks.length) {
+    const groups = new Set(trucks.map((truck) => truck.company_id)).size;
+    // 18 — шкала дат сверху, 4 + 15 — запас и метка «сейчас» снизу, 5 — зазор между ТК.
+    const fit = Math.floor((room - 18 - 19 - Math.max(0, groups - 1) * 5) / trucks.length);
+    return Math.max(9, Math.min(40, fit));
+  }
   const height = window.innerHeight || 900;
   if (height >= 880) return 13;
   return height >= 760 ? 11 : 9;
@@ -465,7 +604,7 @@ function fleetSvg(w, fleet, now) {
   const top = 18;
   const rowH = fleetRowHeight();
   const groupGap = rowH >= 13 ? 5 : 3;
-  const fontStyle = rowH >= 13 ? "" : ` style="font-size:${rowH - 0.5}px"`;
+  const fontStyle = rowH >= 13 ? (rowH >= 20 ? ' style="font-size:12px"' : "") : ` style="font-size:${rowH - 0.5}px"`;
   const labelW = 50;
   const utilW = 62;
   const carriers = state.companies.filter((company) => company.kind === "carrier").map((company) => company.id);
@@ -538,11 +677,17 @@ function fleetSvg(w, fleet, now) {
       s += `<g class="fleet-trip" data-trip="${esc(trip.cargo_id)}" data-tip="${esc(tip)}">${marks}</g>`;
     }
     const util = Math.max(0, Math.min(100, truck.utilization_pct || 0));
+    const dead = Math.max(0, Math.min(100 - util, truck.deadhead_time_pct || 0));
+    const idle = Math.max(0, 100 - util - dead);
     const bw = utilW - 30;
     const ux = w - utilW;
-    s += `<g data-tip="${esc(`<b>${esc(truck.id)}</b>: под рейсами ${pctText(util)} рабочего времени с начала прогона`)}">`;
-    s += `<rect x="${ux}" y="${f1(rowY + rowH * 0.3)}" width="${bw}" height="${f1(rowH * 0.4)}" rx="2" fill="${CH.track}"/>`;
-    s += `<rect x="${ux}" y="${f1(rowY + rowH * 0.3)}" width="${f1((bw * util) / 100)}" height="${f1(rowH * 0.4)}" rx="2" fill="${CH.amber}"/>`;
+    const barY = f1(rowY + rowH * 0.3);
+    const barH = f1(Math.min(rowH * 0.4, 10));
+    const utilTip = `<b>${esc(truck.id)}</b>: с грузом ${pctText(util)} рабочего времени с начала прогона<br>порожний подгон ${pctText(dead)} · простой ${pctText(idle)}`;
+    s += `<g data-tip="${esc(utilTip)}">`;
+    s += `<rect x="${ux}" y="${barY}" width="${bw}" height="${barH}" rx="2" fill="${CH.track}"/>`;
+    s += `<rect x="${f1(ux + (bw * util) / 100)}" y="${barY}" width="${f1((bw * dead) / 100)}" height="${barH}" fill="${hatch}"/>`;
+    s += `<rect x="${ux}" y="${barY}" width="${f1((bw * util) / 100)}" height="${barH}" rx="2" fill="${CH.amber}"/>`;
     s += `<text x="${w - 2}" y="${f1(rowY + rowH / 2 + 4)}" text-anchor="end" class="lb"${fontStyle}>${Math.round(util)}%</text></g>`;
   }
   s += `<text x="${w - 2}" y="${top - 6}" text-anchor="end" class="ax">загрузка</text>`;

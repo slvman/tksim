@@ -226,3 +226,21 @@ def test_chart_number_format(tmp_path: Path) -> None:
     assert payload["steps"] == [100000, 10, 1]
     assert payload["days"] == ["день", "дня", "дней", "день"]
     assert payload["label"] == "02.11"
+
+
+def test_utilization_counts_loaded_time_against_deadhead_and_idle(ran: WorldSim) -> None:
+    """Загрузка — время с грузом; подгон и простой — отдельные доли, вместе 100 %."""
+    fleet = build_stats(ran, ran.engine.clock.now)["fleet"]
+    for truck in fleet["trucks"]:
+        total = truck["utilization_pct"] + truck["deadhead_time_pct"] + truck["idle_pct"]
+        assert abs(total - 100.0) < 1e-6
+        assert truck["deadhead_time_pct"] >= 0.0 and truck["idle_pct"] >= 0.0
+    summary = ran.summary()
+    assert abs(summary.utilization + summary.deadhead_time_share + summary.idle_share - 1.0) < 1e-9
+    # Подгон был: загрузка меньше, чем доля времени под бронью (прежний счёт).
+    assert summary.deadhead_time_share > 0.0
+    loaded = deadhead = span = 0
+    for truck in ran.engine.trucks.values():
+        truck_loaded, truck_deadhead, truck_span = ran.truck_time(truck)
+        loaded, deadhead, span = loaded + truck_loaded, deadhead + truck_deadhead, span + truck_span
+    assert summary.utilization == loaded / span

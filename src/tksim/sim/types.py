@@ -177,4 +177,7 @@ class Summary:
     loaded_km: int
     empty_km: int
     empty_share: float
+    # Доли рабочего времени парка со старта: с грузом (загрузка), порожний подгон, простой. В сумме — 1.
     utilization: float
+    deadhead_time_share: float = 0.0
+    idle_share: float = 0.0
