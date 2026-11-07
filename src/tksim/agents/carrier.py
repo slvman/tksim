@@ -71,7 +71,7 @@ class CarrierAgent:
         self._memory_epoch: dict[str, int] = {}
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
         # новое предложение экспедитора или новая цена запускают проверку снова.
-        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime, datetime]] = {}
+        self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime]] = {}
         self._pair_context: dict[str, tuple[object, ...]] = {}
 
     def _own_and_shared(self) -> bool:
