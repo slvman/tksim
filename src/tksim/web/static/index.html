@@ -27,10 +27,12 @@
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
   <nav class="dash-tabs" aria-label="Разделы дашборда">
-    <button type="button" class="dash-tab is-on" id="tab-map" data-dash="map" role="tab" aria-controls="view-map" aria-selected="true">Карта</button>
+    <button type="button" class="dash-tab is-on" id="tab-map" data-dash="map" role="tab" aria-controls="view-map" aria-selected="true">Сейчас</button>
     <button type="button" class="dash-tab" id="tab-freight" data-dash="freight" role="tab" aria-controls="view-freight" aria-selected="false">Грузы и рейсы</button>
+    <button type="button" class="dash-tab" id="tab-report" data-dash="report" role="tab" aria-controls="view-report" aria-selected="false">Итоги</button>
   </nav>
   <main class="board" id="view-map" role="tabpanel" aria-labelledby="tab-map">
+    <section class="kpis" id="kpis" aria-label="Показатели прогона"></section>
     <section class="map-column">
       <div class="toolbar">
         <span>Карта</span>
@@ -42,6 +44,13 @@
       <div id="companies"></div>
     </section>
     <section class="side-grid">
+      <section class="panel wide" id="panel-fleet">
+        <div class="toolbar">
+          <h2>Парк</h2>
+          <span class="panel-note">3 дня назад — 2 дня вперёд · ночь затенена · штриховка — порожний подгон, светлее — погрузка и выгрузка · клик — карточка рейса</span>
+        </div>
+        <div id="fleet"></div>
+      </section>
       <section class="panel" id="panel-trips">
         <h2>Рейсы</h2>
         <ul id="trip-list"></ul>
@@ -83,7 +92,7 @@
   <main class="freight-board" id="view-freight" role="tabpanel" aria-labelledby="tab-freight" hidden>
     <section class="panel" id="panel-cargo-stats">
       <h2>Грузы</h2>
-      <div id="cargo-stats" class="stat-line"></div>
+      <div id="cargo-stats" class="funnel-box"></div>
       <h3>Направления</h3>
       <p class="freight-note">Доля — от грузов этого прогона. Вес и ожидаемая доля — месячная статистика направлений. Средняя ATI — ставка направленной пары из снимка. Средняя в прогоне — среднее ставок грузов этого прогона.</p>
       <div class="table-scroll">
@@ -142,6 +151,49 @@
       <ul id="trips-done"></ul>
     </section>
   </main>
+  <main class="report-board" id="view-report" role="tabpanel" aria-labelledby="tab-report" hidden>
+    <header class="report-head">
+      <h2>Итоги прогона</h2>
+      <span id="rep-range"></span>
+    </header>
+    <section class="panel span-8">
+      <h3>Накопленная прибыль компаний</h3>
+      <p class="chart-sub">₽ на конец дня. Пунктир — компания без единой сделки: только постоянные расходы.</p>
+      <div class="chart" id="rep-line"></div>
+      <div class="chart-legend" id="rep-line-legend"></div>
+    </section>
+    <section class="panel span-4">
+      <h3>Покрытие постоянных расходов</h3>
+      <p class="chart-sub">Полоса — валовая маржа сделок, белая метка — постоянные расходы с начала прогона.</p>
+      <div class="bullets" id="rep-coverage"></div>
+      <p class="insight" id="rep-coverage-note"></p>
+    </section>
+    <section class="panel span-7">
+      <h3>Направления: ставка прогона против ATI</h3>
+      <p class="chart-sub">10 самых частых направлений. Кольцо — средняя ATI, точка — средняя ставка грузов прогона.</p>
+      <div class="chart" id="rep-dirs"></div>
+      <p class="insight" id="rep-dirs-note"></p>
+    </section>
+    <section class="panel span-5">
+      <h3>Чем заканчиваются запросы ставки</h3>
+      <p class="chart-sub">Все опросы экспедиторов перевозчикам за прогон, по исходу.</p>
+      <div class="stack" id="rep-offers"></div>
+      <div class="chart-legend" id="rep-offers-legend"></div>
+      <p class="insight" id="rep-offers-note"></p>
+    </section>
+    <section class="panel span-4">
+      <h3>Согласия в парах</h3>
+      <p class="chart-sub">Строка — экспедитор, столбец — ТК. Доля запросов, на которые ТК ответило «готов».</p>
+      <div class="heat" id="rep-pairs"></div>
+    </section>
+    <section class="panel span-8">
+      <h3>Грузы по дням</h3>
+      <p class="chart-sub">Сколько появилось, доставлено и снято без перевозки. Последний день ещё идёт.</p>
+      <div class="chart" id="rep-days"></div>
+      <div class="chart-legend" id="rep-days-legend"></div>
+    </section>
+  </main>
+  <div id="chart-tip" role="tooltip" hidden></div>
   <dialog id="event-dialog">
     <header class="sheet-head">
       <div class="sheet-who">
@@ -206,6 +258,7 @@
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=7c21"></script>
-  <script src="/static/app.js?v=aedd"></script>
+  <script src="/static/stats.js?v=a1"></script>
+  <script src="/static/app.js?v=a1"></script>
 </body>
 </html>

@@ -1,0 +1,759 @@
+/**
+ * Графики главной страницы: плитки «Сейчас», состав грузов, диаграмма парка, итог в карточках компаний
+ * и вкладка «Итоги». Данные — блок stats снимка. Графики — SVG строкой, подсказки — по [data-tip].
+ */
+
+const DAY_MS = 86400000;
+const HOUR_MS = 3600000;
+const MSK_MS = 3 * HOUR_MS;
+const CH = {
+  text: "#e7eef4",
+  muted: "#8ea0b3",
+  grid: "#26333f",
+  zero: "#5d6f82",
+  track: "#243140",
+  panel: "#1a242f",
+  amber: "#f0b429",
+  green: "#55c48b",
+  blue: "#6cb0f0",
+  red: "#f07167",
+  slate: "#8796a8",
+  night: "rgba(0, 0, 0, 0.3)",
+};
+const CARGO_STAGES = [
+  ["new", "новые", "#5d6b7c"],
+  ["searching", "поиск", "#aab7c5"],
+  ["assigned", "назначены", "#f0b429"],
+  ["loading", "погрузка", "#c88f12"],
+  ["in_transit", "в пути", "#9ec5e8"],
+  ["delivered", "доставлены", "#55c48b"],
+  ["expired", "сняты", "#e45756"],
+];
+const OFFER_OUTCOMES = [
+  ["confirmed", "сделка", "#55c48b"],
+  ["low_rate", "низкая ставка", "#f0b429"],
+  ["no_truck", "нет машины", "#6cb0f0"],
+  ["late", "не успеть к погрузке", "#f07167"],
+  ["released", "снято", "#5d6b7c"],
+  ["open", "ещё идёт", "#aab7c5"],
+  ["other", "другое", "#3d4b5a"],
+];
+const HEAT_RAMP = ["#1f2b38", "#1f3d5c", "#235a87", "#2f75b0", "#4a93d4", "#7ab3ea"];
+
+/* ---------- форматирование ---------- */
+
+function esc(text) {
+  return String(text ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+}
+
+function absNum(value) {
+  return Math.round(Math.abs(Number(value) || 0)).toLocaleString("ru-RU");
+}
+
+/** «−144 897 ₽»; со sign — «+12 000 ₽». */
+function rubText(value, sign = false) {
+  const n = Number(value) || 0;
+  const head = n < 0 ? "−" : sign && n > 0 ? "+" : "";
+  return `${head}${absNum(n)} ₽`;
+}
+
+function pctText(value, digits = 0) {
+  const n = Number(value) || 0;
+  const body = Math.abs(n).toFixed(digits).replace(".", ",");
+  return `${n < 0 && Number(body.replace(",", ".")) !== 0 ? "−" : ""}${body} %`;
+}
+
+function signedPct(value, digits = 0) {
+  return `${value > 0 ? "+" : ""}${pctText(value, digits)}`;
+}
+
+/** Подпись оси: «−150 тыс». */
+function kRub(value) {
+  if (!value) return "0";
+  return `${value < 0 ? "−" : ""}${absNum(Math.abs(value) / 1000)} тыс`;
+}
+
+function dayLabel(iso) {
+  return `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
+}
+
+function f1(value) {
+  return (Math.round(value * 10) / 10).toString();
+}
+
+function sum(values) {
+  return values.reduce((total, value) => total + (Number(value) || 0), 0);
+}
+
+/** Шаг сетки 1–2–2,5–5 × 10ⁿ. */
+function niceStep(raw) {
+  if (!(raw > 0)) return 1;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  for (const mult of [1, 2, 2.5, 5, 10]) if (mult * power >= raw) return mult * power;
+  return 10 * power;
+}
+
+function companyColor(id) {
+  const company = typeof companyById !== "undefined" ? companyById.get(id) : null;
+  return company ? company.color : CH.slate;
+}
+
+function nowMs() {
+  return typeof simNowMs === "function" ? simNowMs() : Date.parse(state.clock.sim_now);
+}
+
+/* ---------- подсказки ---------- */
+
+const chartTip = document.querySelector("#chart-tip");
+
+function placeTip(event) {
+  if (!chartTip || chartTip.hidden) return;
+  const box = chartTip.getBoundingClientRect();
+  let x = event.clientX + 14;
+  let y = event.clientY + 14;
+  if (x + box.width > window.innerWidth - 8) x = event.clientX - box.width - 14;
+  if (y + box.height > window.innerHeight - 8) y = event.clientY - box.height - 14;
+  chartTip.style.left = `${Math.max(8, x)}px`;
+  chartTip.style.top = `${Math.max(8, y)}px`;
+}
+
+if (chartTip) {
+  document.addEventListener("mouseover", (event) => {
+    const host = event.target.closest && event.target.closest("[data-tip]");
+    if (!host) {
+      chartTip.hidden = true;
+      return;
+    }
+    chartTip.innerHTML = host.dataset.tip;
+    chartTip.hidden = false;
+    placeTip(event);
+  });
+  document.addEventListener("mousemove", placeTip);
+  document.addEventListener("scroll", () => (chartTip.hidden = true), true);
+}
+
+/* ---------- мини-графики ---------- */
+
+function sparkBars(values, color, todayIndex) {
+  const w = 140;
+  const h = 28;
+  const n = Math.max(values.length, 1);
+  const gap = n > 30 ? 1 : 2;
+  const bw = Math.max(1, (w - gap * (n - 1)) / n);
+  const max = Math.max(1, ...values);
+  const days = state.stats.days;
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="по дням">${values
+    .map((value, i) => {
+      const bh = Math.max(1.5, (value / max) * (h - 2));
+      const today = i === todayIndex;
+      const tip = `<b>${dayLabel(days[i])}${today ? " (сегодня)" : ""}</b>: ${value}`;
+      return `<rect x="${f1(i * (bw + gap))}" y="${f1(h - bh)}" width="${f1(bw)}" height="${f1(bh)}" rx="1.5" fill="${color}" opacity="${today ? 0.4 : 0.85}" data-tip="${esc(tip)}"/>`;
+    })
+    .join("")}</svg>`;
+}
+
+function sparkLine(values, color) {
+  const w = 140;
+  const h = 28;
+  const lo = Math.min(0, ...values);
+  const hi = Math.max(0, ...values);
+  const range = hi - lo || 1;
+  const n = values.length;
+  const X = (i) => (n === 1 ? w / 2 : 3 + (i * (w - 6)) / (n - 1));
+  const Y = (v) => 3 + ((hi - v) / range) * (h - 6);
+  const pts = values.map((v, i) => `${f1(X(i))},${f1(Y(v))}`).join(" L");
+  const zero = Y(0);
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="накопленный итог по дням">
+    <line x1="0" x2="${w}" y1="${f1(zero)}" y2="${f1(zero)}" stroke="${CH.zero}" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>
+    <path d="M${f1(X(0))},${f1(zero)} L${pts} L${f1(X(n - 1))},${f1(zero)} Z" fill="${color}" opacity=".18"/>
+    <path d="M${pts}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+  </svg>`;
+}
+
+function meter(value, color) {
+  const width = Math.max(0, Math.min(100, Number(value) || 0));
+  return `<div class="meter" role="img" aria-label="${esc(pctText(value))}"><i style="width:${width.toFixed(1)}%;background:${color}"></i></div>`;
+}
+
+/* ---------- плитки «Сейчас» ---------- */
+
+function fixedPerDayText() {
+  const monthly = new Set(state.companies.map((company) => company.fixed_cost_rub_per_month));
+  if (monthly.size !== 1) return "с постоянными расходами";
+  const [value] = monthly;
+  return value > 0 ? `постоянные ~${absNum(value / 30)} ₽/сут у каждой` : "без постоянных расходов";
+}
+
+function renderKpis() {
+  const box = document.querySelector("#kpis");
+  if (!box || !state.stats || !state.freight) return;
+  const stats = state.stats;
+  const cargo = state.freight.cargos || {};
+  const trips = state.freight.trips || {};
+  const totals = stats.days.map((_, i) => sum(stats.companies.map((row) => row.cum_rub[i])));
+  const earned = sum(state.companies.map((company) => company.earned_rub));
+  if (unchanged("kpis", [stats.cargos, totals, earned, cargo, trips.utilization_pct, trips.empty_share_pct, trips.empty_km, trips.loaded_km, state.trucks.length])) return;
+  const today = stats.days.length - 1;
+  const created = cargo.created || 0;
+  const full = stats.cargos.created.slice(0, Math.max(1, today));
+  const perDay = sum(full) / full.length;
+  const expiredPct = created ? (100 * (cargo.expired || 0)) / created : 0;
+  const inWork = (cargo.assigned || 0) + (cargo.loading || 0) + (cargo.in_transit || 0);
+  const km = (trips.empty_km || 0) + (trips.loaded_km || 0);
+  const tile = (title, value, viz, sub, extra = "") =>
+    `<div class="kpi${extra}"><div class="kpi-l">${title}</div><div class="kpi-v">${value}</div><div class="kpi-viz">${viz}</div><div class="kpi-s">${sub}</div></div>`;
+  box.innerHTML = [
+    tile("Грузы в работе", absNum(cargo.open), sparkBars(stats.cargos.created, CH.amber, today), `появляется ~${f1(perDay).replace(".", ",")} в сутки · по дням`),
+    tile("Доставлено", absNum(cargo.delivered), sparkBars(stats.cargos.delivered, CH.green, today), `${pctText(created ? (100 * (cargo.delivered || 0)) / created : 0)} созданных · по дням`),
+    tile("Снято без перевозки", absNum(cargo.expired), meter(expiredPct, CH.red), `${pctText(expiredPct)} созданных: машину не нашли`, expiredPct >= 10 ? " is-bad" : ""),
+    tile("Загрузка парка", pctText(trips.utilization_pct), meter(trips.utilization_pct, CH.amber), `${state.trucks.length} машин · ${inWork} грузов в деле`),
+    tile("Порожний пробег", pctText(trips.empty_share_pct), meter(trips.empty_share_pct, CH.slate), `${absNum(trips.empty_km)} из ${absNum(km)} км`),
+    tile(`Итог ${state.companies.length} компаний`, rubText(earned), sparkLine(totals, earned < 0 ? CH.red : CH.green), fixedPerDayText(), earned < 0 ? " is-neg" : ""),
+  ].join("");
+}
+
+/* ---------- состав грузов (вкладка «Грузы и рейсы») ---------- */
+
+function renderCargoFunnel(cargo) {
+  const box = document.querySelector("#cargo-stats");
+  if (!box) return;
+  if (unchanged("cargo-funnel", cargo)) return;
+  const created = cargo.created || 0;
+  const bar = CARGO_STAGES.map(([key, name, color]) => {
+    const count = cargo[key] || 0;
+    if (!count) return "";
+    const tip = `<b>${name}</b>: ${count} (${pctText((100 * count) / (created || 1))})`;
+    return `<i style="flex:${count} 0 0;background:${color}" data-tip="${esc(tip)}"></i>`;
+  }).join("");
+  const legend = CARGO_STAGES.map(
+    ([key, name, color]) => `<span class="${cargo[key] ? "" : "is-zero"}"><i class="sw" style="background:${color}"></i>${name} <b>${cargo[key] || 0}</b></span>`,
+  ).join("");
+  box.innerHTML = `
+    <div class="funnel-head">всего <b>${created}</b> · живые <b>${cargo.open || 0}</b> · со ставкой <b>${cargo.with_rate || 0}</b> · без ставки <b>${cargo.without_rate || 0}</b> · общие <b>${cargo.shared || 0}</b></div>
+    <div class="funnel" role="img" aria-label="Грузы по состояниям">${bar || '<i class="funnel-empty"></i>'}</div>
+    <div class="funnel-legend">${legend}</div>`;
+}
+
+/* ---------- итог в карточке компании ---------- */
+
+function companyMoney(id) {
+  return (state.stats && state.stats.companies.find((row) => row.id === id)) || null;
+}
+
+/** Общая шкала карточек: от самого глубокого минуса до самого большого плюса с ожидаемым. */
+function plScale() {
+  const ends = state.companies.flatMap((company) => {
+    const earned = Number(company.earned_rub) || 0;
+    return [earned, earned + (Number(company.expected_rub) || 0)];
+  });
+  const lo = Math.min(0, ...ends);
+  const hi = Math.max(0, ...ends);
+  const range = hi - lo || 1;
+  return (value) => ((value - lo) / range) * 100;
+}
+
+function companyPlHtml(company) {
+  const pos = plScale();
+  const earned = Number(company.earned_rub) || 0;
+  const expected = Number(company.expected_rub) || 0;
+  const money = companyMoney(company.id);
+  const coverage = money && money.fixed_rub > 0 ? (100 * money.margin_rub) / money.fixed_rub : null;
+  const lines = [`<b>${esc(company.name)}</b>`];
+  if (money) {
+    lines.push(`выручка ${rubText(money.revenue_rub)}`, `себестоимость ${rubText(-money.cost_rub)}`, `постоянные ${rubText(-money.fixed_rub)}`);
+  }
+  lines.push(`<b>итог ${rubText(earned)}</b>`, expected ? `ожидается ещё ${rubText(expected, true)}` : "ожидаемых сделок нет");
+  if (coverage !== null) lines.push(`маржа покрывает ${pctText(Math.max(coverage, 0))} постоянных`);
+  const zero = pos(0);
+  const left = Math.min(pos(earned), zero);
+  const bar = `<i class="pl-earn${earned < 0 ? " is-neg" : ""}" style="left:${left.toFixed(1)}%;width:${Math.abs(pos(earned) - zero).toFixed(1)}%"></i>`;
+  const tail = expected
+    ? `<i class="pl-exp" style="left:${Math.min(pos(earned), pos(earned + expected)).toFixed(1)}%;width:${Math.abs(pos(earned + expected) - pos(earned)).toFixed(1)}%"></i>`
+    : "";
+  const tone = coverage === null ? "" : coverage >= 100 ? " is-good" : coverage > 0 ? "" : " is-neg";
+  const cov = coverage === null ? "—" : pctText(coverage);
+  const track = `<span class="pl-track" data-tip="${esc(lines.join("<br>"))}">${bar}${tail}<i class="pl-zero" style="left:${zero.toFixed(1)}%"></i></span>`;
+  return `${track}<span class="pl-cov${tone}" title="Покрытие постоянных расходов маржой">${cov}</span>`;
+}
+
+function companyPlSig(company) {
+  const money = companyMoney(company.id);
+  return [company.expected_rub, money ? money.margin_rub : null, money ? money.fixed_rub : null];
+}
+
+/* ---------- диаграмма парка ---------- */
+
+const fleetEl = document.querySelector("#fleet");
+
+function mskMidnight(ms) {
+  const t = new Date(ms + MSK_MS);
+  return Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()) - MSK_MS;
+}
+
+function fleetTripIds() {
+  const fleet = state && state.stats && state.stats.fleet;
+  if (!fleet) return [];
+  return uniqueIds(fleet.trucks.flatMap((truck) => truck.trips.map((trip) => trip.cargo_id)));
+}
+
+/** Высота строки машины: на невысоком экране «Парк» тоньше, спискам под ним остаётся место. */
+function fleetRowHeight() {
+  const height = window.innerHeight || 900;
+  if (height >= 880) return 13;
+  return height >= 760 ? 11 : 9;
+}
+
+function fleetSvg(w, fleet, now) {
+  const from = now - 3 * DAY_MS;
+  const to = now + 2 * DAY_MS;
+  const top = 18;
+  const rowH = fleetRowHeight();
+  const groupGap = rowH >= 13 ? 5 : 3;
+  const fontStyle = rowH >= 13 ? "" : ` style="font-size:${rowH - 0.5}px"`;
+  const labelW = 50;
+  const utilW = 62;
+  const carriers = state.companies.filter((company) => company.kind === "carrier").map((company) => company.id);
+  const order = new Map(carriers.map((id, i) => [id, i]));
+  const trucks = [...fleet.trucks].sort((a, b) => (order.get(a.company_id) ?? 99) - (order.get(b.company_id) ?? 99));
+  const rows = [];
+  let y = top;
+  let prev = null;
+  for (const truck of trucks) {
+    if (prev !== null && prev !== truck.company_id) y += groupGap;
+    rows.push({ truck, y });
+    y += rowH;
+    prev = truck.company_id;
+  }
+  const h = y + 4;
+  const x0 = labelW;
+  const x1 = w - utilW - 8;
+  const X = (t) => x0 + ((t - from) / (to - from)) * (x1 - x0);
+  const startSec = typeof dayStartSec === "number" ? dayStartSec : 8 * 3600;
+  const endSec = typeof dayEndSec === "number" ? dayEndSec : 18 * 3600;
+  const colors = [...new Set(trucks.map((truck) => truck.company_id))];
+  let s = `<defs>${colors
+    .map(
+      (id, i) =>
+        `<pattern id="fleet-h${i}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="${companyColor(id)}" opacity=".22"/><rect width="2" height="5" fill="${companyColor(id)}"/></pattern>`,
+    )
+    .join("")}</defs>`;
+  for (let d = mskMidnight(from) - DAY_MS; d < to; d += DAY_MS) {
+    const a = Math.max(from, d + endSec * 1000);
+    const b = Math.min(to, d + DAY_MS + startSec * 1000);
+    if (b > a) s += `<rect x="${f1(X(a))}" y="${top - 4}" width="${f1(X(b) - X(a))}" height="${f1(h - top + 4)}" fill="${CH.night}"/>`;
+    const mid = d + ((startSec + endSec) / 2) * 1000;
+    if (mid > from && mid < to) s += `<text x="${f1(X(mid))}" y="${top - 6}" text-anchor="middle" class="ax">${day(new Date(mid).toISOString())}</text>`;
+  }
+  for (const { truck, y: rowY } of rows) {
+    const color = companyColor(truck.company_id);
+    const hatch = `url(#fleet-h${colors.indexOf(truck.company_id)})`;
+    s += `<text x="${x0 - 6}" y="${f1(rowY + rowH / 2 + 4)}" text-anchor="end" class="lb"${fontStyle}>${esc(truck.id)}</text>`;
+    s += `<rect x="${x0}" y="${f1(rowY + rowH * 0.2)}" width="${f1(x1 - x0)}" height="${f1(rowH * 0.6)}" rx="2" fill="${CH.track}"/>`;
+    for (const trip of truck.trips) {
+      const depart = Date.parse(trip.depart_at);
+      const pickup = Date.parse(trip.arrive_pickup);
+      // Машина уже в городе погрузки: выезд = начало погрузки, подгона нет, ожидание до выезда не рисуем.
+      const deadhead = trip.from_city !== trip.origin;
+      const parts = [
+        [depart, deadhead ? pickup : depart, "empty"],
+        [Math.max(pickup, depart), Date.parse(trip.load_end), "hold"],
+        [Date.parse(trip.load_end), Date.parse(trip.arrive_dest), "move"],
+        [Date.parse(trip.arrive_dest), Date.parse(trip.unload_end), "hold"],
+      ];
+      const future = depart > now;
+      let marks = "";
+      for (const [a0, b0, kind] of parts) {
+        const a = Math.max(a0, from);
+        const b = Math.min(b0, to);
+        if (b <= a) continue;
+        const fill = kind === "empty" ? hatch : color;
+        const opacity = (kind === "hold" ? 0.45 : 1) * (future ? 0.55 : 1);
+        marks += `<rect x="${f1(X(a))}" y="${f1(rowY + rowH * 0.12)}" width="${f1(Math.max(1, X(b) - X(a)))}" height="${f1(rowH * 0.76)}" rx="2" fill="${fill}" opacity="${opacity}"/>`;
+      }
+      if (!marks) continue;
+      const tip = [
+        `<b>${esc(truck.id)} · ${esc(trip.cargo_id)}</b>`,
+        `${esc(cityName(trip.origin))} → ${esc(cityName(trip.dest))}`,
+        `<span class="t-mu">порожний</span> ${absNum(trip.deadhead_km)} км · <span class="t-mu">гружёный</span> ${absNum(trip.loaded_km)} км`,
+        `<span class="t-mu">выезд</span> ${when(trip.depart_at)} · <span class="t-mu">погрузка</span> ${when(trip.load_start)}`,
+        `<span class="t-mu">выгрузка до</span> ${when(trip.unload_end)} · ${esc(label(trip.state))}`,
+        future ? '<span class="t-mu">запланирован · клик — карточка рейса</span>' : '<span class="t-mu">клик — карточка рейса</span>',
+      ].join("<br>");
+      s += `<g class="fleet-trip" data-trip="${esc(trip.cargo_id)}" data-tip="${esc(tip)}">${marks}</g>`;
+    }
+    const util = Math.max(0, Math.min(100, truck.utilization_pct || 0));
+    const bw = utilW - 30;
+    const ux = w - utilW;
+    s += `<g data-tip="${esc(`<b>${esc(truck.id)}</b>: под рейсами ${pctText(util)} рабочего времени с начала прогона`)}">`;
+    s += `<rect x="${ux}" y="${f1(rowY + rowH * 0.3)}" width="${bw}" height="${f1(rowH * 0.4)}" rx="2" fill="${CH.track}"/>`;
+    s += `<rect x="${ux}" y="${f1(rowY + rowH * 0.3)}" width="${f1((bw * util) / 100)}" height="${f1(rowH * 0.4)}" rx="2" fill="${CH.amber}"/>`;
+    s += `<text x="${w - 2}" y="${f1(rowY + rowH / 2 + 4)}" text-anchor="end" class="lb"${fontStyle}>${Math.round(util)}%</text></g>`;
+  }
+  s += `<text x="${w - 2}" y="${top - 6}" text-anchor="end" class="ax">загрузка</text>`;
+  const xn = X(now);
+  s += `<line x1="${f1(xn)}" x2="${f1(xn)}" y1="${top - 4}" y2="${h}" stroke="${CH.amber}" stroke-width="2"/>`;
+  const stamp = when(new Date(now).toISOString()).slice(-5);
+  s += `<rect x="${f1(xn - 21)}" y="${h}" width="42" height="14" rx="3" fill="${CH.amber}"/><text x="${f1(xn)}" y="${h + 10.5}" text-anchor="middle" class="now">${stamp}</text>`;
+  return `<svg width="${w}" height="${h + 15}" viewBox="0 0 ${w} ${h + 15}" role="img" aria-label="Рейсы машин на шкале времени">${s}</svg>`;
+}
+
+function renderFleet() {
+  if (!fleetEl || !state.stats) return;
+  const width = Math.floor(fleetEl.clientWidth);
+  if (width <= 0) return;
+  const now = nowMs();
+  if (unchanged("fleet", [state.stats.fleet, Math.round(now / 300000), width, fleetRowHeight(), dayStartSec, dayEndSec])) return;
+  fleetEl.innerHTML = state.stats.fleet.trucks.length ? fleetSvg(width, state.stats.fleet, now) : '<p class="freight-empty">Машин нет</p>';
+}
+
+if (fleetEl) {
+  fleetEl.addEventListener("click", (event) => {
+    const hit = event.target.closest("[data-trip]");
+    if (!hit || typeof openTrip !== "function") return;
+    openTrip(hit.dataset.trip, { getIds: fleetTripIds });
+  });
+}
+
+/* ---------- вкладка «Итоги» ---------- */
+
+const reportEl = document.querySelector("#view-report");
+
+function legendHtml(items) {
+  return items
+    .map(([name, color, kind]) =>
+      kind === "line"
+        ? `<span><i class="ln" style="border-color:${color}"></i>${esc(name)}</span>`
+        : kind === "dash"
+          ? `<span><i class="ln dash" style="border-color:${color}"></i>${esc(name)}</span>`
+          : `<span><i class="sw" style="background:${color}"></i>${esc(name)}</span>`,
+    )
+    .join("");
+}
+
+function profitLineSvg(w, stats) {
+  const h = 260;
+  const L = 60;
+  const R = 112;
+  const T = 10;
+  const B = 24;
+  const days = stats.days;
+  const n = days.length;
+  const rows = stats.companies;
+  const ref = stats.fixed_ref_rub || [];
+  const values = rows.flatMap((row) => row.cum_rub).concat(ref);
+  const lo = Math.min(0, ...values);
+  const hi = Math.max(0, ...values);
+  const step = niceStep((hi - lo) / 6);
+  const ylo = Math.floor(lo / step) * step;
+  const yhi = Math.ceil(hi / step) * step || step;
+  const X = (i) => (n === 1 ? (L + w - R) / 2 : L + (i * (w - L - R)) / (n - 1));
+  const Y = (v) => T + ((yhi - v) / (yhi - ylo || 1)) * (h - T - B);
+  let s = "";
+  for (let v = ylo; v <= yhi + 1; v += step) {
+    s += `<line x1="${L}" x2="${w - R}" y1="${f1(Y(v))}" y2="${f1(Y(v))}" stroke="${v === 0 ? CH.zero : CH.grid}"/>`;
+    s += `<text x="${L - 8}" y="${f1(Y(v) + 4)}" text-anchor="end" class="ax">${kRub(v)}</text>`;
+  }
+  const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor((w - L - R) / 46))));
+  days.forEach((iso, i) => {
+    if (i % every === 0 || i === n - 1) s += `<text x="${f1(X(i))}" y="${h - 6}" text-anchor="middle" class="ax">${dayLabel(iso)}</text>`;
+  });
+  if (ref.length) s += `<path d="M${ref.map((v, i) => `${f1(X(i))},${f1(Y(v))}`).join(" L")}" fill="none" stroke="${CH.slate}" stroke-width="1.5" stroke-dasharray="4 4"/>`;
+  for (const row of rows) {
+    const color = companyColor(row.id);
+    s += `<path d="M${row.cum_rub.map((v, i) => `${f1(X(i))},${f1(Y(v))}`).join(" L")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+    s += `<circle cx="${f1(X(n - 1))}" cy="${f1(Y(row.cum_rub[n - 1]))}" r="3.5" fill="${color}" stroke="${CH.panel}" stroke-width="1.5"/>`;
+  }
+  const ends = rows.map((row) => ({ id: row.id, value: row.cum_rub[n - 1], y: Y(row.cum_rub[n - 1]) })).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i += 1) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+  const overflow = ends.length ? ends[ends.length - 1].y - (h - B) : 0;
+  if (overflow > 0) for (const end of ends) end.y -= overflow;
+  for (const end of ends) {
+    s += `<text x="${w - R + 8}" y="${f1(end.y + 4)}" class="lb"><tspan font-weight="600">${esc(end.id)}</tspan> <tspan class="mu">${kRub(end.value)}</tspan></text>`;
+  }
+  days.forEach((iso, i) => {
+    const a = n === 1 ? L : i === 0 ? L : (X(i - 1) + X(i)) / 2;
+    const b = n === 1 ? w - R : i === n - 1 ? w - R : (X(i) + X(i + 1)) / 2;
+    const lines = [...rows]
+      .sort((p, q) => q.cum_rub[i] - p.cum_rub[i])
+      .map((row) => `<span style="color:${companyColor(row.id)}">●</span> ${esc(row.id)} ${rubText(row.cum_rub[i])}`);
+    if (ref.length) lines.push(`<span class="t-mu">только постоянные ${rubText(ref[i])}</span>`);
+    const tip = `<b>${dayLabel(iso)}${i === n - 1 ? " (сегодня)" : ""}</b><br>${lines.join("<br>")}`;
+    s += `<g class="hov" data-tip="${esc(tip)}"><rect x="${f1(a)}" y="${T}" width="${f1(Math.max(1, b - a))}" height="${h - T - B}" fill="transparent"/><line x1="${f1(X(i))}" x2="${f1(X(i))}" y1="${T}" y2="${h - B}"/></g>`;
+  });
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Накопленная прибыль компаний по дням">${s}</svg>`;
+}
+
+function coverageHtml(stats) {
+  const rows = stats.companies.map((row) => ({ ...row, cov: row.fixed_rub > 0 ? (100 * row.margin_rub) / row.fixed_rub : null }));
+  rows.sort((a, b) => (b.cov ?? -Infinity) - (a.cov ?? -Infinity));
+  const lo = Math.min(0, ...rows.map((row) => row.margin_rub));
+  const hi = Math.max(1, ...rows.map((row) => Math.max(row.margin_rub, row.fixed_rub))) * 1.08;
+  const pos = (v) => ((v - lo) / (hi - lo)) * 100;
+  const html = rows
+    .map((row) => {
+      const m = row.margin_rub;
+      const left = m >= 0 ? pos(0) : pos(m);
+      const width = Math.abs(pos(m) - pos(0));
+      const tip = `<b>${esc(row.id)}</b><br>выручка ${rubText(row.revenue_rub)}<br>себестоимость ${rubText(-row.cost_rub)}<br>валовая маржа <b>${rubText(m)}</b><br>постоянные с начала прогона ${rubText(row.fixed_rub)}`;
+      return `<span class="nm"><i class="sw round" style="background:${companyColor(row.id)}"></i>${esc(row.id)}</span>
+        <span class="trk" data-tip="${esc(tip)}"><i class="z" style="left:${pos(0).toFixed(2)}%"></i><i class="m${m < 0 ? " is-neg" : ""}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></i>${row.fixed_rub > 0 ? `<i class="tgt" style="left:${pos(row.fixed_rub).toFixed(2)}%"></i>` : ""}</span>
+        <span class="v${row.cov !== null && row.cov < 0 ? " is-neg" : ""}">${row.cov === null ? "—" : pctText(row.cov)}</span>`;
+    })
+    .join("");
+  const best = rows.find((row) => row.cov !== null);
+  const worst = [...rows].reverse().find((row) => row.cov !== null);
+  let note = "";
+  if (best && worst && best !== worst) {
+    note = `Лучше всех <b>${esc(best.id)}</b>: маржа покрывает <b>${pctText(Math.max(best.cov, 0))}</b> постоянных.`;
+    note +=
+      worst.margin_rub < 0
+        ? ` У <b>${esc(worst.id)}</b> маржа отрицательная: рейсы убыточны ещё до постоянных расходов.`
+        : ` Хуже всех <b>${esc(worst.id)}</b>: <b>${pctText(worst.cov)}</b>.`;
+  }
+  return { html, note };
+}
+
+function directionsSvg(w, rows) {
+  const top = rows.slice(0, 10);
+  const rowH = 26;
+  const L = Math.min(210, Math.max(150, w * 0.3));
+  const R = 96;
+  const T = 22;
+  const h = T + top.length * rowH + 6;
+  const values = top.flatMap((row) => [row.avg_rub, row.ati_avg_rub]).filter((v) => v != null);
+  const step = niceStep(Math.max(1, ...values) / 4);
+  const hi = Math.ceil(Math.max(1, ...values) / step) * step;
+  const X = (v) => L + (v / hi) * (w - L - R);
+  let s = "";
+  for (let v = 0; v <= hi + 1; v += step) {
+    s += `<line x1="${f1(X(v))}" x2="${f1(X(v))}" y1="${T - 6}" y2="${h - 4}" stroke="${CH.grid}"/>`;
+    s += `<text x="${f1(X(v))}" y="${T - 10}" text-anchor="middle" class="ax">${kRub(v)}</text>`;
+  }
+  s += `<text x="${w - 36}" y="${T - 10}" text-anchor="end" class="ax">к ATI</text><text x="${w - 2}" y="${T - 10}" text-anchor="end" class="ax">гр.</text>`;
+  top.forEach((row, i) => {
+    const y = T + i * rowH + rowH / 2;
+    const name = `${cityName(row.origin)} → ${cityName(row.dest)}`;
+    const both = row.avg_rub != null && row.ati_avg_rub != null && row.ati_avg_rub > 0;
+    const delta = both ? ((row.avg_rub - row.ati_avg_rub) / row.ati_avg_rub) * 100 : null;
+    const tone = delta === null ? CH.slate : delta >= 0 ? CH.blue : CH.red;
+    const tip = [
+      `<b>${esc(name)}</b>`,
+      `грузов ${row.count} (${pctText(row.share_pct, 1)}; ожидалось ${pctText(row.weight_pct, 1)})`,
+      `средняя в прогоне ${row.avg_rub == null ? "—" : rubText(row.avg_rub)}${row.samples === 1 ? ", один груз" : ""}`,
+      `средняя ATI ${row.ati_avg_rub == null ? "нет данных ATI" : rubText(row.ati_avg_rub)}`,
+      delta === null ? "" : `разница ${signedPct(delta, 1)}`,
+    ]
+      .filter(Boolean)
+      .join("<br>");
+    s += `<g data-tip="${esc(tip)}"><rect x="0" y="${f1(y - rowH / 2)}" width="${w}" height="${rowH}" fill="transparent"/>`;
+    s += `<text x="${f1(L - 12)}" y="${f1(y + 4)}" text-anchor="end" class="lb">${esc(name)}</text>`;
+    if (both) s += `<line x1="${f1(X(Math.min(row.avg_rub, row.ati_avg_rub)))}" x2="${f1(X(Math.max(row.avg_rub, row.ati_avg_rub)))}" y1="${y}" y2="${y}" stroke="${tone}" stroke-width="3" stroke-opacity=".4"/>`;
+    if (row.ati_avg_rub != null) s += `<circle cx="${f1(X(row.ati_avg_rub))}" cy="${y}" r="5.5" fill="${CH.panel}" stroke="${CH.muted}" stroke-width="1.8"/>`;
+    if (row.avg_rub != null) s += `<circle cx="${f1(X(row.avg_rub))}" cy="${y}" r="5" fill="${tone}"/>`;
+    s += `<text x="${w - 36}" y="${f1(y + 4)}" text-anchor="end" class="lb" style="fill:${tone};font-weight:600">${delta === null ? "—" : signedPct(delta)}</text>`;
+    s += `<text x="${w - 2}" y="${f1(y + 4)}" text-anchor="end" class="lb mu">${row.count}</text></g>`;
+  });
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Ставка прогона против средней ATI по направлениям">${s}</svg>`;
+}
+
+function directionsNote() {
+  const live = (state.freight && state.freight.live) || [];
+  const deltas = live.map((row) => row.vs_avg_pct).filter((value) => typeof value === "number");
+  const ladder = state.stats.ladder || { live: 0, at_ceiling: 0 };
+  const parts = [];
+  if (deltas.length) parts.push(`Живые грузы со ставкой: в среднем <b>${signedPct(sum(deltas) / deltas.length)}</b> к ATI по ${deltas.length}.`);
+  if (ladder.live) parts.push(`На потолке лестницы (+40 % к ATI) уже <b>${ladder.at_ceiling} из ${ladder.live}</b>: ставку поднимать некуда, а машины нет.`);
+  return parts.join(" ");
+}
+
+function offerBucket(key) {
+  return OFFER_OUTCOMES.some(([known]) => known === key) ? key : "other";
+}
+
+function offersHtml(stats) {
+  const forwarders = state.companies.filter((company) => company.kind === "forwarder").map((company) => company.id);
+  const totals = {};
+  let all = 0;
+  const rows = forwarders
+    .map((id) => {
+      const raw = stats.offers[id] || {};
+      const buckets = {};
+      const other = [];
+      for (const [key, count] of Object.entries(raw)) {
+        const bucket = offerBucket(key);
+        buckets[bucket] = (buckets[bucket] || 0) + count;
+        totals[bucket] = (totals[bucket] || 0) + count;
+        if (bucket === "other") other.push(`${label(key)} ${count}`);
+      }
+      const total = sum(Object.values(buckets));
+      all += total;
+      const segs = OFFER_OUTCOMES.map(([key, name, color]) => {
+        const count = buckets[key] || 0;
+        if (!count) return "";
+        const share = (100 * count) / total;
+        const extra = key === "other" && other.length ? `<br><span class="t-mu">${esc(other.join(", "))}</span>` : "";
+        const tip = `<b>${esc(id)}</b> · ${name}<br>${absNum(count)} из ${absNum(total)} (${pctText(share, 1)})${extra}`;
+        const ink = key === "released" || key === "other" ? CH.text : "#0b121a";
+        return `<i style="flex:${count} 0 0;background:${color};color:${ink}" data-tip="${esc(tip)}">${share >= 9 ? pctText(share) : ""}</i>`;
+      }).join("");
+      return `<span class="nm"><i class="sw round" style="background:${companyColor(id)}"></i>${esc(id)}</span><span class="row">${segs || '<i class="empty"></i>'}</span><span class="tot">${absNum(total)}</span>`;
+    })
+    .join("");
+  const used = OFFER_OUTCOMES.filter(([key]) => totals[key]);
+  const legend = legendHtml(used.map(([, name, color]) => [name, color]));
+  let note = "";
+  if (all) {
+    const [topKey, topCount] = Object.entries(totals).sort((a, b) => b[1] - a[1])[0];
+    const topName = OFFER_OUTCOMES.find(([key]) => key === topKey)[1];
+    note = `Главный исход — «${topName}»: <b>${pctText((100 * topCount) / all)}</b> запросов.`;
+    if (topKey !== "low_rate") note += ` Из-за низкой ставки отказывают в <b>${pctText((100 * (totals.low_rate || 0)) / all)}</b>.`;
+    note += ` До сделки доходит <b>${pctText((100 * (totals.confirmed || 0)) / all, 1)}</b>.`;
+  }
+  return { html: rows, legend, note };
+}
+
+function pairsHtml(stats) {
+  const forwarders = state.companies.filter((company) => company.kind === "forwarder").map((company) => company.id);
+  const carriers = state.companies.filter((company) => company.kind === "carrier").map((company) => company.id);
+  const find = (observer, subject) => stats.ratings.find((row) => row.observer === observer && row.subject === subject);
+  const shares = stats.ratings.filter((row) => row.requests > 0).map((row) => row.accepted / row.requests);
+  const max = Math.max(0.0001, ...shares);
+  let html = `<span></span>${carriers.map((id) => `<span class="hd">${esc(id)}</span>`).join("")}`;
+  for (const fwd of forwarders) {
+    html += `<span class="rh"><i class="sw round" style="background:${companyColor(fwd)}"></i>${esc(fwd)}</span>`;
+    for (const car of carriers) {
+      const row = find(fwd, car);
+      if (!row || !row.requests) {
+        html += `<span class="cell is-empty">—</span>`;
+        continue;
+      }
+      const share = row.accepted / row.requests;
+      const step = Math.min(HEAT_RAMP.length - 1, Math.round((share / max) * (HEAT_RAMP.length - 1)));
+      const tip = `<b>${esc(fwd)} о ${esc(car)}</b><br>запросов ${row.requests}, «готов» ${row.accepted}, отмен ${row.cancels}<br>рейтинг ${row.score.toFixed(3).replace(".", ",")}`;
+      html += `<span class="cell" style="background:${HEAT_RAMP[step]};color:${step >= 4 ? "#0b121a" : CH.text}" data-tip="${esc(tip)}"><b>${pctText(share * 100, 1)}</b><span>${row.accepted} из ${row.requests}</span></span>`;
+    }
+  }
+  return html;
+}
+
+function daysSvg(w, stats) {
+  const h = 170;
+  const L = 30;
+  const R = 4;
+  const T = 8;
+  const B = 22;
+  const days = stats.days;
+  const n = days.length;
+  const series = [
+    [stats.cargos.created, "создано", CH.blue],
+    [stats.cargos.delivered, "доставлено", CH.green],
+    [stats.cargos.expired, "снято", CH.red],
+  ];
+  const max = Math.max(5, ...series.flatMap(([values]) => values));
+  const step = niceStep(max / 4);
+  const top = Math.ceil(max / step) * step;
+  const gw = (w - L - R) / n;
+  const bw = Math.max(1, Math.min(20, (gw - 10) / 3));
+  const Y = (v) => T + ((top - v) / top) * (h - T - B);
+  let s = "";
+  for (let v = 0; v <= top; v += step) {
+    s += `<line x1="${L}" x2="${w - R}" y1="${f1(Y(v))}" y2="${f1(Y(v))}" stroke="${v === 0 ? CH.zero : CH.grid}"/>`;
+    s += `<text x="${L - 6}" y="${f1(Y(v) + 4)}" text-anchor="end" class="ax">${v}</text>`;
+  }
+  const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor((w - L - R) / 42))));
+  days.forEach((iso, i) => {
+    const cx = L + gw * i + gw / 2;
+    const today = i === n - 1;
+    const tip = `<b>${dayLabel(iso)}${today ? " (сегодня)" : ""}</b><br>${series.map(([values, name]) => `${name} ${values[i]}`).join("<br>")}`;
+    s += `<g data-tip="${esc(tip)}"><rect x="${f1(cx - gw / 2)}" y="${T}" width="${f1(gw)}" height="${h - T - B}" fill="transparent"/>`;
+    series.forEach(([values, , color], k) => {
+      const v = values[i];
+      if (!v) return;
+      const x = cx + (k - 1.5) * (bw + 1) + 0.5;
+      s += `<rect x="${f1(x)}" y="${f1(Y(v))}" width="${f1(bw)}" height="${f1(Y(0) - Y(v))}" rx="2" fill="${color}" opacity="${today ? 0.45 : 1}"/>`;
+    });
+    if (i % every === 0 || today) s += `<text x="${f1(cx)}" y="${h - 6}" text-anchor="middle" class="ax">${dayLabel(iso)}</text>`;
+    s += "</g>";
+  });
+  return {
+    svg: `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Создано, доставлено и снято грузов по дням">${s}</svg>`,
+    legend: legendHtml(series.map(([, name, color]) => [name, color])),
+  };
+}
+
+function setHtml(selector, html) {
+  const node = reportEl.querySelector(selector);
+  if (node) node.innerHTML = html;
+}
+
+function chartWidth(selector) {
+  const node = reportEl.querySelector(selector);
+  return node ? Math.floor(node.clientWidth) : 0;
+}
+
+function renderReport() {
+  if (!reportEl || reportEl.hidden || !state.stats || !state.freight) return;
+  const stats = state.stats;
+  const live = (state.freight.live || []).map((row) => row.vs_avg_pct);
+  const widths = ["#rep-line", "#rep-dirs", "#rep-days"].map(chartWidth);
+  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, state.freight.directions, live, widths])) return;
+  const first = stats.days[0];
+  const last = stats.days[stats.days.length - 1];
+  setHtml("#rep-range", `${dayLabel(first)} — ${dayLabel(last)} · ${stats.days.length} ${plural(stats.days.length, "день", "дня", "дней")} · грузов ${state.freight.cargos.created || 0} · сделок ${state.deals.length}`);
+  if (widths[0] > 0) setHtml("#rep-line", profitLineSvg(widths[0], stats));
+  setHtml(
+    "#rep-line-legend",
+    legendHtml([
+      ...stats.companies.map((row) => [row.id, companyColor(row.id), "line"]),
+      ...(stats.fixed_ref_rub ? [["только постоянные", CH.slate, "dash"]] : []),
+    ]),
+  );
+  const coverage = coverageHtml(stats);
+  setHtml("#rep-coverage", coverage.html);
+  setHtml("#rep-coverage-note", coverage.note);
+  const directions = state.freight.directions || [];
+  if (widths[1] > 0) setHtml("#rep-dirs", directions.length ? directionsSvg(widths[1], directions) : '<p class="freight-empty">Грузов ещё нет</p>');
+  setHtml("#rep-dirs-note", directionsNote());
+  const offers = offersHtml(stats);
+  setHtml("#rep-offers", offers.html);
+  setHtml("#rep-offers-legend", offers.legend);
+  setHtml("#rep-offers-note", offers.note);
+  setHtml("#rep-pairs", pairsHtml(stats));
+  const carriers = state.companies.filter((company) => company.kind === "carrier").length;
+  const pairs = reportEl.querySelector("#rep-pairs");
+  if (pairs) pairs.style.gridTemplateColumns = `64px repeat(${Math.max(1, carriers)}, minmax(0, 1fr))`;
+  if (widths[2] > 0) {
+    const chart = daysSvg(widths[2], stats);
+    setHtml("#rep-days", chart.svg);
+    setHtml("#rep-days-legend", chart.legend);
+  }
+  for (const note of reportEl.querySelectorAll(".insight")) note.hidden = !note.innerHTML.trim();
+}
+
+function plural(n, one, few, many) {
+  const tail = n % 100;
+  if (tail >= 11 && tail <= 14) return many;
+  if (n % 10 === 1) return one;
+  if (n % 10 >= 2 && n % 10 <= 4) return few;
+  return many;
+}
+
+/** Всё, что рисует этот файл. Зовётся на каждый кадр снимка и при смене вкладки. */
+function renderStats() {
+  if (!state || !state.stats) return;
+  renderKpis();
+  renderFleet();
+  renderReport();
+}
+
+let statsResize = null;
+window.addEventListener("resize", () => {
+  clearTimeout(statsResize);
+  statsResize = setTimeout(() => {
+    if (typeof renderSigs !== "undefined") {
+      renderSigs.delete("fleet");
+      renderSigs.delete("report");
+    }
+    renderStats();
+  }, 120);
+});

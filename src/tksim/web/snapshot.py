@@ -17,6 +17,7 @@ from tksim.rates.snapshot import rates_status
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 from tksim.web.pulse import DialogPulse
+from tksim.web.stats import build_stats
 
 
 def trip_segments(plan: TripPlan, cargo: Cargo) -> list[dict[str, Any]]:
@@ -151,6 +152,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
         "open_cargos_by_city": open_by_city,
         "trips": _panel_trips(trip_rows),
         "freight": _freight(sim, trip_rows, ati),
+        "stats": build_stats(sim, now),
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
     }
 
