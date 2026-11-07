@@ -92,20 +92,20 @@
           <label>Пол ожидания, секунды
             <input name="deal-floor" type="number" min="0" step="1" data-key="forwarder_deal_wait_floor_real_s" data-type="int" required>
           </label>
-          <label>Окно вариантов ТК, от минут
+          <label>Окно ожидания лучшего / «в круг», от минут
             <input name="offer-min" type="number" min="0" step="1" data-key="carrier_offer_window_min" data-type="int" required>
           </label>
-          <label>Окно вариантов ТК, до минут
+          <label>Окно ожидания лучшего / «в круг», до минут
             <input name="offer-max" type="number" min="0" step="1" data-key="carrier_offer_window_max" data-type="int" required>
           </label>
-          <label>Пауза ТК по сделке, минуты
+          <label>Пауза ради выгодного / «в круг», минуты
             <input name="stall" type="number" min="0" step="1" data-key="carrier_stall_max_min" data-type="int" required>
           </label>
-          <label>Пол паузы ТК, секунды
+          <label>Пол паузы ради выгодного, секунды
             <input name="stall-floor" type="number" min="0" step="1" data-key="carrier_stall_floor_real_s" data-type="int" required>
           </label>
         </div>
-        <p class="settings-note">Опрос по грузу идёт по одной ТК из очереди раунда. На локальной шине ширина Panda и три пола в секундах не удлиняют сроки: срок считается в минутах симуляции. Числа всё равно хранятся у компании. Штраф рейтинга — сколько «готовых» отнимает одна отмена предварительной сделки.</p>
+        <p class="settings-note">Опрос по грузу идёт по одной ТК из очереди раунда. Окно ожидания: если ставка не проходит маржу машины плюс 5 пунктов, ТК не отвечает «Готов» сразу, а ждёт случайный срок в этом диапазоне — за это время может прийти более дорогой опрос или пара «в круг» по памяти. Мгновенное «Готов» круг не использует. Пауза ради выгодного: на предложении сделки ТК молчит, пока по той же машине жив более выгодный диалог (соло или круг с уже взятым рейсом / своим грузом); по истечении — решает здесь. На локальной шине ширина Panda и три пола в секундах не удлиняют сроки: срок считается в минутах симуляции. Числа всё равно хранятся у компании. Штраф рейтинга — сколько «готовых» отнимает одна отмена предварительной сделки.</p>
       </fieldset>
 
       <div class="settings-actions">

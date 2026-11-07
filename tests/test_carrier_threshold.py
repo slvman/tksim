@@ -46,7 +46,7 @@ def test_finished_non_home_trip_does_not_open_a_cheap_leg(engine: WorldEngine) -
     _truck, plan = _book_back(sim, engine, rate=14_000)
     engine.advance_to(plan.unload_end + timedelta(hours=1))
     now = engine.clock.now
-    cargo = _cargo(now, load_from=now, load_to=now + timedelta(days=6), created_at=now)
+    cargo = _cargo(now, created_at=now)
     sim.add_cargo(cargo)
 
     counter = sim._min_rate("ТК2", cargo)
@@ -76,7 +76,7 @@ def test_live_pair_takes_the_second_leg_under_its_own_threshold(engine: WorldEng
 
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
-    cargo = _cargo(now, load_to=now + timedelta(days=10))
+    cargo = _cargo(now)
     sim.add_cargo(cargo)
     # Ставка первого плеча покрывает его порожний подгон из Волгограда в Казань,
     # иначе круг не опускает второе плечо ниже себестоимости.
@@ -166,7 +166,6 @@ def test_two_own_cargos_are_both_taken_when_the_pair_clears_five_percent(engine:
         owner_company_id="ТК1",
         visibility=("ТК1",),
         price_rub=10_800.0,
-        load_to=now + timedelta(days=10),
         ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_800, ceiling_rub=10_800),
     )
     inbound = _cargo(
@@ -179,7 +178,6 @@ def test_two_own_cargos_are_both_taken_when_the_pair_clears_five_percent(engine:
         origin_city_id=80,
         dest_city_id=3611,
         price_rub=10_300.0,
-        load_to=now + timedelta(days=10),
         ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_300, ceiling_rub=10_300),
     )
     sim.add_cargo(outbound)
@@ -190,8 +188,11 @@ def test_two_own_cargos_are_both_taken_when_the_pair_clears_five_percent(engine:
     assert sim.deals["C-OUT"].truck_id == sim.deals["C-BACK"].truck_id
 
 
-def test_pair_is_not_taken_when_the_second_window_has_closed(engine: WorldEngine) -> None:
+def test_pair_is_not_taken_when_the_second_deadline_has_passed(engine: WorldEngine) -> None:
     """Обратный груз не успевает на погрузку после первого — круг не открывается, оба ждут порог."""
+    from dataclasses import replace
+
+    engine.scenario = replace(engine.scenario, cargo=replace(engine.scenario.cargo, expire_days=1))
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     outbound = _cargo(
@@ -200,7 +201,6 @@ def test_pair_is_not_taken_when_the_second_window_has_closed(engine: WorldEngine
         owner_company_id="ТК1",
         visibility=("ТК1",),
         price_rub=10_800.0,
-        load_to=now + timedelta(days=10),
         ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_800, ceiling_rub=10_800),
     )
     inbound = _cargo(
@@ -213,7 +213,6 @@ def test_pair_is_not_taken_when_the_second_window_has_closed(engine: WorldEngine
         origin_city_id=80,
         dest_city_id=3611,
         price_rub=10_300.0,
-        load_to=now + timedelta(hours=6),
         ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_300, ceiling_rub=10_300),
     )
     sim.add_cargo(outbound)

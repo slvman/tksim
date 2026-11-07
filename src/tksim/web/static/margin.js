@@ -209,14 +209,6 @@
     for (let minute = start; minute < end; minute += 15) {
       $("#f-appear").append(option(String(minute), hhmm(minute), minute === start + 60));
     }
-    for (let day = 0; day <= 3; day += 1) {
-      $("#f-load-start").append(option(String(day), day === 0 ? "0 — в день появления" : String(day), day === 1));
-    }
-    const low = d.cargo.load_window_days_min;
-    const high = d.cargo.load_window_days_max;
-    for (let value = low; value <= high + 1e-9; value += 0.5) {
-      $("#f-load-length").append(option(String(value), num(value, 1), Math.abs(value - Math.min(high, 2)) < 1e-9));
-    }
     $("#margin-source").textContent = d.rates_label;
   }
 
@@ -241,8 +233,6 @@
     set("#f-away", "away");
     set("#f-step", "step");
     set("#f-appear", "appear");
-    set("#f-load-start", "load_start");
-    set("#f-load-length", "load_days");
     set("#f-lift", "lift");
     if ($("#f-origin").value === $("#f-dest").value) $("#f-dest").value = state.data.cities.find((item) => item.code !== $("#f-origin").value).code;
     resetTuning();
@@ -257,8 +247,6 @@
       carrier: c.carrierId,
       step: String(c.stepPct),
       appear: String(c.appearMin),
-      load_start: String(c.loadStart),
-      load_days: String(c.loadLength),
       idle: String(c.idle0),
       away: String(c.away),
     });
@@ -300,8 +288,6 @@
       away: Number($("#f-away").value),
       stepPct: Number($("#f-step").value),
       appearMin: Number($("#f-appear").value),
-      loadStart: Number($("#f-load-start").value),
-      loadLength: Number($("#f-load-length").value),
       lift: Number($("#f-lift").value),
       tuning: {
         home_direction_margin: finite($("#t-home").value, live.home_direction_margin),
@@ -343,8 +329,6 @@
       cutoffMin: d.day.dialog_cutoff_min,
       appearMin: c.appearMin,
       kmPerDay: d.movement.km_per_day,
-      loadStartDays: c.loadStart,
-      loadLengthDays: c.loadLength,
       expireDays: d.cargo.expire_days,
       startDelta: d.ladder.start_delta,
       ceilingDelta: d.ladder.ceiling_delta,
@@ -362,7 +346,7 @@
     const f = sim.failure;
     if (!f) return "";
     if (f.kind === "gap") return "У направления нет средней ATI: цены и лестницы нет, экспедитор не торгуется, груз снимут через 7 суток.";
-    if (f.kind === "late") return `К ${wall(sim, f.t)} машина из ${cityName(c.truckCity)} уже не успевает к концу окна погрузки (${wall(sim, sim.loadTo)}): ТК ответит «не успеть к погрузке».`;
+    if (f.kind === "late") return `К ${wall(sim, f.t)} машина из ${cityName(c.truckCity)} уже не доедет до ${cityName(c.origin)} к снятию груза (${wall(sim, sim.horizon)}): ТК ответит «не успеть к погрузке».`;
     if (f.kind === "never") {
       if (c.channel === "own") return "Цена по лестнице не догоняет порог машины за срок груза — ТК его не возьмёт, груз снимут.";
       if (c.stepPct <= 0) return "Цена не растёт (шаг 0 %), а встречная ТК выше потолка экспедитора — сделки не будет, груз снимут через 7 суток.";
@@ -513,19 +497,14 @@
       "aria-label": "Ставки во времени: цена заказчика, потолок экспедитора, порог ТК и себестоимость. Стрелки влево и вправо двигают курсор по часам.",
     });
 
-    /* Полосы: окно погрузки и «поздно». */
+    /* «Поздно»: окна погрузки нет, но подгон должен доехать до снятия груза. */
     const clampT = (t) => Math.min(sim.horizon, Math.max(0, t));
-    if (sim.loadFrom < sim.horizon) {
-      const a = x(clampT(sim.loadFrom));
-      const b = x(clampT(sim.loadTo));
-      root.append(svg("rect", { x: a, y: m.t, width: Math.max(0, b - a), height: ih, fill: "rgba(231,238,244,0.05)" }));
-      root.append(svg("text", { x: a + 4, y: m.t - 6 }, "окно погрузки"));
-    }
     if (sim.latestDeal < sim.horizon) {
       const a = x(clampT(sim.latestDeal));
       root.append(svg("rect", { x: a, y: m.t, width: Math.max(0, m.l + iw - a), height: ih, fill: "rgba(0,0,0,0.3)" }));
-      root.append(svg("text", { x: Math.min(a + 4, m.l + iw - 150), y: m.t - 20 }, "поздно: машина не успеет"));
+      root.append(svg("text", { x: Math.max(m.l + 4, Math.min(a + 4, m.l + iw - 230)), y: m.t - 8 }, "поздно: подгон не доедет до снятия груза"));
     }
+    root.append(svg("text", { x: m.l + iw, y: m.t - 8, "text-anchor": "end" }, `снятие ${wall(sim, sim.horizon)}`));
 
     /* Сетка и ось ₽. */
     for (const tick of ticks) {
@@ -668,7 +647,7 @@
         }
         const mg = sample.margin;
         ttFoot(node, `маржа машины ${pts(mg.margin)} · простой ${num(sample.idle, 1)}${NB}ч`);
-        if (sample.t > sim.latestDeal) ttFoot(node, "машина уже не успевает к погрузке");
+        if (sample.t > sim.latestDeal) ttFoot(node, "подгон уже не доедет до снятия груза");
       });
       renderWaterfall(sim, c, sample.t);
     };
@@ -1077,7 +1056,7 @@
     if (c.channel === "own" && select.value === "forwarder") select.value = "carrier";
     const metric = select.value;
     const cities = state.data.cities;
-    $("#heatmap-note").textContent = `${c.carrierId}, машина в городе погрузки, простой ${num(c.idle0)} ч, рейсов не домой ${c.away}, рост ${num(c.stepPct)} %/ч, окно и параметры — как выше · клик — открыть направление`;
+    $("#heatmap-note").textContent = `${c.carrierId}, машина в городе погрузки, простой ${num(c.idle0)} ч, рейсов не домой ${c.away}, рост ${num(c.stepPct)} %/ч, параметры — как выше · клик — открыть направление`;
     host.append(html("div", { className: "hm-corner" }, "откуда ↓ куда →"));
     for (const item of cities) host.append(html("div", { className: "hm-head hm-col" }, item.name));
     for (const from of cities) {

@@ -176,7 +176,11 @@
    *   idle0, awayTrips, stepPct, ladderStepHours, channel ("forwarder" | "own"),
    *   policy {margin_pct, margin_floor_pct, margin_cut_after_min, margin_cut_points, next_round_hours},
    *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, kmPerDay,
-   *   loadStartDays, loadLengthDays, expireDays, startDelta, ceilingDelta, sampleMinutes
+   *   expireDays, startDelta, ceilingDelta, sampleMinutes
+   *
+   * Окна погрузки нет: погрузка и выгрузка мгновенны, а погрузить груз можно до снятия
+   * (expire_days рабочих суток от появления). Машина успевает, если порожний подгон с момента
+   * сделки доезжает к этому сроку (planner.plan_trip).
    */
   function simulate(input) {
     const clock = makeClock(input);
@@ -186,9 +190,7 @@
     const empty = emptyCost(input.costPerKm, input.emptyFactor, input.deadheadKm);
     const cost = loaded + empty;
     const deadheadHours = input.deadheadKm > 0 ? (input.deadheadKm / input.kmPerDay) * dayHours : 0;
-    const loadFrom = input.loadStartDays * dayHours;
-    const loadTo = loadFrom + input.loadLengthDays * dayHours;
-    const latestDeal = loadTo - deadheadHours;
+    const latestDeal = horizon - deadheadHours;
     const negotiate = input.channel === "forwarder";
     const floor = input.policy.margin_floor_pct;
     const stepH = input.ladderStepHours;
@@ -316,8 +318,6 @@
       loaded,
       empty,
       deadheadHours,
-      loadFrom,
-      loadTo,
       latestDeal,
       quote,
       deal,

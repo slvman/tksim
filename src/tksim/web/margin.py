@@ -53,15 +53,11 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
         },
         "movement": {
             "km_per_day": scenario.km_per_day,
-            "load_hours": scenario.load_hours,
-            "unload_hours": scenario.unload_hours,
             "empty_cost_factor": scenario.empty_cost_factor,
         },
         "cargo": {
             "ladder_step_hours": scenario.cargo.ladder_step_hours,
             "expire_days": scenario.cargo.expire_days,
-            "load_window_days_min": scenario.cargo.load_window_days_min,
-            "load_window_days_max": scenario.cargo.load_window_days_max,
         },
         "ladder": {
             "start_delta": ladder.START_DELTA,

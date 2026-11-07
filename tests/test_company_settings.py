@@ -40,6 +40,9 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert page.status_code == 200
         assert "Домашний город" in page.text
         assert "Фиксированные расходы" in page.text
+        assert "Окно ожидания лучшего / «в круг»" in page.text
+        assert "Пауза ради выгодного / «в круг»" in page.text
+        assert "маржу машины плюс 5 пунктов" in page.text
         carrier = client.get("/api/companies/ТК1/settings").json()
         assert carrier["home"] == "msk"
         assert carrier["cost_rub_per_km"] == 75
@@ -49,6 +52,9 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["margin_pct"] == 15
         assert carrier["fanout_panda"] == 3
         assert carrier["cancel_rating_penalty"] == 1
+        assert carrier["carrier_offer_window_min"] == 0
+        assert carrier["carrier_offer_window_max"] == 20
+        assert carrier["carrier_stall_max_min"] == 40
         forwarder = client.get("/api/companies/Эксп2/settings").json()
         assert "cost_rub_per_km" not in forwarder
         assert "fleet_size" not in forwarder

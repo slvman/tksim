@@ -43,8 +43,6 @@ class SystemSettings:
     dialog_cutoff_min: int
     default_local: int
     km_per_day: int
-    load_hours: int
-    unload_hours: int
     empty_cost_factor: float
     open_dialogs_max: int
     carrier_per_day: float
@@ -53,8 +51,6 @@ class SystemSettings:
     shared_min: int
     shared_max: int
     expire_days: int
-    load_window_days_min: int
-    load_window_days_max: int
     ladder_step_hours: int
     journal_query_limit: int
     journal_limit_max: int
@@ -78,8 +74,6 @@ class SystemSettings:
             dialog_cutoff_min=scenario.dialog_cutoff_min,
             default_local=scenario.speed.default_local,
             km_per_day=scenario.km_per_day,
-            load_hours=scenario.load_hours,
-            unload_hours=scenario.unload_hours,
             empty_cost_factor=scenario.empty_cost_factor,
             open_dialogs_max=scenario.policy.open_dialogs_max,
             carrier_per_day=cargo.carrier_per_day,
@@ -88,8 +82,6 @@ class SystemSettings:
             shared_min=cargo.shared_min,
             shared_max=cargo.shared_max,
             expire_days=cargo.expire_days,
-            load_window_days_min=cargo.load_window_days_min,
-            load_window_days_max=cargo.load_window_days_max,
             ladder_step_hours=cargo.ladder_step_hours,
             journal_query_limit=JOURNAL_QUERY_LIMIT,
             journal_limit_max=JOURNAL_LIMIT_MAX,
@@ -140,16 +132,6 @@ class SystemSettings:
         )
         if not 1 <= shared_min <= shared_max <= company_count:
             raise SettingsError(f"Общий лот: нужно 1 ≤ минимум ≤ максимум ≤ {company_count}")
-        window_min = _positive_int(
-            _need(cargo, "load_window_days_min", "Окно погрузки, от"),
-            "Окно погрузки, от",
-        )
-        window_max = _positive_int(
-            _need(cargo, "load_window_days_max", "Окно погрузки, до"),
-            "Окно погрузки, до",
-        )
-        if window_min > window_max:
-            raise SettingsError("Окно погрузки: минимум больше максимума")
         start_trucks = _need(policy, "start_trucks", "Расстановка машин")
         if not isinstance(start_trucks, str) or start_trucks not in START_TRUCKS:
             raise SettingsError("Расстановка машин: нужно random или home")
@@ -167,8 +149,6 @@ class SystemSettings:
             dialog_cutoff_min=dialog_cutoff_min,
             default_local=default_local,
             km_per_day=_positive_int(_need(movement, "km_per_day", "Километров в сутки"), "Километров в сутки"),
-            load_hours=_positive_int(_need(movement, "load_hours", "Погрузка, часы"), "Погрузка, часы"),
-            unload_hours=_positive_int(_need(movement, "unload_hours", "Выгрузка, часы"), "Выгрузка, часы"),
             empty_cost_factor=_non_negative_float(
                 _need(movement, "empty_cost_factor", "Порожний, доля ₽/км"),
                 "Порожний, доля ₽/км",
@@ -188,8 +168,6 @@ class SystemSettings:
             shared_min=shared_min,
             shared_max=shared_max,
             expire_days=_positive_int(_need(cargo, "expire_days", "Срок снятия, сутки"), "Срок снятия, сутки"),
-            load_window_days_min=window_min,
-            load_window_days_max=window_max,
             ladder_step_hours=_positive_int(
                 _need(cargo, "ladder_step_hours", "Шаг лестницы, часы"),
                 "Шаг лестницы, часы",
@@ -240,8 +218,6 @@ class SystemSettings:
             "speed": {"default_local": self.default_local},
             "movement": {
                 "km_per_day": self.km_per_day,
-                "load_hours": self.load_hours,
-                "unload_hours": self.unload_hours,
                 "empty_cost_factor": self.empty_cost_factor,
             },
             "policy": {
@@ -255,8 +231,6 @@ class SystemSettings:
                 "shared_min": self.shared_min,
                 "shared_max": self.shared_max,
                 "expire_days": self.expire_days,
-                "load_window_days_min": self.load_window_days_min,
-                "load_window_days_max": self.load_window_days_max,
                 "ladder_step_hours": self.ladder_step_hours,
             },
             "journal": {
@@ -326,8 +300,6 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         shared_min=settings.shared_min,
         shared_max=settings.shared_max,
         expire_days=settings.expire_days,
-        load_window_days_min=settings.load_window_days_min,
-        load_window_days_max=settings.load_window_days_max,
         ladder_step_hours=settings.ladder_step_hours,
     )
     speed = replace(scenario.speed, default_local=settings.default_local)
@@ -341,8 +313,6 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         day_end=_clock(settings.day_end),
         dialog_cutoff_min=settings.dialog_cutoff_min,
         km_per_day=settings.km_per_day,
-        load_hours=settings.load_hours,
-        unload_hours=settings.unload_hours,
         empty_cost_factor=settings.empty_cost_factor,
     )
 

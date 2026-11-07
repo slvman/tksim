@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo, _offer
-from tksim.agents.rules import combined_margin_clears
+from tksim.agents.rules import combined_margin_clears, minimum_rate
 from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -15,7 +15,7 @@ from tksim.sim.types import _money
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card
 from tksim.web.snapshot import build_snapshot
-from tksim.world.engine import WorldEngine
+from tksim.world.engine import Binding, WorldEngine
 
 # Два плеча по 10 000 ₽. Ровно 5 % — 10 500 + 10 500, пара не проходит. Рубль сверху уже проходит.
 AT_THRESHOLD = 10_500
@@ -24,7 +24,6 @@ CLEARS = 10_501
 
 def _flat(now, **overrides):
     price = float(overrides.pop("price_rub", 10_000))
-    overrides.setdefault("load_to", now + timedelta(days=10))
     return _cargo(
         now,
         price_rub=price,
@@ -237,10 +236,15 @@ def test_answered_rate_below_the_pair_threshold_keeps_the_single_trip_path(engin
     assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
 
 
-def test_closed_loading_window_does_not_ask(engine: WorldEngine) -> None:
+def test_closed_loading_deadline_does_not_ask(engine: WorldEngine) -> None:
+    """Обратка с коротким сроком снятия: после первого плеча уже не успеть — круг не спрашивают."""
+    from dataclasses import replace
+
+    engine.scenario = replace(engine.scenario, cargo=replace(engine.scenario.cargo, expire_days=1))
     sim = _sim(engine)
     now = engine.clock.now
-    _offer_to(sim, _back(now, load_to=now + timedelta(hours=2)), "back", "ТК1", CLEARS)
+    # 1 рабочий сутки: msk↔kzn дольше, второе плечо после первого не успевает.
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
     _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
     _answer(sim)
 
@@ -333,6 +337,136 @@ def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) ->
     assert row["pair_cargo_id"] == "C-BACK" and row["pair_deal_id"] == sim.deals["C-BACK"].deal_id
     company_trip = next(item for item in company["trips"] if item["cargo_id"] == "C-BACK")
     assert company_trip["pair_cargo_id"] == "C-OUT"
+
+
+def _missed_pickup(cargo, now) -> None:
+    """Срок снятия уже прошёл. Окна погрузки больше нет: край считает ``created_at``."""
+    cargo.created_at = now - timedelta(days=30)
+
+
+def _occupy(sim: WorldSim, truck_id: str, now) -> None:
+    """Два будущих рейса: слот круга закрыт, аудит по текущему моменту чистый."""
+    truck = sim.engine.trucks[truck_id]
+    first = now + timedelta(days=1)
+    second = now + timedelta(days=11)
+    third = now + timedelta(days=21)
+    truck.bindings.append(Binding(f"HOLD-{truck_id}-1", truck.city, truck.city, first, second))
+    truck.bindings.append(Binding(f"HOLD-{truck_id}-2", truck.city, truck.city, second, third))
+
+
+def test_busy_named_truck_still_proposes_after_valid_answer(engine: WorldEngine) -> None:
+    """Машина из вопроса уже занята, но ставка пары проходит на другой машине этой ТК.
+
+    После «груз в силе» в обоих диалогах есть предложение сделки, а не тишина.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    inquiry = next(iter(sim.carrier._pending.values()))
+    assert len(sim._company_trucks("ТК1")) > 1
+    _occupy(sim, inquiry.truck_id, now)
+    _answer(sim)
+
+    assert set(sim.deals) == {"C-OUT", "C-BACK"}
+    assert sim.deals["C-OUT"].truck_id == sim.deals["C-BACK"].truck_id != inquiry.truck_id
+    _assert_pair_close(sim, "out", CLEARS)
+    _assert_pair_close(sim, "back", CLEARS)
+    back = _thread(sim, sim.offers["back"].conversation_id)
+    kinds = [message.envelope["type"] for message in back]
+    assert kinds[kinds.index("round_answer") + 1 :] == ["propose_deal", "deal_confirm", "scheduled"]
+
+
+def test_valid_answer_proposes_the_leg_when_the_pair_is_gone(engine: WorldEngine) -> None:
+    """Пара к ответу уже не собирается, но названная ставка проходит порог одного рейса.
+
+    Ставка — минимум порога, не выдуманная. В диалоге после «груз в силе» — предложение сделки.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    assert _envelopes(sim, "round_ask")
+    back_cargo = sim.cargos["C-BACK"]
+    deadhead = sim._empty_km("msk", "kzn")
+    cost = sim._trip_cost(back_cargo, "ТК1", deadhead)
+    assert cost is not None and deadhead > 0
+    rate = float(minimum_rate(cost, 4))
+    sim.offers["back"].rate_rub = rate
+    _missed_pickup(sim.cargos["C-OUT"], now)
+    _answer(sim)
+
+    assert set(sim.deals) == {"C-BACK"}
+    assert sim.deals["C-BACK"].carrier_rate_rub == rate
+    assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "late"
+    _assert_pair_close(sim, "back", rate)
+    assert len(_envelopes(sim, "round_ask")) == 1
+
+
+def test_round_release_after_confirmation_still_proposes(engine: WorldEngine) -> None:
+    """Новый раунд успел снять запрос после «в силе», но ставка уже устраивает ТК."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    back_cargo = sim.cargos["C-BACK"]
+    cost = sim._trip_cost(back_cargo, "ТК1", sim._empty_km("msk", "kzn"))
+    assert cost is not None
+    rate = float(minimum_rate(cost, 4))
+    sim.offers["back"].rate_rub = rate
+    _missed_pickup(sim.cargos["C-OUT"], now)
+    sim._forwarder_inbox("Эксп1")
+    offer = sim.offers["back"]
+    offer.state = "released"
+    assert offer.conversation_id is not None
+    sim.bus.close(offer.conversation_id)
+    sim._read_inbox("ТК1")
+
+    assert set(sim.deals) == {"C-BACK"}
+    _assert_pair_close(sim, "back", rate)
+    kinds = [message.envelope["type"] for message in _thread(sim, offer.conversation_id)]
+    assert kinds[kinds.index("round_answer") + 1 :] == ["propose_deal", "deal_confirm", "scheduled"]
+
+
+def test_confirmed_forwarder_is_not_asked_again(engine: WorldEngine) -> None:
+    """Экспедитор уже подтвердил ставку. Следующее плечо закрывает пару без второго вопроса."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    _missed_pickup(sim.cargos["C-OUT"], now)
+    _answer(sim)
+
+    assert sim.deals == {}
+    assert len(_envelopes(sim, "round_ask")) == 1
+    _offer_to(sim, _flat(now, cargo_id="C-OUT2"), "out2", "ТК1", CLEARS)
+
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert set(sim.deals) == {"C-OUT2", "C-BACK"}
+    assert sim.deals["C-BACK"].carrier_rate_rub == CLEARS
+    back = _thread(sim, sim.offers["back"].conversation_id)
+    kinds = [message.envelope["type"] for message in back]
+    assert kinds.count("round_ask") == 1
+    assert kinds[kinds.index("round_answer") + 1 :] == ["propose_deal", "deal_confirm", "scheduled"]
+    _assert_pair_close(sim, "back", CLEARS)
+    _assert_pair_close(sim, "out2", CLEARS)
+
+
+def test_changed_rate_is_asked_again(engine: WorldEngine) -> None:
+    """Другая ставка того же запроса — повод спросить снова, старое подтверждение её не подменяет."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    _missed_pickup(sim.cargos["C-OUT"], now)
+    _answer(sim)
+    assert sim.deals == {} and len(_envelopes(sim, "round_ask")) == 1
+
+    sim.offers["back"].rate_rub = CLEARS + 1000
+    _offer_to(sim, _flat(now, cargo_id="C-OUT2"), "out2", "ТК1", CLEARS)
+
+    assert len(_envelopes(sim, "round_ask")) == 2
+    assert sim.deals == {}
 
 
 def test_same_seed_closes_the_same_pair(scenario: Scenario, tmp_path) -> None:

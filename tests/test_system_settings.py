@@ -9,7 +9,6 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from tksim.cargo.generator import CargoGenerator, window_days
 from tksim.cargo.ladder import make_ladder
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import GapRateProvider
@@ -19,22 +18,6 @@ from tksim.web.app import create_app
 from tksim.web.session import LiveSession
 from tksim.web.settings import system_settings_path
 from tksim.world.engine import WorldEngine
-
-
-def test_window_days_uses_bounds_and_keeps_defaults() -> None:
-    assert window_days(0) == 1
-    assert window_days(1) == 3
-    assert window_days(0, 2, 6) == 2
-    assert window_days(1, 2, 6) == 6
-    assert window_days(0.5, 2, 6) == 4
-
-
-def test_generator_reads_load_window_from_scenario(scenario: Scenario) -> None:
-    tuned = replace(scenario, cargo=replace(scenario.cargo, load_window_days_min=4, load_window_days_max=4))
-    generator = CargoGenerator(tuned, 3, GapRateProvider(), tuned.clock_start)
-    cargos = generator.pop_due(tuned.clock_start + timedelta(days=40))
-    assert cargos
-    assert all(cargo.load_to - cargo.load_from == timedelta(days=4) for cargo in cargos)
 
 
 def test_ladder_step_hours_scales_price_clock(scenario: Scenario, tmp_path: Path) -> None:
@@ -57,8 +40,6 @@ def test_ladder_step_hours_scales_price_clock(scenario: Scenario, tmp_path: Path
             dest_city_id=80,
             weight_t=20.0,
             body_type="tent",
-            load_from=created,
-            load_to=created + timedelta(days=10),
             created_at=created,
             price_rub=ladder.start_rub,
             source="average_prices",
@@ -113,7 +94,8 @@ def test_settings_page_and_header_links(tmp_path: Path) -> None:
     with TestClient(app) as client:
         page = client.get("/settings")
         assert page.status_code == 200
-        assert "Окно погрузки, сутки, от" in page.text
+        assert "Окно погрузки" not in page.text
+        assert "Погрузка, часы" not in page.text
         assert "Порожний, доля ₽/км" in page.text
         assert "Расстановка машин — со следующего сброса." in page.text
         assert 'data-key="cargo.ladder_step_hours"' in page.text
@@ -140,8 +122,6 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert body["speed"]["default_local"] == 60
         assert body["movement"] == {
             "km_per_day": 600,
-            "load_hours": 3,
-            "unload_hours": 3,
             "empty_cost_factor": 0.8,
         }
         assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
@@ -152,8 +132,8 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert body["cargo"]["shared_min"] == 2
         assert body["cargo"]["shared_max"] == 4
         assert body["cargo"]["expire_days"] == 7
-        assert body["cargo"]["load_window_days_min"] == 1
-        assert body["cargo"]["load_window_days_max"] == 3
+        assert "load_window_days_min" not in body["cargo"]
+        assert "load_window_days_max" not in body["cargo"]
         assert body["cargo"]["ladder_step_hours"] == 1
         assert body["journal"] == {
             "journal_query_limit": 80,
@@ -180,7 +160,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         ]
 
         body["day"] = {"start": "07:00", "end": "19:00", "dialog_cutoff_min": 30}
-        body["movement"] = {"km_per_day": 480, "load_hours": 4, "unload_hours": 2, "empty_cost_factor": 0.5}
+        body["movement"] = {"km_per_day": 480, "empty_cost_factor": 0.5}
         body["policy"] = {"open_dialogs_max": 7, "start_trucks": "home"}
         body["cargo"].update(
             carrier_per_day=2.5,
@@ -190,8 +170,6 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
             shared_min=1,
             shared_max=6,
             expire_days=3,
-            load_window_days_min=2,
-            load_window_days_max=5,
             ladder_step_hours=2,
         )
         body["journal"] = {
@@ -207,8 +185,6 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
 
         scenario = session.engine.scenario
         assert scenario.km_per_day == 480
-        assert scenario.load_hours == 4
-        assert scenario.unload_hours == 2
         assert scenario.empty_cost_factor == 0.5
         assert scenario.day_start.strftime("%H:%M") == "07:00"
         assert scenario.day_end.strftime("%H:%M") == "19:00"
@@ -225,7 +201,6 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert "home_origin_bias" not in saved.json()["cargo"]
         assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (1, 6)
         assert scenario.cargo.expire_days == 3
-        assert (scenario.cargo.load_window_days_min, scenario.cargo.load_window_days_max) == (2, 5)
         assert scenario.cargo.ladder_step_hours == 2
         assert session.sim.generator.scenario is scenario
         assert session.sim.bus.dialog_limit == 7

@@ -273,8 +273,6 @@ def _input(**overrides: object) -> dict:
         "cutoffMin": 20,
         "appearMin": 540,
         "kmPerDay": 600,
-        "loadStartDays": 1,
-        "loadLengthDays": 2,
         "expireDays": 7,
         "startDelta": -0.05,
         "ceilingDelta": 0.4,
@@ -373,11 +371,22 @@ def _sim_cases() -> list[dict]:
             },
         }
     )
-    # Машина далеко и окно короткое: к запросу уже не успевает.
+    # Окна погрузки нет: подгон должен доехать к снятию груза. 1752 км — 29,2 рабочего часа,
+    # а груз снимают через 2 суток (20 ч) — ТК не успевает уже к запросу цены, встречной нет.
     cases.append(
         {
-            "name": "late",
-            "input": _input(deadheadKm=1752, loadStartDays=0, loadLengthDays=1),
+            "name": "late_at_ask",
+            "input": _input(deadheadKm=1752, expireDays=2),
+            "expect": {"quote": None, "deal": None, "failure": "late"},
+        }
+    )
+    # Снятие через 3 суток (30 ч): к запросу машина ещё успевает, но потолок дорастает
+    # до встречной только через 13 ч — к этому часу подгон уже не доедет. Доля порожнего 0,
+    # чтобы далёкий подгон не поднял встречную выше максимального потолка.
+    cases.append(
+        {
+            "name": "late_at_deal",
+            "input": _input(avg=50880, km=820, origin="kzn", dest="msk", deadheadKm=1752, emptyFactor=0, expireDays=3),
             "expect": {"deal": None, "failure": "late"},
         }
     )
