@@ -176,12 +176,50 @@ function movementElapsed(startMs, endMs) {
   return elapsed / 1000;
 }
 
+/** Рабочие мс от a до b со знаком (ночь не считается). */
+function workBetween(aMs, bMs) {
+  return bMs >= aMs ? movementElapsed(aMs, bMs) * 1000 : -movementElapsed(bMs, aMs) * 1000;
+}
+
+/*
+ * Снимок с sim_now приходит раз в ~секунду, а часы сервера идут чуть медленнее стены (работа тика не в счёт)
+ * и снимок ещё едет по сети. Жёсткая перепривязка к sim_now дёргала машины назад-вперёд на каждом кадре SSE.
+ * Поэтому показанное время не прыгает: от того, что уже нарисовано, догоняем линию сервера за CLOCK_EASE_MS.
+ */
+const CLOCK_EASE_MS = 1000;
+/** Расхождение больше стольких реальных мс (сброс, шаг, долгий обрыв) — прыжок без сглаживания. */
+const CLOCK_SNAP_MS = 3000;
+let clockSeen = null;
+let clockBaseMs = 0;
+let clockBaseAt = 0;
+let clockFixMs = 0;
+
+/** Привязать часы к новому sim_now; shownMs — время, которое было на экране, null — прыжок. */
+function easeClock(shownMs) {
+  const anchor = Date.parse(state.clock.sim_now);
+  clockSeen = state.clock.sim_now;
+  clockBaseMs = anchor;
+  clockBaseAt = anchorPerf;
+  clockFixMs = 0;
+  if (shownMs == null || !Number.isFinite(anchor) || state.clock.paused || state.daily_call) return;
+  const fix = workBetween(shownMs, anchor);
+  if (Math.abs(fix) > state.clock.accel * CLOCK_SNAP_MS) return;
+  clockBaseMs = shownMs;
+  clockFixMs = fix;
+}
+
 function simNowMs() {
   if (!state) return Date.now();
   const anchor = Date.parse(state.clock.sim_now);
   // Пока модель отвечает, часы симуляции стоят на 18:00, браузер их не дорисовывает.
   if (state.clock.paused || state.daily_call) return anchor;
-  return addWorkMs(anchor, (performance.now() - anchorPerf) * state.clock.accel);
+  if (clockSeen !== state.clock.sim_now) {
+    return addWorkMs(anchor, (performance.now() - anchorPerf) * state.clock.accel);
+  }
+  const elapsed = performance.now() - clockBaseAt;
+  // Поправка вливается линейно: время замедляется или ускоряется, но назад не идёт (addWorkMs держит ≤0 на базе).
+  const work = elapsed * state.clock.accel + clockFixMs * Math.min(1, elapsed / CLOCK_EASE_MS);
+  return addWorkMs(clockBaseMs, work);
 }
 
 function renderDailyCall() {
@@ -266,6 +304,8 @@ function applySnapshot(next, live = false) {
     return;
   }
   const previousNow = state ? state.clock.sim_now : null;
+  // Что сейчас на экране — от этого времени часы плавно догоняют новый sim_now.
+  const shownNow = state && typeof simNowMs === "function" ? simNowMs() : null;
   // Границы рабочего дня из снимка. Разбор здесь, а не вызовом: тест карточки вырезает только эту функцию.
   const dayStartMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.day_start || "");
   const dayEndMatch = /^(\d{2}):(\d{2})$/.exec(next.clock.day_end || "");
@@ -278,7 +318,10 @@ function applySnapshot(next, live = false) {
     }
   }
   state = next;
-  if (previousNow !== next.clock.sim_now) anchorPerf = performance.now();
+  if (previousNow !== next.clock.sim_now) {
+    anchorPerf = performance.now();
+    if (typeof easeClock === "function") easeClock(live ? shownNow : null);
+  }
   cityByCode.clear();
   for (const city of next.cities) cityByCode.set(city.code, city);
   companyById.clear();
@@ -1718,8 +1761,10 @@ async function postJson(url, body) {
 async function postSpeed(accel) {
   const clock = await postJson("/api/sim/speed", { accel });
   if (!clock || !state) return;
+  const shown = simNowMs();
   state.clock = { ...state.clock, ...clock };
   anchorPerf = performance.now();
+  easeClock(shown);
   renderSpeeds();
 }
 
@@ -1728,6 +1773,7 @@ pauseBtn.addEventListener("click", async () => {
   if (!clock || !state) return;
   state.clock = { ...state.clock, ...clock };
   anchorPerf = performance.now();
+  easeClock(null);
   renderSpeeds();
 });
 
