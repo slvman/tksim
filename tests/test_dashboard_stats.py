@@ -166,8 +166,8 @@ def test_fleet_window_and_utilization(ran: WorldSim) -> None:
     assert any(truck["utilization_pct"] > 0 for truck in fleet["trucks"])
 
 
-def test_fleet_loading_counts_only_loaded_mileage(engine: WorldEngine) -> None:
-    """Загрузка растёт только от пробега с грузом. Простой и порожний её не поднимают.
+def test_fleet_loaded_time_and_mileage_share(engine: WorldEngine) -> None:
+    """Загрузка включает время погрузки и выгрузки. Простой и порожний её не поднимают.
 
     Рядом «с грузом» = гружёные / (гружёные + порожние). Простой в эту долю не входит.
     Нулевой пробег — 0%, без деления на ноль.
@@ -252,6 +252,15 @@ def test_fleet_loading_counts_only_loaded_mileage(engine: WorldEngine) -> None:
         unload_end=add_work(later, half, day_start=scenario.day_start, day_end=scenario.day_end),
     )
     idle = ids[6]
+    # Погрузка и выгрузка занимают по четверти дня: загрузка включает их, пробег — нет.
+    plan(
+        ids[7],
+        "C-HANDLING",
+        loaded_km=300,
+        load_end=add_work(start, quarter, day_start=scenario.day_start, day_end=scenario.day_end),
+        arrive_dest=add_work(start, half + quarter, day_start=scenario.day_start, day_end=scenario.day_end),
+        unload_end=end,
+    )
 
     def column(moment: object) -> dict[str, dict[str, float]]:
         rows = build_stats(sim, moment)["fleet"]["trucks"]  # type: ignore[arg-type]
@@ -272,6 +281,7 @@ def test_fleet_loading_counts_only_loaded_mileage(engine: WorldEngine) -> None:
     assert done[ids[4]]["utilization_pct"] == pytest.approx(done[ids[0]]["utilization_pct"])
     assert done[ids[5]]["utilization_pct"] == 0.0
     assert done[idle]["utilization_pct"] == 0.0
+    assert done[ids[7]]["utilization_pct"] == pytest.approx(100.0)
 
     def share(loaded: float, deadhead: float) -> float:
         driven = loaded + deadhead
@@ -285,6 +295,11 @@ def test_fleet_loading_counts_only_loaded_mileage(engine: WorldEngine) -> None:
     assert done[ids[4]]["loaded_share_pct"] == pytest.approx(share(250, 0))
     assert done[ids[5]]["loaded_share_pct"] == 0.0
     assert done[idle]["loaded_share_pct"] == 0.0
+    assert done[ids[7]]["loaded_share_pct"] == pytest.approx(100.0)
+
+    loading = column(add_work(start, quarter, day_start=scenario.day_start, day_end=scenario.day_end))
+    assert loading[ids[7]]["utilization_pct"] == pytest.approx(100.0)
+    assert loading[ids[7]]["loaded_share_pct"] == 0.0
 
     # Середина гружёного плеча: в долю попадает только уже пройденное, не весь план.
     moment = add_work(start, half + quarter, day_start=scenario.day_start, day_end=scenario.day_end)
@@ -369,3 +384,21 @@ def test_chart_number_format(tmp_path: Path) -> None:
     assert payload["steps"] == [100000, 10, 1]
     assert payload["days"] == ["день", "дня", "дней", "день"]
     assert payload["label"] == "02.11"
+
+
+def test_utilization_counts_loaded_time_against_deadhead_and_idle(ran: WorldSim) -> None:
+    """Загрузка — время с грузом; подгон и простой — отдельные доли, вместе 100 %."""
+    fleet = build_stats(ran, ran.engine.clock.now)["fleet"]
+    for truck in fleet["trucks"]:
+        total = truck["utilization_pct"] + truck["deadhead_time_pct"] + truck["idle_pct"]
+        assert abs(total - 100.0) < 1e-6
+        assert truck["deadhead_time_pct"] >= 0.0 and truck["idle_pct"] >= 0.0
+    summary = ran.summary()
+    assert abs(summary.utilization + summary.deadhead_time_share + summary.idle_share - 1.0) < 1e-9
+    # Подгон был: загрузка меньше, чем доля времени под бронью (прежний счёт).
+    assert summary.deadhead_time_share > 0.0
+    loaded = deadhead = span = 0
+    for truck in ran.engine.trucks.values():
+        truck_loaded, truck_deadhead, truck_span = ran.truck_time(truck.truck_id)
+        loaded, deadhead, span = loaded + truck_loaded, deadhead + truck_deadhead, span + truck_span
+    assert summary.utilization == loaded / span

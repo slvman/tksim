@@ -38,30 +38,26 @@
     <section class="kpis" id="kpis" aria-label="Показатели прогона"></section>
     <section class="map-column">
       <div class="toolbar">
-        <span>Карта</span>
+        <h2>Карта</h2>
+        <span class="panel-note">в кружке — грузы / свободные машины · пунктир — порожний подгон</span>
       </div>
       <div id="map"></div>
-      <div class="toolbar">
-        <span>Компании</span>
-      </div>
-      <div id="companies"></div>
     </section>
     <section class="side-grid">
       <section class="panel wide" id="panel-fleet">
         <div class="toolbar">
           <h2>Парк</h2>
-          <span class="panel-note">3 дня назад — 2 дня вперёд · ночь затенена · штриховка — порожний подгон · клик — карточка рейса</span>
+          <span class="panel-note">3 дня назад — 2 дня вперёд · ночь затенена · штриховка — порожний подгон · клик — карточка рейса · загрузка — время с грузом</span>
         </div>
         <div id="fleet"></div>
       </section>
-      <section class="panel" id="panel-trips">
-        <h2>Рейсы</h2>
-        <ul id="trip-list"></ul>
-      </section>
-      <section class="panel" id="panel-cargos">
-        <h2>Грузы</h2>
-        <ul id="cargo-list"></ul>
-      </section>
+    </section>
+    <section class="panel companies-panel" id="panel-companies">
+      <div class="toolbar">
+        <h2>Компании</h2>
+        <span class="panel-note">итог с начала прогона · штриховка — ожидаемое по сделкам в работе · справа — покрытие постоянных расходов маржой · клик — страница компании</span>
+      </div>
+      <div id="companies"></div>
     </section>
   </main>
   <main class="log-board" id="view-log" role="tabpanel" aria-labelledby="tab-log" hidden>
@@ -301,7 +297,7 @@
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=etk146"></script>
-  <script src="/static/stats.js?v=etk147"></script>
-  <script src="/static/app.js?v=etk146"></script>
+  <script src="/static/stats.js?v=home2"></script>
+  <script src="/static/app.js?v=home2"></script>
 </body>
 </html>

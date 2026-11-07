@@ -187,20 +187,18 @@ def _ladder(sim: WorldSim) -> dict[str, int | float]:
 def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
     """Рейсы каждой машины в окне вокруг «сейчас», загрузка и доля гружёного пробега.
 
-    Загрузка — рабочее время пробега с грузом (от конца погрузки до прибытия)
-    к рабочему времени со старта. Это доля возможного пробега, которую машина
-    прошла с грузом: скорость одна, поэтому время пути совпадает с километрами.
-    Порожний подгон и простой в числитель не входят и процент не поднимают.
+    Загрузка — рабочее время с грузом (от начала погрузки до конца выгрузки) к рабочему времени
+    со старта; порожний подгон и простой (в том числе ожидание погрузки) — отдельными долями,
+    втроём 100 %. Считает WorldSim.truck_time, как сводка прогона.
     «С грузом» — уже пройденные гружёные километры к сумме гружёных и порожних.
     Простой в эту долю не входит. Если машина ещё не ехала, доля 0.
     Машина уже в городе погрузки выезжает в начале погрузки: arrive_pickup у неё раньше depart_at.
     """
-    scenario = sim.engine.scenario
-    start = sim.engine.clock.start
     window_from = now - FLEET_BACK
     window_to = now + FLEET_AHEAD
+    scenario = sim.engine.scenario
+    start = sim.engine.clock.start
     day_start, day_end = scenario.day_start, scenario.day_end
-    span = work_between(start, now, day_start=day_start, day_end=day_end) if now > start else 0
     trips: dict[str, list[dict[str, Any]]] = {}
     mileage: dict[str, list[TripPlan]] = {}
     for cargo_id, plan in sim.plans.items():
@@ -231,13 +229,10 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
         )
     trucks: list[dict[str, Any]] = []
     for truck in sim.engine.trucks.values():
-        loaded_seconds = 0
+        loaded_s, deadhead_s, span = sim.truck_time(truck.truck_id, now)
         loaded_km = 0.0
         deadhead_km = 0.0
         for plan in mileage.get(truck.truck_id, ()):
-            loaded_seconds += _overlap_work(
-                plan.load_end, plan.arrive_dest, start, now, day_start=day_start, day_end=day_end
-            )
             loaded_km += _driven_km(
                 plan.load_end, plan.arrive_dest, start, now, plan.loaded_km, day_start=day_start, day_end=day_end
             )
@@ -253,7 +248,9 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
                 "company_id": truck.company_id,
                 "city": truck.city,
                 "state": truck.state,
-                "utilization_pct": 100.0 * loaded_seconds / span if span > 0 else 0.0,
+                "utilization_pct": 100.0 * loaded_s / span if span > 0 else 0.0,
+                "deadhead_time_pct": 100.0 * deadhead_s / span if span > 0 else 0.0,
+                "idle_pct": 100.0 * (span - loaded_s - deadhead_s) / span if span > 0 else 0.0,
                 "loaded_share_pct": 100.0 * loaded_km / driven if driven > 0 else 0.0,
                 "trips": rows,
             }

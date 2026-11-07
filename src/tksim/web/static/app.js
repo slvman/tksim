@@ -14,8 +14,6 @@ const companiesEl = document.querySelector("#companies");
 const journalEl = document.querySelector("#journal");
 const filterCompany = document.querySelector("#filter-company");
 const filterType = document.querySelector("#filter-type");
-const cargoList = document.querySelector("#cargo-list");
-const tripList = document.querySelector("#trip-list");
 const dialogsEl = document.querySelector("#dialogs");
 const dialogSearch = document.querySelector("#dialog-search");
 const dialogCompany = document.querySelector("#dialog-company");
@@ -291,8 +289,6 @@ function applySnapshot(next, live = false) {
   if (typeof renderStats === "function") renderStats();
   renderCompanies();
   renderMapStructure();
-  renderTrips();
-  renderCargos();
   renderFreight();
   fillCompanyFilter();
   let cargoStale = false;
@@ -341,56 +337,30 @@ function renderSpeeds() {
 }
 
 function renderCompanies() {
-  const plSig = (c) => (typeof companyPlSig === "function" ? companyPlSig(c) : null);
-  const shown = state.companies.map((c) => [c.id, c.name, c.color, c.kind, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out, plSig(c)]);
+  const sig = (c) => (typeof companyCardSig === "function" ? companyCardSig(c) : null);
+  const shown = state.companies.map((c) => [c.id, c.name, c.color, c.kind, c.home, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out, sig(c)]);
   if (unchanged("companies", shown)) return;
   companiesEl.replaceChildren(
     ...state.companies.map((company) => {
       const card = document.createElement("button");
       card.type = "button";
-      card.className = "card";
+      card.className = `card company-card is-${company.kind}`;
+      card.style.setProperty("--c", company.color);
       card.title = `Открыть ${company.name}`;
-      const head = document.createElement("header");
-      const left = document.createElement("span");
-      left.className = "card-name";
-      const swatch = document.createElement("i");
-      swatch.className = "swatch";
-      swatch.style.background = company.color;
-      left.append(swatch, document.createTextNode(company.name));
-      const earned = document.createElement("span");
-      const amount = Number(company.earned_rub) || 0;
-      earned.className = "card-earned" + (amount < 0 ? " is-neg" : "") + (amount === 0 ? " is-zero" : "");
-      earned.textContent = typeof rubText === "function" ? rubText(amount) : `${money(amount)} ₽`;
-      head.append(left, earned);
-      // Итог от нуля, штриховка — ожидаемое по сделкам в работе; справа — покрытие постоянных маржой.
-      const pl = document.createElement("div");
-      pl.className = "card-pl";
-      if (typeof companyPlHtml === "function") pl.innerHTML = companyPlHtml(company);
+      if (typeof companyCardHtml === "function") {
+        card.innerHTML = companyCardHtml(company);
+      } else {
+        const head = document.createElement("header");
+        head.textContent = company.name;
+        card.append(head);
+      }
+      // Под показателями — то, чего в них нет, и диалоги за последний час.
       const counts = document.createElement("div");
       counts.className = "counts";
-      const c = company.counts;
-      const bits =
-        company.kind === "forwarder"
-          ? [
-              ["нераспр.", c.open_cargos, "Нераспределённые грузы"],
-              ["перев.", c.active_trips, "Исполняемые перевозки"],
-            ]
-          : [
-              ["рейс.", c.active_trips, "Рейсы в исполнении"],
-              ["св.", c.free, "Свободные машины"],
-              ["предл.", c.open_cargos, "Предложенные актуальные грузы"],
-            ];
-      for (const [name, value, hint] of bits) {
-        const item = document.createElement("span");
-        item.title = hint;
-        if (!value) item.className = "is-zero";
-        const strong = document.createElement("b");
-        strong.textContent = String(value);
-        item.append(strong, ` ${name}`);
-        counts.append(item);
-      }
+      if (typeof companyCardFoot === "function") counts.innerHTML = companyCardFoot(company);
       const pulse = document.createElement("span");
       pulse.className = "dialog-pulse";
+      pulse.title = "Диалоги за последний час: входящие ↓ и исходящие ↑";
       for (const [arrow, value] of [["↓", company.dialogs_in ?? 0], ["↑", company.dialogs_out ?? 0]]) {
         const part = document.createElement("span");
         if (!value) part.className = "is-zero";
@@ -398,7 +368,7 @@ function renderCompanies() {
         pulse.append(part, " ");
       }
       counts.append(pulse);
-      card.append(head, pl, counts);
+      card.append(counts);
       card.addEventListener("click", () => {
         window.open(`/company/${encodeURIComponent(company.id)}`, "_blank", "noopener");
       });
@@ -534,65 +504,31 @@ function fitFrame(frame, cities) {
   lockMapLimits(cities);
 }
 
-/** Высота блока всех компаний (по 2 в ряд) по натуральному scrollHeight. */
-function companiesBlockHeight(companiesEl) {
-  if (!companiesEl) return 220;
-  const prevH = companiesEl.style.height;
-  const prevMin = companiesEl.style.minHeight;
-  companiesEl.style.height = "auto";
-  companiesEl.style.minHeight = "0";
-  companiesEl.style.maxHeight = "none";
-  companiesEl.style.overflow = "visible";
-  // scrollHeight надёжнее getBoundingClientRect, пока карта не отъела место.
-  const need = Math.ceil(companiesEl.scrollHeight) + 6;
-  companiesEl.style.height = prevH;
-  companiesEl.style.minHeight = prevMin;
-  return Math.max(need, 40);
-}
-
-/**
- * Блок #map с geo-aspect (~0.62). Сначала резерв под все компании без скролла,
- * карте — оставшаяся высота (можно чуть меньше); при нехватке сужаем ширину.
- */
+/** Карта на «Сейчас» — во всю высоту своего ряда, ширина по geo-aspect (~0.62), не шире половины дашборда. */
 function sizeMapForCities(cities) {
   const column = document.querySelector(".map-column");
   const mapEl = document.querySelector("#map");
-  const companies = document.querySelector("#companies");
-  if (!column || !mapEl || !cities.length) return null;
+  const board = document.querySelector("#view-map");
+  if (!column || !mapEl || !board || !cities.length) return null;
   const frame = applyMapLimits(cities);
   const aspect = geoAspect(cityBoundsOf(cities));
-  const col = column.getBoundingClientRect();
-  // Обнулить карту, чтобы колонка и компании измерились без сжатия.
-  mapEl.style.height = "0px";
-  mapEl.style.maxHeight = "0px";
-  mapEl.style.width = "100%";
-  void column.offsetHeight;
-  const needCompanies = companiesBlockHeight(companies);
-  if (companies) {
-    companies.style.height = `${needCompanies}px`;
-    companies.style.minHeight = `${needCompanies}px`;
-    companies.style.maxHeight = `${needCompanies}px`;
-    companies.style.overflow = "hidden";
-  }
   let chromeH = 0;
-  for (const bar of column.querySelectorAll(".toolbar")) {
-    chromeH += bar.getBoundingClientRect().height;
-  }
-  // gap'ы колонки (4 × 6px между 5 рядами сетки) + небольшой запас.
-  chromeH += 6 * 4 + 8;
-  const maxH = Math.max(120, col.height - needCompanies - chromeH);
-  const maxW = Math.max(220, col.width);
-  let width = maxW;
-  let height = width / aspect;
-  if (height > maxH) {
-    height = maxH;
-    width = height * aspect;
+  for (const bar of column.querySelectorAll(".toolbar")) chromeH += bar.getBoundingClientRect().height + 6;
+  const maxH = Math.max(240, column.clientHeight - chromeH);
+  // Узкий экран: колонки встают друг под другом, карта может занять всю ширину.
+  const stacked = window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
+  const maxW = Math.max(240, stacked ? board.clientWidth - 20 : board.clientWidth * 0.5);
+  let height = maxH;
+  let width = height * aspect;
+  if (width > maxW) {
+    width = maxW;
+    height = width / aspect;
   }
   mapEl.style.width = `${Math.round(width)}px`;
   mapEl.style.height = `${Math.round(height)}px`;
   mapEl.style.aspectRatio = String(aspect);
-  mapEl.style.maxWidth = "100%";
-  mapEl.style.maxHeight = `${Math.round(maxH)}px`;
+  mapEl.style.maxWidth = "none";
+  mapEl.style.maxHeight = "none";
   return frame;
 }
 
@@ -602,27 +538,8 @@ function fitCities(cities) {
   requestAnimationFrame(() => {
     map.invalidateSize({ pan: false });
     fitFrame(frame, cities);
-    requestAnimationFrame(() => {
-      // Если 5-я строка компаний всё ещё ниже низа колонки — ещё ужать карту.
-      const column = document.querySelector(".map-column");
-      const companies = document.querySelector("#companies");
-      const mapEl = document.querySelector("#map");
-      const last = companies && companies.querySelector(".card:last-child");
-      if (column && companies && mapEl && last) {
-        const colBottom = column.getBoundingClientRect().bottom;
-        const lastBottom = last.getBoundingClientRect().bottom;
-        if (lastBottom > colBottom - 1) {
-          const shrink = Math.ceil(lastBottom - colBottom + 4);
-          const nextH = Math.max(120, mapEl.getBoundingClientRect().height - shrink);
-          const aspect = geoAspect(cityBoundsOf(cities));
-          mapEl.style.height = `${nextH}px`;
-          mapEl.style.width = `${Math.round(nextH * aspect)}px`;
-          mapEl.style.maxHeight = `${nextH}px`;
-        }
-      }
-      map.invalidateSize({ pan: false });
-      fitFrame(frame, cities);
-    });
+    // Ширина «Парка» — остаток от карты: перерисовать сразу, а не со следующим кадром сервера.
+    if (typeof renderFleet === "function") renderFleet();
   });
 }
 
@@ -721,15 +638,6 @@ function renderMapStructure() {
   }
 }
 
-/** Исключения из обычного хода рейса — короткая пометка; «в рейсе» не пишем. */
-function tripExceptionNote(trip) {
-  if (trip.empty || trip.status === "to_pickup") return "порожний";
-  if (trip.status === "loading") return "ожидание";
-  if (trip.status === "unloading") return "выгрузка";
-  if (trip.status === "delivered") return "доставлен";
-  return "";
-}
-
 function tripCargoIds() {
   return uniqueIds(((state && state.trips) || []).map((trip) => trip.cargo_id));
 }
@@ -738,75 +646,6 @@ function panelCargoIds() {
   if (!state) return [];
   const order = { searching: 0, new: 1, assigned: 2, loading: 3, in_transit: 4, delivered: 5, expired: 6 };
   return uniqueIds([...state.cargos].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9)).map((cargo) => cargo.id));
-}
-
-function entityListLink(kind, id, className, text, onOpen) {
-  const item = document.createElement("li");
-  const link = document.createElement("a");
-  link.href = entityHref(kind, id);
-  link.className = className;
-  link.dataset.key = id;
-  link.textContent = text;
-  link.addEventListener("click", (event) => {
-    if (!samePageEntityClick(event)) return;
-    event.preventDefault();
-    onOpen();
-  });
-  item.append(link);
-  return item;
-}
-
-function renderTrips() {
-  if (!tripList || !state) return;
-  const rows = state.trips || [];
-  if (unchanged("trips", rows.map((t) => [t.truck_id, t.origin, t.dest, t.cargo_id, t.status, t.empty, t.pair_cargo_id, t.pair_deal_id]))) return;
-  tripList.replaceChildren(
-    ...rows.map((trip) => {
-      const note = tripExceptionNote(trip);
-      const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
-      const pair = pairPhrase(trip);
-      const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
-      return entityListLink(
-        "trip",
-        trip.cargo_id,
-        `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`,
-        `${trip.truck_id} ${route} · ${tail}`,
-        () => openTrip(trip.cargo_id, { getIds: tripCargoIds }),
-      );
-    }),
-  );
-  if (!rows.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет рейсов";
-    tripList.append(empty);
-  }
-  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
-}
-
-function renderCargos() {
-  if (!cargoList || !state) return;
-  // поиск/новый без слова; остальные — цветом класса, без дат и «погрузка».
-  const order = { searching: 0, new: 1, assigned: 2, loading: 3, in_transit: 4, delivered: 5, expired: 6 };
-  const rows = [...state.cargos].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9));
-  if (unchanged("cargos", rows.map((c) => [c.id, c.origin, c.dest, c.price_rub, c.state]))) return;
-  cargoList.replaceChildren(
-    ...rows.map((cargo) => {
-      const stateKey = cargo.state || "new";
-      return entityListLink(
-        "cargo",
-        cargo.id,
-        `linkish cargo-row cargo-${stateKey}`,
-        `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`,
-        () => openCargo(cargo.id, { getIds: panelCargoIds }),
-      );
-    }),
-  );
-  if (!rows.length) {
-    const empty = document.createElement("li");
-    empty.textContent = "Нет грузов";
-    cargoList.append(empty);
-  }
-  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
 }
 
 function sharePct(value) {

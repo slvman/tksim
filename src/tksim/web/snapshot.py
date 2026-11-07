@@ -323,12 +323,18 @@ def _freight(
             "empty_km": summary.empty_km,
             "empty_share_pct": summary.empty_share * 100.0,
             "utilization_pct": summary.utilization * 100.0,
+            "deadhead_time_pct": summary.deadhead_time_share * 100.0,
+            "idle_pct": summary.idle_share * 100.0,
             "in_transit_rows": phases["in_transit"],
             "waiting_rows": phases["waiting"],
             "completed_rows": phases["completed"],
             **_trip_stats(sim, trip_rows, fleet),
         },
     }
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
 
 
 def _pct(part: float, whole: float) -> float | None:
@@ -392,8 +398,12 @@ def _trip_stats(sim: WorldSim, rows: list[dict[str, Any]], fleet: list[dict[str,
     _, single_cost, single_profit = _carrier_totals(singles)
 
     utilization: dict[str, list[float]] = {}
+    deadhead_time: dict[str, list[float]] = {}
+    idle_time: dict[str, list[float]] = {}
     for truck in fleet:
         utilization.setdefault(truck["company_id"], []).append(float(truck["utilization_pct"]))
+        deadhead_time.setdefault(truck["company_id"], []).append(float(truck["deadhead_time_pct"]))
+        idle_time.setdefault(truck["company_id"], []).append(float(truck["idle_pct"]))
     carriers: list[dict[str, Any]] = []
     for company in sim.engine.scenario.companies:
         if company.kind != "carrier":
@@ -420,6 +430,8 @@ def _trip_stats(sim: WorldSim, rows: list[dict[str, Any]], fleet: list[dict[str,
                 "empty_km": own_empty,
                 "empty_share_pct": _pct(own_empty, own_loaded + own_empty),
                 "utilization_pct": sum(trucks) / len(trucks) if trucks else None,
+                "deadhead_time_pct": _mean(deadhead_time.get(company.company_id, [])),
+                "idle_pct": _mean(idle_time.get(company.company_id, [])),
                 "revenue_rub": revenue,
                 "cost_rub": cost,
                 "profit_rub": profit,

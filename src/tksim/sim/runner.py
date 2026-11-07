@@ -213,6 +213,12 @@ class WorldSim:
         loaded = sum(plan.loaded_km for plan in self.plans.values())
         empty = sum(plan.deadhead_km for plan in self.plans.values())
         moved = loaded + empty
+        loaded_s = deadhead_s = span = 0
+        for truck in self.engine.trucks.values():
+            truck_loaded, truck_deadhead, truck_span = self.truck_time(truck.truck_id)
+            loaded_s += truck_loaded
+            deadhead_s += truck_deadhead
+            span += truck_span
         return Summary(
             created=created,
             delivered=delivered,
@@ -221,7 +227,9 @@ class WorldSim:
             loaded_km=loaded,
             empty_km=empty,
             empty_share=(empty / moved) if moved else 0.0,
-            utilization=self._utilization(),
+            utilization=loaded_s / span if span else 0.0,
+            deadhead_time_share=deadhead_s / span if span else 0.0,
+            idle_share=(span - loaded_s - deadhead_s) / span if span else 0.0,
         )
 
     def _next_time(self) -> datetime | None:
@@ -1188,20 +1196,34 @@ class WorldSim:
                 negotiation.next_round_at = morning
         self._dirty = True
 
-    def _utilization(self) -> float:
+    def truck_time(self, truck_id: str, now: datetime | None = None) -> tuple[int, int, int]:
+        """Рабочие секунды машины со старта прогона до now: с грузом, порожним подгоном и всего.
+
+        С грузом — от начала погрузки до конца выгрузки; подгон — от выезда до прибытия к погрузке
+        (у машины, уже стоящей в городе погрузки, его нет). Остальное — простой, в том числе
+        ожидание погрузки на месте. Рейсы снятых грузов не входят, будущий путь — тоже.
+        """
         start = self.engine.clock.start
-        end = self.engine.clock.now
-        span = self._elapsed(start, end) * len(self.engine.trucks)
-        if span <= 0:
-            return 0.0
-        busy = 0.0
-        for truck in self.engine.trucks.values():
-            for binding in truck.bindings:
-                left = binding.start if binding.start > start else start
-                right = binding.end if binding.end < end else end
-                if right > left:
-                    busy += self._elapsed(left, right)
-        return busy / span
+        end = self.engine.clock.now if now is None else now
+        span = self._elapsed(start, end) if end > start else 0
+
+        def clipped(left: datetime, right: datetime) -> int:
+            left = max(left, start)
+            right = min(right, end)
+            return self._elapsed(left, right) if right > left else 0
+
+        loaded = deadhead = 0
+        for plan in self.plans.values():
+            if plan.truck_id != truck_id:
+                continue
+            cargo = self.cargos.get(plan.cargo_id)
+            if cargo is not None and cargo.state == "expired":
+                continue
+            loaded += clipped(plan.load_start, plan.unload_end)
+            if plan.arrive_pickup > plan.depart_at:
+                deadhead += clipped(plan.depart_at, plan.arrive_pickup)
+        loaded = min(loaded, span)
+        return loaded, min(deadhead, span - loaded), span
 
 
 def _calendar_days(start: date, end: date) -> list[date]:

@@ -191,7 +191,6 @@ const checks = {
   appTrip: /async function openTrip/.test(app),
   appCargoHref: /entityHref\(\s*["']cargo["']/.test(app),
   appDialogHref: /entityHref\(\s*["']dialog["']/.test(app),
-  appTripList: /entityListLink\(\s*["']trip["']/.test(app),
   companyApply: /async function applyDeepLink/.test(company),
   companyTrip: /async function openTrip/.test(company) && /entityListLink\(\s*["']trip["']/.test(company),
   popstate: /addEventListener\(\s*["']popstate["']/.test(app) && /addEventListener\(\s*["']popstate["']/.test(company),
