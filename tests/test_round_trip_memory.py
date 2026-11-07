@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-
 from test_phase1_sim import _cargo, _offer
 from tksim.agents.rules import combined_margin_clears
 from tksim.bus.envelope import PREFIX

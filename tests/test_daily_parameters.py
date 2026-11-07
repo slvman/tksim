@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from email.message import Message
 from pathlib import Path
 
