@@ -29,6 +29,7 @@ from tksim.web.company_settings import (
     company_settings_path as default_company_settings_path,
 )
 from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
+from tksim.web.margin import build_margin_model
 from tksim.web.pulse import DialogPulse
 from tksim.web.settings import (
     SystemSettings,
@@ -260,6 +261,10 @@ class LiveSession:
     def company(self, company_id: str) -> dict[str, Any] | None:
         with self._lock:
             return build_company(self.sim, company_id)
+
+    def margin_model(self) -> dict[str, Any]:
+        with self._lock:
+            return build_margin_model(self.sim)
 
     def events(self, *, company: str | None, kind: str | None, limit: int) -> list[dict[str, Any]]:
         with self._lock:

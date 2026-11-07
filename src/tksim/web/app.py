@@ -75,6 +75,7 @@ def create_app(
             or path.startswith("/static/")
             or path.startswith("/company/")
             or path.startswith("/settings")
+            or path == "/margin"
         ):
             response.headers["Cache-Control"] = "no-cache"
         return response
@@ -92,6 +93,10 @@ def create_app(
     @app.get("/settings/companies")
     def company_settings_index() -> FileResponse:
         return FileResponse(STATIC / "company-settings.html")
+
+    @app.get("/margin")
+    def margin_page() -> FileResponse:
+        return FileResponse(STATIC / "margin.html")
 
     @app.get("/company/{company_id}/settings")
     def company_settings_page(company_id: str) -> FileResponse:
@@ -125,6 +130,10 @@ def create_app(
         if payload is None:
             raise HTTPException(status_code=404, detail="company not found")
         return payload
+
+    @app.get("/api/margin-model")
+    def margin_model() -> dict[str, Any]:
+        return session.margin_model()
 
     @app.get("/api/events")
     def events(company: str | None = None, type: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:

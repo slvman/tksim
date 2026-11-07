@@ -1,0 +1,1341 @@
+/* Страница «Маржа»: контролы, ставки во времени, разложение маржи, ход торга, карта направлений, круг.
+ * Формулы — margin-model.js (зеркало rules.py). Данные — /api/margin-model или window.__MARGIN_DATA__. */
+"use strict";
+
+(function () {
+  const M = window.MarginModel;
+  const SVG = "http://www.w3.org/2000/svg";
+  const NB = " ";
+  const C = {
+    price: "#3987e5",
+    forwarder: "#d95926",
+    carrier: "#199e70",
+    cost: "#8796a5",
+    costDark: "#4f5d6b",
+    grid: "#2a3644",
+    axis: "#3a4a5a",
+    surface: "#1a242f",
+    text: "#e7eef4",
+    muted: "#8ea0b3",
+    amber: "#f0b429",
+  };
+  /* Последовательная шкала карты направлений: синий, от тёмного (мало) к светлому (много). */
+  const RAMP = ["#184f95", "#1c5cab", "#2a78d6", "#5598e7", "#86b6ef", "#b7d3f6"];
+  const RAMP_INK = ["#ffffff", "#ffffff", "#ffffff", "#ffffff", "#0b0b0b", "#0b0b0b"];
+
+  const SERIES = [
+    { key: "price", name: "Цена заказчика (лестница)", short: "Цена", color: C.price, channels: ["forwarder", "own"] },
+    { key: "ceiling", name: "Потолок экспедитора = цена × (1 − пол маржи)", short: "Потолок эксп.", color: C.forwarder, channels: ["forwarder"] },
+    { key: "round", name: "Ставка раунда = цена × (1 − маржа)", short: "Ставка раунда", color: C.forwarder, dash: "6 4", channels: ["forwarder"] },
+    { key: "threshold", name: "Порог ТК = себестоимость × (1 + маржа машины)", short: "Порог ТК", color: C.carrier, channels: ["forwarder", "own"] },
+    { key: "instant", name: "«Готов» сразу = порог + 5 п. п.", short: "«Готов» сразу", color: C.carrier, dash: "6 4", channels: ["forwarder"] },
+    { key: "cost", name: "Себестоимость рейса", short: "Себестоимость", color: C.cost, channels: ["forwarder", "own"] },
+  ];
+
+  const state = {
+    data: null,
+    lanes: new Map(),
+    hidden: new Set(),
+    sim: null,
+    controls: null,
+    hoverIndex: null,
+    roundRate: new Map(),
+  };
+
+  const $ = (selector) => document.querySelector(selector);
+
+  /* ---------- форматирование ---------- */
+
+  function num(value, digits = 1) {
+    return Number(value).toLocaleString("ru-RU", { maximumFractionDigits: digits, minimumFractionDigits: 0 });
+  }
+  function rub(value) {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    const n = Math.round(Number(value));
+    return (n < 0 ? "−" : "") + Math.abs(n).toLocaleString("ru-RU") + NB + "₽";
+  }
+  function pct(value, digits = 1) {
+    if (value == null || !Number.isFinite(value)) return "—";
+    return (value < 0 ? "−" : "") + num(Math.abs(value), digits) + NB + "%";
+  }
+  function pts(value) {
+    return num(value, 2) + NB + "п." + NB + "п.";
+  }
+  function signed(value, digits = 2) {
+    const text = num(Math.abs(value), digits);
+    if (Math.abs(value) < 1e-9) return "0";
+    return (value < 0 ? "−" : "+") + text;
+  }
+  function duration(hours) {
+    if (hours < 1e-9) return "сразу";
+    const total = Math.round(hours * 60);
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    if (!h) return `${m}${NB}мин`;
+    return m ? `${h}${NB}ч ${m}${NB}мин` : `${h}${NB}ч`;
+  }
+  function compactRub(value) {
+    if (Math.abs(value) >= 10000) return `${num(value / 1000, 1)}${NB}тыс.`;
+    return num(value, 0);
+  }
+  function hhmm(minutes) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  }
+  function baseDate() {
+    const iso = state.data.clock.now || state.data.clock.start;
+    const [y, mo, d] = iso.slice(0, 10).split("-").map(Number);
+    return { y, mo, d };
+  }
+  function dayLabel(dayIndex) {
+    const { y, mo, d } = baseDate();
+    const date = new Date(Date.UTC(y, mo - 1, d + dayIndex));
+    return `${String(date.getUTCDate()).padStart(2, "0")}.${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+  }
+  function daysInMonth(dayIndex) {
+    const { y, mo, d } = baseDate();
+    const date = new Date(Date.UTC(y, mo - 1, d + dayIndex));
+    return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+  }
+  function wall(sim, t) {
+    const { day, minutes } = sim.clock.wall(t);
+    return `${dayLabel(day)} ${hhmm(minutes)}`;
+  }
+  function parseHHMM(text) {
+    const [h, m] = text.split(":").map(Number);
+    return h * 60 + m;
+  }
+
+  /* ---------- DOM ---------- */
+
+  function svg(tag, attrs = {}, text) {
+    const node = document.createElementNS(SVG, tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value != null) node.setAttribute(key, String(value));
+    }
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function html(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (value == null) continue;
+      if (key === "className") node.className = value;
+      else if (key === "style") Object.assign(node.style, value);
+      else node.setAttribute(key, String(value));
+    }
+    for (const child of children) {
+      if (child == null) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+  function option(value, text, selected) {
+    const node = html("option", { value }, text);
+    if (selected) node.selected = true;
+    return node;
+  }
+
+  const tooltip = {
+    node: null,
+    show(x, y, build) {
+      const node = this.node;
+      node.replaceChildren();
+      build(node);
+      node.hidden = false;
+      const rect = node.getBoundingClientRect();
+      const left = x + 16 + rect.width > window.innerWidth ? x - 16 - rect.width : x + 16;
+      const top = Math.min(Math.max(8, y - rect.height / 2), window.innerHeight - rect.height - 8);
+      node.style.left = `${Math.max(8, left)}px`;
+      node.style.top = `${top}px`;
+    },
+    hide() {
+      this.node.hidden = true;
+    },
+  };
+  function ttHead(node, text) {
+    node.append(html("div", { className: "tt-head" }, text));
+  }
+  function ttRow(node, value, name, color, dash) {
+    const key = html("span", { className: dash ? "key dash" : "key", style: { borderTopColor: color || C.muted } });
+    node.append(html("div", { className: "tt-row" }, html("b", {}, value), key, html("span", {}, name)));
+  }
+  function ttFoot(node, text) {
+    node.append(html("div", { className: "tt-foot" }, text));
+  }
+
+  /* ---------- данные и контролы ---------- */
+
+  function company(id) {
+    return state.data.companies.find((item) => item.id === id);
+  }
+  function city(code) {
+    return state.data.cities.find((item) => item.code === code);
+  }
+  function cityName(code) {
+    const found = city(code);
+    return found ? found.name : code;
+  }
+  function laneOf(origin, dest) {
+    return state.lanes.get(`${origin}>${dest}`) || null;
+  }
+  function kmBetween(origin, dest) {
+    if (origin === dest) return 0;
+    const lane = laneOf(origin, dest);
+    return lane ? lane.km : 0;
+  }
+  function liftEligible(lane) {
+    const mean = state.data.mean_spread_rub_per_km;
+    return lane && lane.spread_rub_per_km != null && mean != null && lane.spread_rub_per_km > mean;
+  }
+
+  function fillControls() {
+    const d = state.data;
+    const cities = d.cities;
+    for (const id of ["#f-origin", "#f-dest", "#f-truck-city"]) $(id).replaceChildren();
+    $("#f-truck-city").append(option("", "в городе погрузки"));
+    for (const item of cities) {
+      $("#f-origin").append(option(item.code, item.name));
+      $("#f-dest").append(option(item.code, item.name));
+      $("#f-truck-city").append(option(item.code, item.name));
+    }
+    for (const item of d.companies) {
+      if (item.kind === "forwarder") $("#f-forwarder").append(option(item.id, item.name));
+      if (item.kind === "carrier") $("#f-carrier").append(option(item.id, item.name));
+    }
+    const start = parseHHMM(d.day.start);
+    const end = parseHHMM(d.day.end);
+    for (let minute = start; minute < end; minute += 15) {
+      $("#f-appear").append(option(String(minute), hhmm(minute), minute === start + 60));
+    }
+    $("#margin-source").textContent = d.rates_label;
+  }
+
+  function applyQuery() {
+    const params = new URLSearchParams(window.location.search);
+    const set = (id, key) => {
+      const value = params.get(key);
+      if (value == null) return;
+      const node = $(id);
+      if (node.tagName === "SELECT" && ![...node.options].some((item) => item.value === value)) return;
+      node.value = value;
+    };
+    $("#f-origin").value = "kzn";
+    $("#f-dest").value = "msk";
+    set("#f-origin", "from");
+    set("#f-dest", "to");
+    set("#f-channel", "channel");
+    set("#f-forwarder", "forwarder");
+    set("#f-carrier", "carrier");
+    set("#f-truck-city", "truck");
+    set("#f-idle", "idle");
+    set("#f-away", "away");
+    set("#f-step", "step");
+    set("#f-appear", "appear");
+    set("#f-lift", "lift");
+    if ($("#f-origin").value === $("#f-dest").value) $("#f-dest").value = state.data.cities.find((item) => item.code !== $("#f-origin").value).code;
+    resetTuning();
+    set("#f-board", "board");
+  }
+
+  function writeQuery(c) {
+    const params = new URLSearchParams({
+      from: c.origin,
+      to: c.dest,
+      channel: c.channel,
+      forwarder: c.forwarderId,
+      carrier: c.carrierId,
+      step: String(c.stepPct),
+      appear: String(c.appearMin),
+      idle: String(c.idle0),
+      away: String(c.away),
+      board: String(c.boardMinutes),
+    });
+    if ($("#f-truck-city").value) params.set("truck", $("#f-truck-city").value);
+    if (c.lift) params.set("lift", String(c.lift));
+    if (window.__MARGIN_DATA__ || !window.location.protocol.startsWith("http")) return;
+    try {
+      window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
+    } catch (error) {
+      /* Адрес — удобство, не состояние: без него страница работает так же. */
+    }
+  }
+
+  function resetTuning() {
+    const tuning = company($("#f-carrier").value).tuning;
+    $("#t-home").value = tuning.home_direction_margin;
+    $("#t-idle").value = tuning.idle_margin_discount;
+    $("#t-chain").value = tuning.chain_surcharge;
+    $("#t-round").value = tuning.round_trip_margin_pct;
+    $("#t-concession").value = tuning.concession_step;
+    /* Окно вариантов в прогоне случайное: carrier_offer_window_min..max этой ТК. По умолчанию — середина. */
+    const policy = company($("#f-carrier").value).policy;
+    $("#f-board").value = Math.round((policy.carrier_offer_window_min + policy.carrier_offer_window_max) / 2);
+  }
+
+  function finite(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  function readControls() {
+    const origin = $("#f-origin").value;
+    const live = company($("#f-carrier").value).tuning;
+    return {
+      origin,
+      dest: $("#f-dest").value,
+      channel: $("#f-channel").value,
+      forwarderId: $("#f-forwarder").value,
+      carrierId: $("#f-carrier").value,
+      truckCity: $("#f-truck-city").value || origin,
+      idle0: Math.max(0, finite($("#f-idle").value, 0)),
+      away: Number($("#f-away").value),
+      boardMinutes: Math.max(0, finite($("#f-board").value, 0)),
+      stepPct: Number($("#f-step").value),
+      appearMin: Number($("#f-appear").value),
+      lift: Number($("#f-lift").value),
+      tuning: {
+        home_direction_margin: finite($("#t-home").value, live.home_direction_margin),
+        idle_margin_discount: finite($("#t-idle").value, live.idle_margin_discount),
+        chain_surcharge: finite($("#t-chain").value, live.chain_surcharge),
+        round_trip_margin_pct: finite($("#t-round").value, live.round_trip_margin_pct),
+        concession_step: finite($("#t-concession").value, live.concession_step),
+      },
+    };
+  }
+
+  function buildInput(c, origin, dest, extra = {}) {
+    const d = state.data;
+    const lane = laneOf(origin, dest);
+    const carrier = company(c.carrierId);
+    const policy = company(c.forwarderId).policy;
+    const lift = liftEligible(lane) ? Math.min(c.lift, policy.margin_lift_max_pct) : 0;
+    const startMargin = Math.max(policy.margin_floor_pct, policy.margin_pct + lift);
+    const truckCity = extra.truckCity || c.truckCity;
+    return {
+      avg: lane.average_rub,
+      km: lane.km,
+      deadheadKm: kmBetween(truckCity, origin),
+      costPerKm: carrier.cost_rub_per_km,
+      emptyFactor: d.movement.empty_cost_factor,
+      origin,
+      dest,
+      home: carrier.home,
+      tuning: c.tuning,
+      idle0: c.idle0,
+      awayTrips: c.away,
+      stepPct: c.stepPct,
+      ladderStepHours: d.cargo.ladder_step_hours,
+      channel: c.channel,
+      policy,
+      startMargin,
+      dayStartMin: parseHHMM(d.day.start),
+      dayEndMin: parseHHMM(d.day.end),
+      cutoffMin: d.day.dialog_cutoff_min,
+      appearMin: c.appearMin,
+      kmPerDay: d.movement.km_per_day,
+      expireDays: d.cargo.expire_days,
+      startDelta: d.ladder.start_delta,
+      ceilingDelta: d.ladder.ceiling_delta,
+      boardMinutes: c.boardMinutes,
+      noSamples: Boolean(extra.noSamples),
+    };
+  }
+
+  function directionText(origin, dest, home) {
+    if (dest === home && origin !== home) return "домой";
+    if (origin === home) return "из дома";
+    return "мимо дома";
+  }
+
+  function failureText(sim, c) {
+    const f = sim.failure;
+    if (!f) return "";
+    if (f.kind === "gap") return "У направления нет средней ATI: цены и лестницы нет, экспедитор не торгуется, груз снимут через 7 суток.";
+    if (f.kind === "late") return `К ${wall(sim, f.t)} машина из ${cityName(c.truckCity)} уже не доедет до ${cityName(c.origin)} к снятию груза (${wall(sim, sim.horizon)}): ТК ответит «не успеть к погрузке».`;
+    if (f.kind === "never") {
+      if (c.channel === "own") return "Цена по лестнице не догоняет порог машины за срок груза — ТК его не возьмёт, груз снимут.";
+      if (c.stepPct <= 0) return "Цена не растёт (шаг 0 %), а встречная ТК выше потолка экспедитора — сделки не будет, груз снимут через 7 суток.";
+      return `Даже при максимальной цене потолок экспедитора ${rub(M.offerRate(sim.ladder.ceiling, sim.floor))} ниже встречной ТК ${rub(sim.quote.rate)} — сделки с этой ТК не будет.`;
+    }
+    if (f.kind === "expired") return "Срок 7 суток вышел раньше, чем ставки сошлись, — груз снят.";
+    return "";
+  }
+
+  /* ---------- KPI ---------- */
+
+  function kpi(label, value, sub, opts = {}) {
+    const node = html("div", { className: opts.warn ? "mg-kpi is-warn" : "mg-kpi" });
+    const head = html("div", { className: "k-label" });
+    if (opts.color) head.append(html("span", { className: "swatch", style: { display: "inline-block", width: "10px", height: "10px", borderRadius: "3px", background: opts.color } }));
+    head.append(label);
+    node.append(head, html("div", { className: "k-value" }, value));
+    if (sub) node.append(html("div", { className: "k-sub" }, sub));
+    return node;
+  }
+
+  function renderKpis(sim, c) {
+    const host = $("#mg-kpis");
+    host.replaceChildren();
+    const deal = sim.deal;
+    const avg = sim.ladder ? sim.ladder.average : null;
+    if (!deal) {
+      host.append(kpi("Сделка", "нет", failureText(sim, c), { warn: true }));
+      host.append(kpi("Цена заказчика на старте", sim.ladder ? rub(sim.ladder.start) : "—", avg ? `средняя ATI ${rub(avg)}` : "нет данных ATI"));
+      host.append(kpi("Себестоимость рейса", rub(sim.cost), `гружёный ${rub(sim.loaded)} + порожний ${rub(sim.empty)}`));
+      if (sim.quote) host.append(kpi("Встречная ТК", rub(sim.quote.rate), `потолок экспедитора тогда ${rub(sim.quote.ceiling)}`, { color: C.carrier }));
+      return;
+    }
+    host.append(kpi("Сделка", wall(sim, deal.t), deal.t < 1e-9 ? "сразу после запроса" : `через ${duration(deal.t)} рабочего времени`));
+    host.append(
+      kpi(
+        "Цена заказчика",
+        rub(deal.price),
+        avg ? `${pct(((deal.price - avg) / avg) * 100)} к средней ATI ${rub(avg)}` : "груз без цены ATI",
+        { color: C.price }
+      )
+    );
+    host.append(kpi("Ставка ТК", rub(deal.rate), c.channel === "own" ? "свой груз: ставка = цена груза" : `встречная ТК в ${wall(sim, sim.quote.t)}`, { color: C.carrier }));
+    if (c.channel === "forwarder") {
+      host.append(kpi("Маржа экспедитора", rub(deal.forwarderProfit), `${pct((deal.forwarderProfit / deal.price) * 100)} цены`, { color: C.forwarder }));
+    }
+    host.append(
+      kpi("Маржа ТК", rub(deal.carrierProfit), `${pct((deal.carrierProfit / deal.cost) * 100)} к себестоимости ${rub(deal.cost)}`, {
+        color: C.carrier,
+        warn: deal.carrierProfit < 0,
+      })
+    );
+    const fwdDay = fixedPerDay(c.forwarderId, deal.t, sim);
+    const tkDay = fixedPerDay(c.carrierId, deal.t, sim);
+    const need = (profit, perDay) => (profit > 0 ? num(Math.ceil(perDay / profit), 0) : "∞");
+    const parts = [];
+    if (c.channel === "forwarder") parts.push(`эксп. ${need(deal.forwarderProfit, fwdDay)}`);
+    parts.push(`ТК ${need(deal.carrierProfit, tkDay)}`);
+    host.append(kpi("Таких сделок на фикс. расходы дня", parts.join(" · "), `${rub(tkDay)} в день у ${c.carrierId}${c.channel === "forwarder" ? `, ${rub(fwdDay)} у ${c.forwarderId}` : ""}`));
+  }
+
+  function fixedPerDay(companyId, t, sim) {
+    const monthly = company(companyId).fixed_cost_rub_per_month || 0;
+    const { day } = sim.clock.wall(t);
+    return M.rubles(monthly / daysInMonth(day));
+  }
+
+  /* ---------- ставки во времени ---------- */
+
+  function niceTicks(lo, hi, count) {
+    if (!(hi - lo > 1e-9)) hi = lo + 1;
+    const raw = (hi - lo) / count;
+    const mag = 10 ** Math.floor(Math.log10(raw));
+    const norm = raw / mag;
+    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+    const ticks = [];
+    for (let v = Math.floor(lo / step) * step; v <= Math.ceil(hi / step) * step + step / 2; v += step) ticks.push(Math.round(v * 1000) / 1000);
+    return ticks;
+  }
+
+  function visibleSeries(channel) {
+    return SERIES.filter((item) => item.channels.includes(channel) && !state.hidden.has(item.key));
+  }
+
+  function renderLegend(c) {
+    const host = $("#timeline-legend");
+    host.replaceChildren();
+    for (const item of SERIES.filter((entry) => entry.channels.includes(c.channel))) {
+      const on = !state.hidden.has(item.key);
+      const button = html("button", { type: "button", "aria-pressed": on ? "true" : "false", title: on ? "Скрыть линию" : "Показать линию" });
+      button.append(html("span", { className: item.dash ? "key dash" : "key", style: { borderTopColor: item.color } }), item.name);
+      button.addEventListener("click", () => {
+        if (state.hidden.has(item.key)) state.hidden.delete(item.key);
+        else state.hidden.add(item.key);
+        render();
+      });
+      host.append(button);
+    }
+    const avg = html("span", { className: "item" });
+    avg.append(html("span", { className: "key", style: { borderTopColor: C.muted, borderTopWidth: "1px" } }), "средняя ATI");
+    host.append(avg);
+  }
+
+  function renderTimeline(sim, c) {
+    const host = $("#timeline");
+    host.replaceChildren();
+    if (!sim.ladder && c.channel === "forwarder") {
+      host.append(html("p", { className: "mg-empty" }, failureText(sim, c)));
+      return;
+    }
+    const series = visibleSeries(c.channel);
+    const width = Math.max(560, host.clientWidth);
+    const height = 380;
+    const m = { l: 64, r: 128, t: 36, b: 30 };
+    const iw = width - m.l - m.r;
+    const ih = height - m.t - m.b;
+    const x = (t) => m.l + (t / sim.horizon) * iw;
+
+    let lo = Infinity;
+    let hi = -Infinity;
+    const take = (v) => {
+      if (v == null || !Number.isFinite(v)) return;
+      lo = Math.min(lo, v);
+      hi = Math.max(hi, v);
+    };
+    for (const sample of sim.samples) for (const item of series) take(sample[item.key]);
+    if (sim.ladder) take(sim.ladder.average);
+    if (sim.quote) take(sim.quote.rate);
+    if (sim.deal) {
+      take(sim.deal.price);
+      take(sim.deal.rate);
+    }
+    if (!Number.isFinite(lo)) {
+      lo = 0;
+      hi = 1;
+    }
+    const ticks = niceTicks(lo - (hi - lo) * 0.04, hi + (hi - lo) * 0.04, 6);
+    const y0 = ticks[0];
+    const y1 = ticks[ticks.length - 1];
+    const y = (v) => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
+
+    const root = svg("svg", {
+      width,
+      height,
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      tabindex: 0,
+      "aria-label": "Ставки во времени: цена заказчика, потолок экспедитора, порог ТК и себестоимость. Стрелки влево и вправо двигают курсор по часам.",
+    });
+
+    /* «Поздно»: окна погрузки нет, но подгон должен доехать до снятия груза. */
+    const clampT = (t) => Math.min(sim.horizon, Math.max(0, t));
+    if (sim.latestDeal < sim.horizon) {
+      const a = x(clampT(sim.latestDeal));
+      root.append(svg("rect", { x: a, y: m.t, width: Math.max(0, m.l + iw - a), height: ih, fill: "rgba(0,0,0,0.3)" }));
+      root.append(svg("text", { x: Math.max(m.l + 4, Math.min(a + 4, m.l + iw - 230)), y: m.t - 8 }, "поздно: подгон не доедет до снятия груза"));
+    }
+    root.append(svg("text", { x: m.l + iw, y: m.t - 8, "text-anchor": "end" }, `снятие ${wall(sim, sim.horizon)}`));
+
+    /* Сетка и ось ₽. */
+    for (const tick of ticks) {
+      root.append(svg("line", { x1: m.l, x2: m.l + iw, y1: y(tick), y2: y(tick), stroke: C.grid, "stroke-width": 1 }));
+      root.append(svg("text", { x: m.l - 8, y: y(tick) + 4, "text-anchor": "end", class: "tick" }, compactRub(tick)));
+    }
+    /* Дни: рабочее время сжато, ночи нет — граница дня это 18:00 → 08:00. */
+    for (let dayIndex = 0; ; dayIndex += 1) {
+      const start = dayIndex * sim.dayHours - sim.clock.offset;
+      if (start >= sim.horizon - 1e-9) break;
+      const end = Math.min(sim.horizon, start + sim.dayHours);
+      if (start > 1e-9) root.append(svg("line", { x1: x(start), x2: x(start), y1: m.t, y2: m.t + ih, stroke: C.axis, "stroke-width": 1 }));
+      const a = Math.max(0, start);
+      if (end - a >= sim.dayHours * 0.3) root.append(svg("text", { x: (x(a) + x(end)) / 2, y: m.t + ih + 18, "text-anchor": "middle", class: "tick" }, dayLabel(dayIndex)));
+    }
+    root.append(svg("line", { x1: m.l, x2: m.l + iw, y1: m.t + ih, y2: m.t + ih, stroke: C.axis, "stroke-width": 1 }));
+
+    /* Средняя ATI — опорная тонкая линия. */
+    if (sim.ladder) {
+      const yy = y(sim.ladder.average);
+      root.append(svg("line", { x1: m.l, x2: m.l + iw, y1: yy, y2: yy, stroke: C.muted, "stroke-width": 1, opacity: 0.6 }));
+      root.append(svg("text", { x: m.l + iw - 4, y: yy - 4, "text-anchor": "end" }, `средняя ATI ${rub(sim.ladder.average)}`));
+    }
+
+    /* Встречная ТК держится у экспедитора от запроса до сделки. */
+    if (sim.quote && (!sim.deal || sim.deal.t > sim.quote.t + 1e-9)) {
+      const end = sim.deal ? sim.deal.t : sim.horizon;
+      const yy = y(sim.quote.rate);
+      root.append(svg("line", { x1: x(sim.quote.t), x2: x(end), y1: yy, y2: yy, stroke: C.carrier, "stroke-width": 1, "stroke-dasharray": "2 3" }));
+    }
+
+    /* Линии. */
+    const ends = [];
+    for (const item of series) {
+      let d = "";
+      let pen = false;
+      let last = null;
+      for (const sample of sim.samples) {
+        const v = sample[item.key];
+        if (v == null) {
+          pen = false;
+          continue;
+        }
+        d += `${pen ? "L" : "M"}${x(sample.t).toFixed(1)},${y(v).toFixed(1)}`;
+        pen = true;
+        last = v;
+      }
+      if (!d) continue;
+      root.append(svg("path", { d, fill: "none", stroke: item.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round", "stroke-dasharray": item.dash || null }));
+      if (last != null) ends.push({ y: y(last), text: item.short, color: item.color });
+    }
+
+    /* Подписи на правом конце с выносками, без наложения. */
+    ends.sort((a, b) => a.y - b.y);
+    const gap = 14;
+    for (let i = 0; i < ends.length; i += 1) ends[i].ly = Math.max(ends[i].y, i ? ends[i - 1].ly + gap : m.t);
+    for (let i = ends.length - 1; i >= 0; i -= 1) {
+      const limit = i === ends.length - 1 ? m.t + ih : ends[i + 1].ly - gap;
+      ends[i].ly = Math.min(ends[i].ly, limit);
+    }
+    for (const end of ends) {
+      root.append(svg("path", { d: `M${m.l + iw + 2},${end.y}L${m.l + iw + 10},${end.ly}L${m.l + iw + 14},${end.ly}`, fill: "none", stroke: end.color, "stroke-width": 1 }));
+      root.append(svg("text", { x: m.l + iw + 17, y: end.ly + 4, class: "ink" }, end.text));
+    }
+
+    /* Снижение маржи раунда. */
+    if (sim.cutAt != null && sim.cutAt <= sim.horizon && !state.hidden.has("round") && c.channel === "forwarder") {
+      const sample = sim.sampleAt(sim.cutAt);
+      if (sample.round != null) {
+        root.append(svg("circle", { cx: x(sim.cutAt), cy: y(sample.round), r: 3.5, fill: C.forwarder, stroke: C.surface, "stroke-width": 2 }));
+        root.append(svg("text", { x: x(sim.cutAt) + 7, y: y(sample.round) + 14 }, `маржа ${num(sim.startMargin)} → ${num(sim.cutMargin)} %`));
+      }
+    }
+
+    /* Встречная ТК в момент запроса. */
+    if (sim.quote) {
+      const qx = x(sim.quote.t);
+      const qy = y(sim.quote.rate);
+      root.append(svg("circle", { cx: qx, cy: qy, r: 4.5, fill: C.carrier, stroke: C.surface, "stroke-width": 2 }));
+      if (!sim.deal || sim.deal.t > sim.quote.t + 1e-9) root.append(svg("text", { x: qx + 8, y: qy - 6, class: "ink" }, `встречная ТК ${rub(sim.quote.rate)}`));
+    }
+
+    /* Сделка: вертикаль, точки и полоса «кому сколько». */
+    if (sim.deal && sim.ladder) {
+      const dx = x(sim.deal.t);
+      root.append(svg("line", { x1: dx, x2: dx, y1: m.t, y2: m.t + ih, stroke: C.text, "stroke-width": 1, opacity: 0.55 }));
+      const flip = dx > m.l + iw - 150;
+      const bx = flip ? dx - 14 : dx + 6;
+      const bar = (from, to, color) => {
+        const top = Math.min(y(from), y(to));
+        const h = Math.abs(y(from) - y(to));
+        if (h < 1) return;
+        root.append(svg("rect", { x: bx, y: top + 1, width: 8, height: Math.max(0, h - 2), rx: 3, fill: color }));
+      };
+      bar(sim.deal.cost, sim.deal.rate, C.carrier);
+      if (c.channel === "forwarder") bar(sim.deal.rate, sim.deal.price, C.forwarder);
+      const label = (value, text, cls) => {
+        root.append(svg("text", { x: flip ? bx - 6 : bx + 14, y: y(value) + 4, "text-anchor": flip ? "end" : "start", class: cls }, text));
+      };
+      if (c.channel === "forwarder") label((sim.deal.rate + sim.deal.price) / 2, `экспедитор ${rub(sim.deal.forwarderProfit)}`, "ink");
+      label((sim.deal.cost + sim.deal.rate) / 2, `ТК ${rub(sim.deal.carrierProfit)}`, "ink");
+      root.append(svg("text", { x: flip ? dx - 6 : dx + 6, y: m.t + 12, "text-anchor": flip ? "end" : "start", class: "strong" }, `сделка ${wall(sim, sim.deal.t)}`));
+      for (const [value, color] of [[sim.deal.price, C.price], [sim.deal.rate, C.carrier]]) {
+        root.append(svg("circle", { cx: dx, cy: y(value), r: 4.5, fill: color, stroke: C.surface, "stroke-width": 2 }));
+      }
+    }
+
+    /* Курсор и подсказка. */
+    const cross = svg("line", { y1: m.t, y2: m.t + ih, stroke: C.text, "stroke-width": 1, opacity: 0.4, visibility: "hidden" });
+    const dots = svg("g", { visibility: "hidden" });
+    root.append(cross, dots);
+    const hit = svg("rect", { x: m.l, y: m.t, width: iw, height: ih, fill: "transparent" });
+    root.append(hit);
+
+    const show = (index, clientX, clientY) => {
+      index = Math.max(0, Math.min(sim.samples.length - 1, index));
+      state.hoverIndex = index;
+      const sample = sim.samples[index];
+      const px = x(sample.t);
+      cross.setAttribute("x1", px);
+      cross.setAttribute("x2", px);
+      cross.setAttribute("visibility", "visible");
+      dots.replaceChildren();
+      for (const item of series) {
+        const v = sample[item.key];
+        if (v == null) continue;
+        dots.append(svg("circle", { cx: px, cy: y(v), r: 4, fill: item.color, stroke: C.surface, "stroke-width": 2 }));
+      }
+      dots.setAttribute("visibility", "visible");
+      if (clientX == null) {
+        const rect = root.getBoundingClientRect();
+        clientX = rect.left + px;
+        clientY = rect.top + m.t + ih / 3;
+      }
+      tooltip.show(clientX, clientY, (node) => {
+        ttHead(node, `${wall(sim, sample.t)} · ${duration(sample.t)} после появления`);
+        for (const item of series) {
+          const v = sample[item.key];
+          if (v != null) ttRow(node, rub(v), item.short, item.color, item.dash);
+        }
+        const mg = sample.margin;
+        ttFoot(node, `маржа машины ${pts(mg.margin)} · простой ${num(sample.idle, 1)}${NB}ч`);
+        if (sample.t > sim.latestDeal) ttFoot(node, "подгон уже не доедет до снятия груза");
+      });
+      renderWaterfall(sim, c, sample.t);
+    };
+    const hide = () => {
+      state.hoverIndex = null;
+      cross.setAttribute("visibility", "hidden");
+      dots.setAttribute("visibility", "hidden");
+      tooltip.hide();
+      renderWaterfall(sim, c, defaultMoment(sim));
+    };
+    const indexAt = (clientX) => {
+      const rect = root.getBoundingClientRect();
+      const t = ((clientX - rect.left - m.l) / iw) * sim.horizon;
+      return Math.round(t / sim.sampleStep);
+    };
+    hit.addEventListener("pointermove", (event) => show(indexAt(event.clientX), event.clientX, event.clientY));
+    hit.addEventListener("pointerleave", hide);
+    root.addEventListener("blur", hide);
+    root.addEventListener("focus", () => show(Math.round(defaultMoment(sim) / sim.sampleStep)));
+    root.addEventListener("keydown", (event) => {
+      const perHour = Math.round(1 / sim.sampleStep);
+      const current = state.hoverIndex == null ? 0 : state.hoverIndex;
+      if (event.key === "ArrowRight") show(current + (event.shiftKey ? 1 : perHour));
+      else if (event.key === "ArrowLeft") show(current - (event.shiftKey ? 1 : perHour));
+      else if (event.key === "Home") show(0);
+      else if (event.key === "End") show(sim.samples.length - 1);
+      else if (event.key === "Escape") hide();
+      else return;
+      event.preventDefault();
+    });
+    host.append(root);
+  }
+
+  function defaultMoment(sim) {
+    if (sim.deal) return sim.deal.t;
+    if (sim.quote) return sim.quote.t;
+    return 0;
+  }
+
+  function renderTable(sim, c) {
+    const host = $("#timeline-table");
+    host.replaceChildren();
+    const series = SERIES.filter((item) => item.channels.includes(c.channel));
+    const table = html("table");
+    const head = html("tr", {}, html("th", {}, "Время"), html("th", {}, "С появления"));
+    for (const item of series) head.append(html("th", {}, item.short));
+    head.append(html("th", {}, "Маржа машины"), html("th", {}, "Простой"));
+    table.append(html("thead", {}, head));
+    const body = html("tbody");
+    const perHour = Math.round(1 / sim.sampleStep);
+    const dealIndex = sim.deal ? Math.round(sim.deal.t / sim.sampleStep) : -1;
+    for (let i = 0; i < sim.samples.length; i += 1) {
+      if (i % perHour !== 0 && i !== dealIndex) continue;
+      const sample = sim.samples[i];
+      const row = html("tr", { className: i === dealIndex ? "is-deal" : null }, html("td", {}, wall(sim, sample.t) + (i === dealIndex ? " · сделка" : "")), html("td", {}, duration(sample.t)));
+      for (const item of series) row.append(html("td", {}, rub(sample[item.key])));
+      row.append(html("td", {}, pts(sample.margin.margin)), html("td", {}, `${num(sample.idle, 1)}${NB}ч`));
+      body.append(row);
+    }
+    table.append(body);
+    host.append(table);
+  }
+
+  /* ---------- деление цены ---------- */
+
+  function renderSplit(sim, c) {
+    const host = $("#split");
+    host.replaceChildren();
+    const deal = sim.deal;
+    if (!deal) {
+      host.append(html("p", { className: "mg-empty" }, `Сделки нет — делить нечего. ${failureText(sim, c)}`));
+      return;
+    }
+    if (!sim.ladder) {
+      host.append(html("p", { className: "mg-empty" }, "Свой груз без средней ATI ТК везёт с нулевой ценой: выручки нет, убыток — вся себестоимость " + rub(sim.cost) + "."));
+      return;
+    }
+    const parts = [
+      { name: "Гружёный пробег", value: deal.loaded, color: C.costDark, ink: "#ffffff", note: "себестоимость" },
+      { name: "Порожний подгон", value: deal.empty, color: C.cost, ink: "#0b0b0b", note: "себестоимость" },
+      { name: "Маржа ТК", value: deal.carrierProfit, color: C.carrier, ink: "#ffffff", note: "ставка − себестоимость" },
+    ];
+    if (c.channel === "forwarder") parts.push({ name: "Маржа экспедитора", value: deal.forwarderProfit, color: C.forwarder, ink: "#ffffff", note: "цена − ставка ТК" });
+    const positive = parts.filter((part) => part.value > 0);
+    const total = positive.reduce((sum, part) => sum + part.value, 0);
+    const barWidth = Math.max(240, host.clientWidth);
+    const bar = html("div", { className: "mg-split-bar", role: "img", "aria-label": parts.map((part) => `${part.name} ${rub(part.value)}`).join(", ") });
+    for (const part of positive) {
+      const share = part.value / total;
+      const text = rub(part.value);
+      const seg = html("div", { className: "seg", tabindex: 0, style: { flex: `${part.value} 1 0`, background: part.color, color: part.ink } });
+      if (share * barWidth > text.length * 7 + 14) seg.append(text);
+      const tip = (event) => {
+        const rect = seg.getBoundingClientRect();
+        tooltip.show(event && event.clientX != null ? event.clientX : rect.left + rect.width / 2, event && event.clientY != null ? event.clientY : rect.top, (node) => {
+          ttHead(node, part.name);
+          ttRow(node, text, `${pct((part.value / deal.price) * 100)} цены`, part.color);
+          ttFoot(node, part.note);
+        });
+      };
+      seg.addEventListener("pointermove", tip);
+      seg.addEventListener("focus", () => tip(null));
+      seg.addEventListener("pointerleave", () => tooltip.hide());
+      seg.addEventListener("blur", () => tooltip.hide());
+      bar.append(seg);
+    }
+    host.append(bar);
+    host.append(html("div", { className: "mg-split-scale" }, html("span", {}, "0"), html("span", {}, `цена заказчика ${rub(deal.price)}`)));
+    const legend = html("div", { className: "mg-legend" });
+    for (const part of parts) {
+      legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: part.color } }), part.name));
+    }
+    host.append(legend);
+    const table = html("table", { className: "mg-split-table" });
+    table.append(html("thead", {}, html("tr", {}, html("th", {}, "Часть"), html("th", {}, "₽"), html("th", {}, "% цены"))));
+    const body = html("tbody");
+    for (const part of parts) body.append(html("tr", {}, html("td", {}, part.name), html("td", {}, rub(part.value)), html("td", {}, pct((part.value / deal.price) * 100))));
+    body.append(html("tr", {}, html("td", {}, html("b", {}, "Цена заказчика")), html("td", {}, html("b", {}, rub(deal.price))), html("td", {}, "100 %")));
+    table.append(body);
+    host.append(table);
+    if (deal.carrierProfit < 0) {
+      host.append(html("p", { className: "mg-warn" }, `Ставка ниже себестоимости на ${rub(-deal.carrierProfit)}: шаг уступки больше маржи машины. Полоса показывает только положительные части.`));
+    }
+    const fwdDay = fixedPerDay(c.forwarderId, deal.t, sim);
+    const tkDay = fixedPerDay(c.carrierId, deal.t, sim);
+    const share = (profit, perDay) => (perDay > 0 ? pct((profit / perDay) * 100, 0) : "—");
+    const line = [`Фиксированные расходы дня: ${c.carrierId} ${rub(tkDay)} — сделка покрывает ${share(deal.carrierProfit, tkDay)}`];
+    if (c.channel === "forwarder") line.push(`${c.forwarderId} ${rub(fwdDay)} — ${share(deal.forwarderProfit, fwdDay)}`);
+    host.append(html("p", { className: "mg-formula" }, `${line.join("; ")}. Прибыль признаётся при доставке.`));
+  }
+
+  /* ---------- маржа машины: водопад ---------- */
+
+  function renderWaterfall(sim, c, t) {
+    const host = $("#waterfall");
+    host.replaceChildren();
+    const mg = sim.marginAt(t);
+    const idle = c.idle0 + t;
+    $("#waterfall-note").textContent = `${wall(sim, t)} · простой ${num(idle, 1)} ч · наведите на ставки, чтобы сменить час`;
+    const carrier = company(c.carrierId);
+    const steps = [
+      { label: ["Направление", directionText(c.origin, c.dest, carrier.home)], delta: mg.direction },
+      { label: ["Простой", `${num(idle, 1)} ч`], delta: -mg.relief },
+      { label: ["Цепочка", `${c.away} не домой`], delta: mg.chain },
+    ];
+    if (Math.abs(mg.clamped - mg.raw) > 1e-9) steps.push({ label: ["Зажим", "0…30"], delta: mg.clamped - mg.raw });
+    if (c.channel === "forwarder") steps.push({ label: ["Уступка", "чужой запрос"], delta: -mg.concession });
+    const bars = [];
+    let run = 0;
+    for (const step of steps) {
+      bars.push({ ...step, from: run, to: run + step.delta });
+      run += step.delta;
+    }
+    bars.push({ label: ["Маржа", "машины"], from: 0, to: mg.margin, total: true });
+    if (c.channel === "forwarder") bars.push({ label: ["«Готов»", "сразу +5"], from: mg.margin, to: mg.margin + M.INSTANT_MARGIN_EXTRA, ghost: true });
+    const values = bars.flatMap((bar) => [bar.from, bar.to]).concat([0]);
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    const ticks = niceTicks(low - (low < 0 ? (high - low) * 0.1 : 0), high + (high - low) * 0.12, 5);
+    const y0 = ticks[0];
+    const y1 = ticks[ticks.length - 1];
+    const width = Math.max(320, host.clientWidth);
+    const height = 250;
+    const m = { l: 40, r: 10, t: 18, b: 40 };
+    const iw = width - m.l - m.r;
+    const ih = height - m.t - m.b;
+    const y = (v) => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
+    const slot = iw / bars.length;
+    const bw = Math.min(24, slot * 0.5);
+    const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `Маржа машины ${pts(mg.margin)}: ${steps.map((step) => `${step.label.join(" ")} ${signed(step.delta)}`).join(", ")}` });
+    for (const tick of ticks) {
+      root.append(svg("line", { x1: m.l, x2: m.l + iw, y1: y(tick), y2: y(tick), stroke: C.grid, "stroke-width": 1 }));
+      root.append(svg("text", { x: m.l - 6, y: y(tick) + 4, "text-anchor": "end", class: "tick" }, num(tick, 1)));
+    }
+    root.append(svg("line", { x1: m.l, x2: m.l + iw, y1: y(0), y2: y(0), stroke: C.axis, "stroke-width": 1 }));
+    root.append(svg("text", { x: m.l - 6, y: m.t - 6, "text-anchor": "end" }, "п. п."));
+    bars.forEach((bar, i) => {
+      const cx = m.l + slot * i + slot / 2;
+      const top = Math.min(y(bar.from), y(bar.to));
+      const h = Math.max(1, Math.abs(y(bar.from) - y(bar.to)));
+      const zero = Math.abs(bar.to - bar.from) < 1e-9;
+      if (!zero) {
+        root.append(
+          svg("rect", {
+            x: cx - bw / 2,
+            y: top,
+            width: bw,
+            height: h,
+            rx: 3,
+            fill: bar.ghost ? "none" : bar.total ? C.carrier : "#5d6f82",
+            stroke: bar.ghost ? C.carrier : null,
+            "stroke-width": bar.ghost ? 1.5 : null,
+            "stroke-dasharray": bar.ghost ? "4 3" : null,
+          })
+        );
+      }
+      if (i < bars.length - 1 && !bars[i + 1].total && !bar.ghost) {
+        const nx = m.l + slot * (i + 1) + slot / 2;
+        root.append(svg("line", { x1: cx + bw / 2, x2: nx - bw / 2, y1: y(bar.to), y2: y(bar.to), stroke: C.axis, "stroke-width": 1 }));
+      }
+      const value = bar.total ? num(bar.to, 2) : signed(bar.to - bar.from);
+      const up = bar.to >= bar.from;
+      root.append(svg("text", { x: cx, y: up ? top - 5 : top + h + 13, "text-anchor": "middle", class: bar.total ? "strong" : "ink" }, value));
+      const label = svg("text", { x: cx, y: m.t + ih + 15, "text-anchor": "middle" });
+      label.append(svg("tspan", { x: cx, dy: 0 }, bar.label[0]));
+      label.append(svg("tspan", { x: cx, dy: 12 }, bar.label[1]));
+      root.append(label);
+    });
+    host.append(root);
+    const threshold = M.minimumRate(sim.cost, mg.margin);
+    const formula = $("#waterfall-formula");
+    formula.replaceChildren(
+      "Порог = себестоимость ",
+      html("b", {}, rub(sim.cost)),
+      ` × (1 + ${num(mg.margin, 2)} / 100) → `,
+      html("b", {}, rub(threshold))
+    );
+    if (c.channel === "forwarder") formula.append(` · «Готов» сразу от ${rub(M.minimumRate(sim.cost, mg.margin + M.INSTANT_MARGIN_EXTRA))}`);
+  }
+
+  /* ---------- ход торга ---------- */
+
+  function step(list, t, who, color, text, small, cls) {
+    list.push({ t, who, color, text, small, cls });
+  }
+
+  function chronology(sim, c) {
+    const items = [];
+    const d = state.data;
+    const policy = company(c.forwarderId).policy;
+    const ladder = sim.ladder;
+    if (ladder) {
+      const perStep = ladder.average * (c.stepPct / 100);
+      step(
+        items,
+        0,
+        "Груз",
+        C.price,
+        `Появился ${cityName(c.origin)} → ${cityName(c.dest)}, цена ${rub(ladder.start)}`,
+        c.stepPct > 0
+          ? `средняя ATI ${rub(ladder.average)} − 5 %; каждый час + ${rub(perStep)} (${num(c.stepPct)} % средней) до ${rub(ladder.ceiling)} (+40 %)`
+          : `средняя ATI ${rub(ladder.average)} − 5 %; шаг лестницы 0 % — цена не растёт`
+      );
+    } else {
+      step(items, 0, "Груз", C.price, `Появился ${cityName(c.origin)} → ${cityName(c.dest)} без средней ATI`, "цены и лестницы нет");
+    }
+    if (c.channel === "own") return ownChronology(items, sim, c);
+    if (!ladder) {
+      step(items, 0, "Итог", null, failureText(sim, c), null, "is-bad");
+      return items;
+    }
+    const q = sim.quote;
+    const t1 = q ? q.t : sim.failure && sim.failure.t != null ? sim.failure.t : 0;
+    if (t1 > 0) step(items, 0, "Экспедитор", C.forwarder, `До конца дня меньше ${d.day.dialog_cutoff_min} мин — новый диалог не начинается`, `первый запрос — утром ${wall(sim, t1)}`);
+    step(
+      items,
+      t1,
+      "Экспедитор",
+      C.forwarder,
+      "Запрос цены: «какая ставка на перевозку?»",
+      `своей ставки не называет; желаемая маржа ${num(sim.startMargin)} %${sim.startMargin > policy.margin_pct ? ` (${num(policy.margin_pct)} % + подъём за широкий разброс)` : ""}, пол ${num(sim.floor)} %`
+    );
+    if (!q) {
+      step(items, t1, "ТК", C.carrier, "«Отказ: не успеть к погрузке»", failureText(sim, c), "is-bad");
+      return items;
+    }
+    const mg = q.margin;
+    const parts = [`направление ${num(mg.direction)}`, `простой ${signed(-mg.relief)}`, `цепочка ${signed(mg.chain)}`];
+    if (mg.concession) parts.push(`уступка ${signed(-mg.concession)}`);
+    step(items, t1, "ТК", C.carrier, `«Готов от ${rub(q.rate)}»`, `себестоимость ${rub(sim.cost)} × (1 + ${num(mg.margin, 2)} %); маржа машины: ${parts.join(", ")}`);
+    if (q.accepted) {
+      step(items, t1, "Экспедитор", C.forwarder, `${rub(q.rate)} ≤ потолка ${rub(q.ceiling)} — ставка ровно ${rub(q.rate)}`, `потолок = цена ${rub(q.price)} × (1 − ${num(sim.floor)} %); своя ставка раунда была бы ${rub(M.offerRate(q.price, sim.startMargin))}`);
+    } else {
+      step(items, t1, "Экспедитор", C.forwarder, `${rub(q.rate)} выше потолка ${rub(q.ceiling)} — шлёт свой максимум ${rub(q.ceiling)}`, `потолок = цена ${rub(q.price)} × (1 − ${num(sim.floor)} %)`);
+      step(items, t1, "ТК", C.carrier, `«Отказ: низкая ставка. Готов от ${rub(q.rate)}»`, "встречная та же: машина и час не изменились");
+      if (sim.cutAt != null && sim.cutAt <= sim.horizon) {
+        step(
+          items,
+          sim.cutAt,
+          "Экспедитор",
+          C.forwarder,
+          `Маржа раунда ${num(sim.startMargin)} % → ${num(sim.cutMargin)} %`,
+          `через ${policy.margin_cut_after_min} мин после «низкой ставки»; ТК со встречной выше потолка в раунд не попадает, раунды каждые ${policy.next_round_hours} ч идут без неё`
+        );
+      }
+      const end = sim.deal ? sim.deal.t : sim.failure ? sim.failure.t : sim.horizon;
+      const firstNight = Math.ceil((sim.clock.offset + t1 + 1e-9) / sim.dayHours) * sim.dayHours - sim.clock.offset;
+      if (firstNight < end - 1e-9) {
+        const nights = Math.ceil((sim.clock.offset + end - 1e-9) / sim.dayHours) - Math.ceil((sim.clock.offset + t1 + 1e-9) / sim.dayHours);
+        step(items, firstNight - 1e-6, "Система", C.muted, `${d.day.end} — диалоги прерваны`, `встречная ${rub(q.rate)} у экспедитора сохраняется; ночей до развязки: ${Math.max(1, nights)}`);
+      }
+      if (sim.deal) {
+        const at = sim.deal.offerAt;
+        const ceiling = M.offerRate(sim.price(at), sim.floor);
+        step(items, at, "Груз", C.price, `Цена ${rub(sim.price(at))} → потолок ${rub(ceiling)} ≥ ${rub(q.rate)}`, `лестница: ${duration(at)} роста`);
+        const live = sim.threshold(at);
+        step(
+          items,
+          at,
+          "Экспедитор",
+          C.forwarder,
+          `Ставка ровно по встречной: ${rub(q.rate)}`,
+          live < q.rate ? `порог ТК к этому часу уже ${rub(live)} (простой ${num(c.idle0 + at, 1)} ч), но экспедитор знает только встречную из ${wall(sim, q.t)}` : null
+        );
+      }
+    }
+    if (sim.deal) {
+      const at = sim.deal.t;
+      const offerAt = sim.deal.offerAt;
+      const instant = sim.instant(offerAt);
+      const carrierPolicy = company(c.carrierId).policy;
+      if (sim.deal.retries) {
+        const cut = sim.clock.nextMorning(offerAt - policy.next_round_hours - 1e-6) - 1e-6;
+        step(items, cut, "Система", C.muted, `${d.day.end} — окно вариантов не закрылось, опрос снят`, `утром экспедитор шлёт ставку новым раундом через ${policy.next_round_hours} ч (приближение: та же ставка)`);
+        step(items, offerAt, "Экспедитор", C.forwarder, `Ставка снова: ${rub(sim.deal.rate)}`, `попыток после обрыва: ${sim.deal.retries}`);
+      }
+      if (sim.deal.instant) {
+        step(items, at, "ТК", C.carrier, "«Готов, машина …» — сразу", `ставка ≥ порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)})`);
+      } else {
+        step(
+          items,
+          at,
+          "ТК",
+          C.carrier,
+          `«Готов» — после окна вариантов, ${duration(at - offerAt)}`,
+          `ставка ниже порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)}): ТК собирает запросы и берёт по грузу самый дорогой; в прогоне окно случайное, ${carrierPolicy.carrier_offer_window_min}–${carrierPolicy.carrier_offer_window_max} мин, одно на ТК`
+        );
+      }
+      step(
+        items,
+        at,
+        "Экспедитор",
+        C.forwarder,
+        "Предложение сделки → «Подтверждаю перевозку» → «Рейс назначен»",
+        `ответа ждёт ${policy.forwarder_deal_wait_min} мин; ТК может молчать до ${company(c.carrierId).policy.carrier_stall_max_min} мин, если по этой машине идёт диалог выгоднее`
+      );
+      step(
+        items,
+        at,
+        "Итог",
+        null,
+        `Экспедитор ${rub(sim.deal.forwarderProfit)} (${pct((sim.deal.forwarderProfit / sim.deal.price) * 100)} цены), ТК ${rub(sim.deal.carrierProfit)} (${pct((sim.deal.carrierProfit / sim.cost) * 100)} к себестоимости)`,
+        "прибыль признаётся при доставке",
+        "is-final"
+      );
+    } else {
+      step(items, sim.failure.t, "Итог", null, failureText(sim, c), null, "is-bad");
+    }
+    return items;
+  }
+
+  function ownChronology(items, sim, c) {
+    if (!sim.ladder) {
+      if (sim.deal) step(items, 0, "ТК", C.carrier, "Везёт своим парком сразу, с нулевой ценой", `убыток — себестоимость ${rub(sim.cost)}`, "is-final");
+      else step(items, 0, "Итог", null, failureText(sim, c), null, "is-bad");
+      return items;
+    }
+    const t0 = sim.threshold(0);
+    const p0 = sim.price(0);
+    if (!sim.deal || sim.deal.t > 1e-9) {
+      step(items, 0, "ТК", C.carrier, `Порог машины ${rub(t0)} выше цены ${rub(p0)} — груз ждёт`, "без A2A: каждый проход сравнивает цену с порогом машины, шаг уступки не вычитается");
+    }
+    if (sim.deal) {
+      const at = sim.deal.t;
+      const mg = sim.marginAt(at);
+      step(items, at, "ТК", C.carrier, `Цена ${rub(sim.deal.price)} ≥ порога ${rub(sim.threshold(at))} — везёт своим парком`, `маржа машины ${pts(mg.margin)}: направление ${num(mg.direction)}, простой ${signed(-mg.relief)} (${num(c.idle0 + at, 1)} ч), цепочка ${signed(mg.chain)}`);
+      step(items, at, "Итог", null, `ТК ${rub(sim.deal.carrierProfit)} (${pct((sim.deal.carrierProfit / sim.cost) * 100)} к себестоимости)`, "общий лот разыгрывается так же: побеждает самая ранняя погрузка среди ТК, у которых цена проходит порог", "is-final");
+    } else {
+      step(items, sim.failure.t, "Итог", null, failureText(sim, c), null, "is-bad");
+    }
+    return items;
+  }
+
+  function renderChronology(sim, c) {
+    const host = $("#chronology");
+    host.replaceChildren();
+    const items = chronology(sim, c).sort((a, b) => a.t - b.t);
+    for (const item of items) {
+      const who = html("span", { className: "who" });
+      if (item.color) who.append(html("i", { style: { background: item.color } }));
+      who.append(item.who);
+      const what = html("span", { className: "what" }, item.text);
+      if (item.small) what.append(html("small", {}, item.small));
+      host.append(html("li", { className: item.cls || null }, html("span", { className: "when" }, wall(sim, Math.max(0, item.t))), who, what));
+    }
+  }
+
+  /* ---------- карта направлений ---------- */
+
+  const BINS = {
+    hours: { edges: [0, 1, 3, 6, 10, 20], labels: ["0 ч", "1–2", "3–5", "6–9", "10–19", "20+ ч"] },
+    forwarder: { edges: [-Infinity, 5, 10, 15, 20, 25], labels: ["< 5 %", "5–10", "10–15", "15–20", "20–25", "25+ %"] },
+    carrier: { edges: [-Infinity, 5, 10, 15, 20, 25], labels: ["< 5 %", "5–10", "10–15", "15–20", "20–25", "25+ %"] },
+  };
+
+  function binOf(metric, value) {
+    const edges = BINS[metric].edges;
+    let index = 0;
+    for (let i = 0; i < edges.length; i += 1) if (value >= edges[i]) index = i;
+    return index;
+  }
+
+  function cellValue(metric, sim) {
+    if (!sim.deal) return null;
+    if (metric === "hours") return sim.deal.t;
+    if (metric === "forwarder") return (sim.deal.forwarderProfit / sim.deal.price) * 100;
+    return (sim.deal.carrierProfit / sim.deal.cost) * 100;
+  }
+
+  function cellText(metric, value) {
+    if (metric === "hours") return value < 1e-9 ? "0" : num(value, value < 10 ? 1 : 0);
+    return num(value, 0);
+  }
+
+  function renderHeatmap(c) {
+    const host = $("#heatmap");
+    host.replaceChildren();
+    const select = $("#hm-metric");
+    select.querySelector('option[value="forwarder"]').disabled = c.channel === "own";
+    if (c.channel === "own" && select.value === "forwarder") select.value = "carrier";
+    const metric = select.value;
+    const cities = state.data.cities;
+    $("#heatmap-note").textContent = `${c.carrierId}, машина в городе погрузки, простой ${num(c.idle0)} ч, рейсов не домой ${c.away}, рост ${num(c.stepPct)} %/ч, параметры — как выше · клик — открыть направление`;
+    host.append(html("div", { className: "hm-corner" }, "откуда ↓ куда →"));
+    for (const item of cities) host.append(html("div", { className: "hm-head hm-col" }, item.name));
+    for (const from of cities) {
+      host.append(html("div", { className: "hm-head" }, from.name));
+      for (const to of cities) {
+        if (from.code === to.code) {
+          host.append(html("div", { className: "hm-self" }));
+          continue;
+        }
+        const lane = laneOf(from.code, to.code);
+        const sim = M.simulate(buildInput(c, from.code, to.code, { truckCity: from.code, noSamples: true }));
+        const value = cellValue(metric, sim);
+        const cell = html("button", { type: "button", className: "hm-cell" });
+        if (value == null) {
+          cell.classList.add("hm-none");
+          cell.style.background = "#243140";
+          cell.textContent = sim.failure && sim.failure.kind === "late" ? "поздно" : sim.failure && sim.failure.kind === "gap" ? "нет ATI" : "—";
+        } else {
+          const bin = binOf(metric, value);
+          cell.style.background = RAMP[bin];
+          cell.style.color = RAMP_INK[bin];
+          cell.textContent = cellText(metric, value);
+        }
+        if (from.code === c.origin && to.code === c.dest) cell.classList.add("is-on");
+        const label = `${from.name} → ${to.name}`;
+        cell.setAttribute("aria-label", `${label}: ${value == null ? "нет сделки" : cellText(metric, value)}`);
+        const tip = (event) => {
+          const rect = cell.getBoundingClientRect();
+          tooltip.show(event && event.clientX != null ? event.clientX : rect.right, event && event.clientY != null ? event.clientY : rect.top + rect.height / 2, (node) => {
+            ttHead(node, `${label} · ${lane.km} км`);
+            if (sim.ladder) ttRow(node, rub(sim.ladder.average), "средняя ATI", C.muted);
+            ttRow(node, rub(sim.cost), "себестоимость", C.cost);
+            const ask = sim.quote ? sim.quote.rate : sim.threshold(0);
+            ttRow(node, rub(ask), sim.ladder ? `порог ТК (${pct((ask / sim.ladder.average) * 100, 0)} средней)` : "порог ТК", C.carrier);
+            if (sim.deal) {
+              ttRow(node, duration(sim.deal.t), sim.deal.t < 1e-9 ? "сделка без ожидания" : "ожидание сделки", null);
+              if (c.channel === "forwarder") ttRow(node, rub(sim.deal.forwarderProfit), `экспедитор, ${pct((sim.deal.forwarderProfit / sim.deal.price) * 100)}`, C.forwarder);
+              ttRow(node, rub(sim.deal.carrierProfit), `ТК, ${pct((sim.deal.carrierProfit / sim.deal.cost) * 100)}`, C.carrier);
+            } else {
+              ttFoot(node, failureText(sim, { ...c, origin: from.code, dest: to.code, truckCity: from.code }));
+            }
+          });
+        };
+        cell.addEventListener("pointermove", tip);
+        cell.addEventListener("focus", () => tip(null));
+        cell.addEventListener("pointerleave", () => tooltip.hide());
+        cell.addEventListener("blur", () => tooltip.hide());
+        cell.addEventListener("click", () => {
+          $("#f-origin").value = from.code;
+          $("#f-dest").value = to.code;
+          tooltip.hide();
+          render();
+          $(".margin-scroll").scrollTo({ top: 0, behavior: "smooth" });
+        });
+        host.append(cell);
+      }
+    }
+    const legend = $("#heatmap-legend");
+    legend.replaceChildren();
+    BINS[metric].labels.forEach((text, i) => {
+      legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: RAMP[i] } }), text));
+    });
+    legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: "#243140" } }), "— сделки нет"));
+    legend.append(html("span", { className: "item" }, metric === "hours" ? "больше часов ожидания — светлее" : "больше маржа — светлее"));
+  }
+
+  /* ---------- круг ---------- */
+
+  function renderRound(sim, c) {
+    const from = c.dest;
+    $("#rt-from").textContent = cityName(from);
+    const select = $("#rt-dest");
+    const previous = select.value;
+    select.replaceChildren();
+    for (const item of state.data.cities) {
+      if (item.code === from) continue;
+      select.append(option(item.code, item.name));
+    }
+    select.value = [...select.options].some((item) => item.value === previous) && previous ? previous : c.origin !== from ? c.origin : select.options[0].value;
+    const second = select.value;
+    const carrier = company(c.carrierId);
+    const lane = laneOf(from, second);
+    const c1 = sim.cost;
+    const r1 = sim.deal ? sim.deal.rate : sim.quote ? sim.quote.rate : sim.threshold(0);
+    const c2 = M.loadedCost(carrier.cost_rub_per_km, lane.km);
+    const startPrice = lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, state.data.ladder.start_delta, state.data.ladder.ceiling_delta).start : c2;
+    const key = `${c.origin}>${c.dest}>${second}>${c.carrierId}`;
+    const rateInput = $("#rt-rate");
+    if (!state.roundRate.has(key)) state.roundRate.set(key, startPrice);
+    rateInput.value = state.roundRate.get(key);
+    const r2 = Math.max(0, finite(rateInput.value, startPrice));
+    const thr = c.tuning.round_trip_margin_pct;
+    const pairMin = M.minimumCombinedRate(r1, c2, c1, thr);
+    const away = from === carrier.home ? 0 : c.away + 1;
+    const m2 = M.truckMargin({ origin: from, dest: second, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
+    const single = M.minimumRate(c2, m2.margin);
+    const combined = ((r1 + r2 - c1 - c2) / (c1 + c2)) * 100;
+    const clears = M.combinedMarginClears(r1, r2, c1, c2, thr);
+    $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}; машина уже в ${cityName(from)}, порожнего нет`;
+
+    const host = $("#roundtrip");
+    host.replaceChildren();
+    const rows = [
+      { name: "Себестоимость второго плеча", value: c2, color: C.cost },
+      { name: `Минимум в круге (пара > ${num(thr)} %)`, value: pairMin, color: C.carrier },
+      { name: "Порог одного рейса", value: single, color: C.carrier },
+    ];
+    const width = Math.max(420, host.clientWidth);
+    const rowH = 30;
+    const m = { l: 230, r: 120, t: 22, b: 24 };
+    const height = m.t + m.b + rows.length * rowH;
+    const iw = width - m.l - m.r;
+    const hi = Math.max(r2, ...rows.map((row) => row.value)) * 1.05 || 1;
+    const ticks = niceTicks(0, hi, 4);
+    const top = ticks[ticks.length - 1];
+    const x = (v) => m.l + (v / top) * iw;
+    const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": rows.map((row) => `${row.name} ${rub(row.value)}`).join(", ") + `, ставка второго плеча ${rub(r2)}` });
+    for (const tick of ticks) {
+      root.append(svg("line", { x1: x(tick), x2: x(tick), y1: m.t - 6, y2: height - m.b, stroke: C.grid, "stroke-width": 1 }));
+      root.append(svg("text", { x: x(tick), y: height - 6, "text-anchor": "middle", class: "tick" }, compactRub(tick)));
+    }
+    rows.forEach((row, i) => {
+      const cy = m.t + i * rowH + rowH / 2;
+      root.append(svg("text", { x: m.l - 10, y: cy + 4, "text-anchor": "end" }, row.name));
+      root.append(svg("rect", { x: m.l, y: cy - 8, width: Math.max(1, x(row.value) - m.l), height: 16, rx: 4, fill: row.color }));
+      const end = x(row.value);
+      const near = Math.abs(end - x(r2)) < 72 && row.value <= r2;
+      root.append(svg("text", { x: (near ? x(r2) : end) + 6, y: cy + 4, class: "ink" }, rub(row.value)));
+    });
+    const rx = x(r2);
+    root.append(svg("line", { x1: rx, x2: rx, y1: m.t - 10, y2: height - m.b, stroke: C.price, "stroke-width": 2 }));
+    root.append(svg("text", { x: rx + 4, y: m.t - 10, class: "strong" }, `ставка второго плеча ${rub(r2)}`));
+    host.append(root);
+
+    const text = $("#roundtrip-text");
+    text.replaceChildren(
+      "Общая маржа пары = (",
+      html("b", {}, rub(r1)),
+      " + ",
+      html("b", {}, rub(r2)),
+      ` − ${rub(c1)} − ${rub(c2)}) / ${rub(c1 + c2)} = `,
+      html("b", {}, pct(combined, 2)),
+      clears ? ` > ${num(thr)} % — пара проходит.` : ` — не больше ${num(thr)} %, пары нет.`
+    );
+    if (clears && r2 < single) text.append(` Одним рейсом второе плечо не прошло бы: порог ${rub(single)} (маржа машины ${pts(m2.margin)}).`);
+    if (clears && r2 < c2) text.append(" Второе плечо даже ниже своей себестоимости — круг это допускает.");
+  }
+
+  /* ---------- сборка ---------- */
+
+  function renderNotes(c) {
+    const d = state.data;
+    const lane = laneOf(c.origin, c.dest);
+    const carrier = company(c.carrierId);
+    const forwarder = company(c.forwarderId);
+    const eligible = liftEligible(lane);
+    const lift = $("#f-lift");
+    lift.max = forwarder.policy.margin_lift_max_pct;
+    lift.disabled = !eligible;
+    $("#f-lift-out").textContent = eligible ? `${lift.value}` : "нет";
+    const mean = d.mean_spread_rub_per_km;
+    const laneNote = $("#f-lane-note");
+    laneNote.replaceChildren(html("b", {}, `${lane.km} км`), " по сценарию");
+    if (lane.average_rub != null) {
+      laneNote.append(` · средняя ATI ${rub(lane.average_rub)} (${num(lane.average_rub / lane.km, 1)} ₽/км)`);
+    } else {
+      laneNote.append(" · средней ATI нет");
+    }
+    if (lane.spread_rub_per_km != null && mean != null) {
+      laneNote.append(` · разброс ${num(lane.spread_rub_per_km, 1)} ₽/км, средний ${num(mean, 1)}: ${eligible ? "шире — экспедитор поднимает маржу на 0…" + num(forwarder.policy.margin_lift_max_pct) + " п. п." : "подъёма маржи нет"}`);
+    }
+    const deadhead = kmBetween(c.truckCity, c.origin);
+    $("#f-carrier-note").replaceChildren(
+      html("b", {}, `${num(carrier.cost_rub_per_km, 2)} ₽/км`),
+      ` · дом ${cityName(carrier.home)} · рейс ${directionText(c.origin, c.dest, carrier.home)} · порожний подгон ${deadhead} км × ${num(carrier.cost_rub_per_km * d.movement.empty_cost_factor, 2)} ₽/км`
+    );
+    const live = carrier.tuning;
+    const changed = Object.keys(live).some((key) => Math.abs(live[key] - c.tuning[key]) > 1e-9);
+    $("#t-note").textContent = changed
+      ? "Числа изменены только на этой странице — прогон их не видит."
+      : `Текущие числа ${carrier.id} в прогоне.${carrier.id === "ТК1" ? " Их может переписать дневной агент в 18:00." : ""}`;
+    for (const node of document.querySelectorAll("[data-forwarder]")) node.hidden = c.channel !== "forwarder";
+  }
+
+  function render() {
+    if (!state.data) return;
+    const c = readControls();
+    if (c.origin === c.dest) {
+      const other = state.data.cities.find((item) => item.code !== c.origin);
+      $("#f-dest").value = other.code;
+      c.dest = other.code;
+    }
+    state.controls = c;
+    renderNotes(c);
+    const sim = M.simulate(buildInput(c, c.origin, c.dest));
+    state.sim = sim;
+    renderKpis(sim, c);
+    renderLegend(c);
+    renderTimeline(sim, c);
+    renderTable(sim, c);
+    renderSplit(sim, c);
+    renderWaterfall(sim, c, defaultMoment(sim));
+    renderChronology(sim, c);
+    renderHeatmap(c);
+    renderRound(sim, c);
+    writeQuery(c);
+  }
+
+  function bind() {
+    const form = $("#margin-controls");
+    form.addEventListener("submit", (event) => event.preventDefault());
+    form.addEventListener("input", (event) => {
+      if (event.target.id === "f-lift") $("#f-lift-out").textContent = event.target.value;
+    });
+    form.addEventListener("change", (event) => {
+      if (event.target.id === "f-carrier") resetTuning();
+      render();
+    });
+    $("#t-reset").addEventListener("click", () => {
+      resetTuning();
+      render();
+    });
+    $("#hm-metric").addEventListener("change", () => renderHeatmap(state.controls));
+    $("#rt-dest").addEventListener("change", () => renderRound(state.sim, state.controls));
+    $("#rt-rate").addEventListener("change", () => {
+      const c = state.controls;
+      const key = `${c.origin}>${c.dest}>${$("#rt-dest").value}>${c.carrierId}`;
+      state.roundRate.set(key, Math.max(0, finite($("#rt-rate").value, 0)));
+      renderRound(state.sim, c);
+    });
+    $("#rt-reset").addEventListener("click", () => {
+      const c = state.controls;
+      state.roundRate.delete(`${c.origin}>${c.dest}>${$("#rt-dest").value}>${c.carrierId}`);
+      renderRound(state.sim, c);
+    });
+    let timer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(timer);
+      timer = setTimeout(render, 150);
+    });
+  }
+
+  async function boot() {
+    tooltip.node = $("#mg-tooltip");
+    try {
+      state.data = window.__MARGIN_DATA__ || (await (await fetch("/api/margin-model", { cache: "no-store" })).json());
+    } catch (error) {
+      const node = $("#margin-error");
+      node.textContent = "Сервер недоступен — не удалось загрузить параметры прогона.";
+      node.hidden = false;
+      return;
+    }
+    for (const lane of state.data.lanes) state.lanes.set(`${lane.from}>${lane.to}`, lane);
+    fillControls();
+    applyQuery();
+    bind();
+    render();
+  }
+
+  boot();
+})();
