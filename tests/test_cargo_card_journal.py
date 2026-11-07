@@ -48,6 +48,36 @@ def test_card_messages_carry_offer_round(tmp_path):
 HARNESS = r"""
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8");
+function el(tag) {
+  return {
+    tag,
+    children: [],
+    className: "",
+    textContent: "",
+    title: "",
+    href: "",
+    append(...nodes) { this.children.push(...nodes); },
+    addEventListener(_type, fn) { this.onClick = fn; },
+    replaceChildren() {},
+  };
+}
+const document = { createElement: (tag) => el(tag) };
+const opened = [];
+function openCargo(id) { opened.push(["cargo", String(id)]); }
+function openTrip(id) { opened.push(["trip", String(id)]); }
+function fire(node) {
+  node.onClick({ button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+}
+function tableBits(table) {
+  const bits = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.textContent) bits.push(node.textContent);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(table);
+  return bits.join(" | ");
+}
 eval(fs.readFileSync(process.argv[3], "utf8"));
 const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
 const cityName = (code) => code;
@@ -60,6 +90,7 @@ out.summary = roundSummary;
 
 const base = {
   id: "C-1", state: "searching", close_reason: null, price_rub: 100, weight_t: 20, visibility: ["Эксп1"],
+  origin: "msk", dest: "kzn",
   created_at: "2026-11-04T09:53:00+03:00", load_deadline: "2026-11-13T09:53:00+03:00",
 };
 const deal = { id: "D-1", kind: "carriage", customer_id: "Э", carrier_id: "Т", truck_id: "Т-1", money: [], pair_cargo_id: "C-2", pair_deal_id: "D-2" };
@@ -76,10 +107,39 @@ const asks = [
   msg("q2", 1, "ask_price", { reply_kind: "decline" }),
   msg("q3", 1, "ask_price"),
 ];
+const card = { ...base, deal, trip };
+const facts = cargoFacts(card);
+const dealLink = facts.find((row) => row[0] === "Сделка")[1];
+const tripLink = facts.find((row) => row[0] === "Рейс")[1];
+fire(dealLink);
+fire(tripLink);
+const pendingMoney = [
+  { company_id: "Эксп1", role: "forwarder", revenue_rub: 200, cost_rub: 150, profit_rub: 50, cost_kind: "carrier_rate", recognized: false },
+  { company_id: "ТК1", role: "carrier", revenue_rub: 150, cost_rub: 120, profit_rub: 30, cost_kind: "run_cost", recognized: false, empty_km: 120, empty_cost_rub: 960, empty_from: "msk", empty_to: "kzn" },
+];
+const roundPending = {
+  carrier_id: "ТК1", recognized: false, revenue_rub: 150, cost_rub: 1080, profit_rub: -930, margin_pct: -86.1,
+  legs: [
+    { kind: "loaded", cargo_id: "C-1", origin: "msk", dest: "kzn", revenue_rub: 150, cost_rub: 120, profit_rub: 30, recognized: false },
+    { kind: "empty", cargo_id: "C-1", origin: "rnd", dest: "msk", empty_km: 314, revenue_rub: 0, cost_rub: 960, profit_rub: -960, recognized: false },
+  ],
+};
 console.log(JSON.stringify({
   head: cargoHeadText(base),
   headPlanned: cargoHeadText({ ...base, trip }),
+  headSpan: cargoHeadText({ ...base, trip: { ...trip, load_end: "2026-11-06T09:30:00+03:00" } }),
   expired: cargoHeadText({ ...base, state: "expired", close_reason: "expired" }),
+  seen: cargoSeenText(base),
+  seenNone: cargoSeenText({ ...base, visibility: [] }),
+  dealHref: dealLink.href,
+  dealText: dealLink.textContent,
+  tripHref: tripLink.href,
+  tripText: tripLink.textContent,
+  opened,
+  moneyPending: tableBits(cardMoneyTable(pendingMoney)),
+  moneyZero: tableBits(cardMoneyTable([pendingMoney[0], { ...pendingMoney[1], empty_km: 0, empty_cost_rub: 0 }])),
+  moneyEarned: tableBits(cardMoneyTable(pendingMoney.map((line) => ({ ...line, recognized: true })))),
+  roundText: tableBits(cardRoundTable(roundPending, "C-1")),
   dealPaired: cardDealText({ deal, trip }),
   dealRound: cardDealText({ deal: { ...deal, round_trip: { legs: [] } }, trip }),
   dealOwn: cardDealText({ deal: { ...deal, kind: "own_fleet", pair_cargo_id: null }, trip: null }),
@@ -151,13 +211,34 @@ def _node(tmp_path, script: str) -> dict:
 @needs_node
 def test_card_head_facts_and_rounds(tmp_path):
     result = _node(tmp_path, HARNESS)
-    # «Создан» и «Погрузка» — в шапке, днями, без времени. Окна погрузки нет: без рейса — до какого дня
-    # груз ещё можно погрузить, с рейсом — день погрузки по плану.
-    assert result["head"] == "поиск · 100 ₽ · 20 т · создан 04.11 · погрузка до 13.11 · видят Эксп1"
-    assert result["headPlanned"] == "поиск · 100 ₽ · 20 т · создан 04.11 · погрузка 05.11 · видят Эксп1"
-    for head in (result["head"], result["headPlanned"]):
+    # Первая строка — номер, дата появления, направление, даты погрузки. Вторая — только «Видят».
+    assert result["head"] == "C-1 · создан 04.11 · msk → kzn · погрузка до 13.11"
+    assert result["headPlanned"] == "C-1 · создан 04.11 · msk → kzn · погрузка 05.11"
+    assert result["headSpan"] == "C-1 · создан 04.11 · msk → kzn · погрузка 05.11–06.11"
+    assert result["seen"] == "Видят Эксп1"
+    assert result["seenNone"] == "Видят —"
+    for head in (result["head"], result["headPlanned"], result["headSpan"], result["expired"]):
         assert not re.search(r"\d\d:\d\d", head)
-    assert result["expired"].startswith("снят: срок вышел · ")
+        assert "поиск" not in head and "₽" not in head and "видят" not in head.lower()
+    assert result["expired"] == result["head"]
+    assert result["dealHref"].endswith("?cargo=C-1")
+    assert result["tripHref"].endswith("?trip=C-1")
+    assert result["dealText"] == result["dealPaired"]
+    assert result["tripText"] == result["trip"]
+    assert result["opened"] == [["cargo", "C-1"], ["trip", "C-1"]]
+    assert "Расход на пор.пробег" in result["moneyPending"]
+    assert "960" in result["moneyPending"]
+    assert "Эксп1" in result["moneyPending"] and "экспедитор" not in result["moneyPending"]
+    assert "ТК1 · " not in result["moneyPending"]
+    for blob in (result["moneyPending"], result["moneyZero"], result["moneyEarned"], result["roundText"]):
+        assert "ожидается" not in blob
+    assert "₽" not in result["moneyPending"]
+    assert "порожний" not in result["moneyPending"]
+    assert "—" in result["moneyZero"] and "960" not in result["moneyZero"]
+    assert "заработано" in result["moneyEarned"]
+    flat_round = result["roundText"].replace("\xa0", "").replace("\u202f", "").replace(" ", "")
+    assert "порожний пробег" in result["roundText"] and "rnd → msk" in result["roundText"]
+    assert "314" in flat_round and "960" in flat_round and "₽" in result["roundText"]
     # Пара словами — только если суммы круга нет; машина — в строке рейса.
     assert result["dealPaired"] == "D-1 · перевозка Э → Т · в круг с C-2, сделка D-2"
     assert result["dealRound"] == "D-1 · перевозка Э → Т"

@@ -213,17 +213,25 @@ def _card_events(
         for row in filtered
     ]
     rows = sorted(rows + messages, key=lambda row: (datetime.fromisoformat(row["sim_at"]), _card_rank(row)))
-    today = sim.engine.clock.now.astimezone(MSK).date()
     for row in rows:
-        row["card_time"] = _card_time(row["sim_at"], today)
+        row["card_date"], row["card_time"] = _card_clock(row["sim_at"])
     return rows
 
 
-def _card_time(sim_at: str, today: date) -> str:
-    """Везде «dd.mm hh:mm» по московскому времени. ``today`` оставлен, чтобы вызов не менять."""
-    del today
+def _card_clock(sim_at: str) -> tuple[str, str]:
+    """Дата «dd.mm» и время «hh:mm» по Москве. Дата — серая строка журнала, время — на событии."""
     moment = datetime.fromisoformat(sim_at).astimezone(MSK)
-    return f"{moment:%d.%m %H:%M}"
+    return f"{moment:%d.%m}", f"{moment:%H:%M}"
+
+
+def _card_date(sim_at: str) -> str:
+    return _card_clock(sim_at)[0]
+
+
+def _card_time(sim_at: str, today: date) -> str:
+    """Только «hh:mm». ``today`` оставлен, чтобы вызов не менять."""
+    del today
+    return _card_clock(sim_at)[1]
 
 
 def _card_rank(row: dict[str, Any]) -> int:
@@ -285,9 +293,7 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
                 if envelope.get("valid") and rate is not None
                 else "Уже не предлагаю."
             )
-        note = _rate_breakdown_note(envelope)
-        if note:
-            short = f"{short.rstrip('.')} · {note}."
+        short = _journal_short(short, envelope)
         offer = sim.offers.get(envelope.get("offer_id") or "")
         detail: dict[str, Any] = {
             "cargo_id": cargo_id,
@@ -388,39 +394,73 @@ def _rate_breakdown_fields(envelope: dict[str, Any]) -> dict[str, Any]:
     return {key: envelope[key] for key in _RATE_DETAIL_KEYS if key in envelope}
 
 
+def _pct_label(value: object) -> str:
+    """Два знака после запятой, хвостовые нули сняты: 12.8424 → «12.84%», 6 → «6%»."""
+    if not isinstance(value, (int, float)):
+        return "—"
+    text = f"{round(float(value), 2):.2f}".rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def _journal_margin(envelope: dict[str, Any]) -> str:
+    return f"маржа {_money(envelope['margin_rub'])} ({_pct_label(envelope.get('margin_pct'))})"
+
+
 def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
-    """Короткая подпись «откуда ставка»: база + порожний + маржа или цена − маржа."""
+    """Разбивка строки журнала без знака ₽: рейс и порожний у ТК, маржа у обеих сторон.
+
+    Порожние километры — в скобках после рублей. «база» здесь «рейс». Цена груза и
+    основание ставки (потолок, ставка ТК, своя маржа) в строку не входят.
+    """
     kind = envelope.get("type")
     if kind in {"quote", "decline"} and "loaded_cost_rub" in envelope and "margin_rub" in envelope:
-        bits = [f"база {_money(envelope['loaded_cost_rub'])} ₽"]
+        bits = [f"рейс {_money(envelope['loaded_cost_rub'])}"]
         empty_km = int(envelope.get("empty_km") or 0)
         if empty_km > 0:
-            bits.append(f"порожний {empty_km} км / {_money(envelope.get('empty_cost_rub') or 0)} ₽")
-        margin_pct = envelope.get("margin_pct")
-        margin = f"{margin_pct:g}%" if isinstance(margin_pct, (int, float)) else "—"
-        bits.append(f"маржа {margin} ({_money(envelope['margin_rub'])} ₽)")
+            bits.append(f"порож. {_money(envelope.get('empty_cost_rub') or 0)} ({empty_km} км)")
+        bits.append(_journal_margin(envelope))
         if envelope.get("via_round"):
             bits.append("круг")
         return " + ".join(bits)
-    if kind == "offer" and "price_rub" in envelope and "margin_rub" in envelope:
-        price = _money(envelope["price_rub"])
-        margin_pct = envelope.get("margin_pct")
-        margin = f"{margin_pct:g}%" if isinstance(margin_pct, (int, float)) else "—"
-        margin_rub = _money(envelope["margin_rub"])
-        basis = envelope.get("rate_basis")
-        if basis == "counter":
-            return f"ставка ТК · цена {price} ₽ − {margin_rub} ₽ ({margin})"
-        if basis == "ceiling":
-            return f"потолок · цена {price} ₽ − маржа {margin} ({margin_rub} ₽)"
-        return f"цена {price} ₽ − маржа {margin} ({margin_rub} ₽)"
+    if kind == "offer" and "margin_rub" in envelope:
+        return _journal_margin(envelope)
     return None
+
+
+def _offer_lead(text: str) -> str:
+    """«Моя ставка 143 675 ₽.» → «Предлагаю 143 675». Без знака ₽."""
+    bare = text.replace(" ₽", "").replace("₽", "").rstrip(".").strip()
+    if bare.startswith("Моя ставка "):
+        return "Предлагаю " + bare.removeprefix("Моя ставка ")
+    if bare.startswith("Новая ставка "):
+        return "Предлагаю " + bare.removeprefix("Новая ставка ")
+    if bare.startswith("Ставка прежняя:"):
+        return f"Предлагаю {bare.removeprefix('Ставка прежняя:').strip()} (прежняя)"
+    if bare.startswith("Ставка "):
+        return "Предлагаю " + bare.removeprefix("Ставка ")
+    return bare
+
+
+def _journal_short(text: str, envelope: dict[str, Any]) -> str:
+    """Короткая реплика журнала карточки. Диалоговый текст сообщения не меняется."""
+    kind = envelope.get("type")
+    if kind not in {"offer", "quote", "decline"}:
+        return text
+    note = _rate_breakdown_note(envelope)
+    if kind == "offer":
+        lead = _offer_lead(text)
+        return f"{lead} ({note}" if note else lead
+    stripped = text.replace(" ₽", "").replace("₽", "")
+    if not note:
+        return stripped
+    return f"{stripped.rstrip('.')} ({note}"
 
 
 def _card_title(sim: WorldSim, row: dict[str, Any]) -> str:
     """Строка журнала в карточке: груз, маршрут и слово «груз» уже в шапке."""
     detail = row["detail"]
     if row["type"] == "cargo" and "previous_price_rub" in detail:
-        return f"Цена: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
+        return f"Ставка: {_money(detail['previous_price_rub'])} → {_money(detail['price_rub'])} ₽"
     if row["type"] == "cargo" and detail.get("state"):
         # Хвост после «Груз C-… Откуда → Куда: » — состояние и то, что запись к нему добавляет (например, прибыль).
         head = f"Груз {detail['cargo_id']} {sim._route(detail.get('origin'), detail.get('dest'))}: "

@@ -854,8 +854,9 @@ class WorldSim:
                 carrier_rate_rub=deal.carrier_rate_rub,
                 run_cost_rub=self._run_cost(cargo, deal.carrier_id),
             )
-        return [
-            {
+        rows = []
+        for line in lines:
+            row = {
                 "company_id": line.company_id,
                 "role": line.role,
                 "revenue_rub": line.revenue_rub,
@@ -864,52 +865,111 @@ class WorldSim:
                 "cost_kind": line.cost_kind,
                 "recognized": recognized,
             }
-            for line in lines
-        ]
+            if line.role == "carrier" and line.cost_kind == "run_cost":
+                km, rub, empty_from, empty_to = self._empty_charge(cargo_id, line.company_id)
+                row["empty_km"] = km
+                row["empty_cost_rub"] = rub
+                row["empty_from"] = empty_from
+                row["empty_to"] = empty_to
+            rows.append(row)
+        return rows
+
+    def _empty_charge(self, cargo_id: str, carrier_id: str) -> tuple[int, int, str | None, str | None]:
+        """Порожний, уже входящий в себестоимость этого груза: километры плана и рубли.
+
+        Это ``deadhead_km`` плана данного груза, не соседнего. Ноль километров — нули.
+        После доставки рубли те же, что зафиксированы в сделке. Города — откуда машина
+        поехала порожняком и куда (город погрузки).
+        """
+        plan = self.plans.get(cargo_id)
+        cargo = self.cargos.get(cargo_id)
+        if plan is None or cargo is None or plan.deadhead_km <= 0:
+            return 0, 0, None, None
+        km = int(plan.deadhead_km)
+        deal = self.deals.get(cargo_id)
+        if deal is not None and cargo_id in self._recognized and deal.empty_cost_rub is not None:
+            rub = int(deal.empty_cost_rub)
+        else:
+            cost = self._empty_cost(carrier_id, km)
+            if cost is None:
+                return 0, 0, None, None
+            rub = int(cost)
+        return km, rub, plan.origin_city, cargo.origin
 
     def round_trip_money(self, cargo_id: str) -> dict[str, Any] | None:
         """Доход ТК с круга: оба плеча одной машины, по строкам ТК из ``deal_money``.
 
         Маржа — как в правиле пары: (сумма ставок ТК − сумма себестоимостей) / сумма себестоимостей.
-        Плечи по выезду. ``None`` — рейс не в круге или одно плечо уже без сделки.
+        Плечи по выезду. Порожний плана — отдельная строка сразу под своим грузом; рубли те же,
+        что уже в его себестоимости, на другое плечо не переносятся. ``None`` — рейс не в круге
+        или одно плечо уже без сделки.
         """
         deal = self.deals.get(cargo_id)
         if deal is None or not deal.pair_cargo_id:
             return None
-        legs: list[tuple[datetime | None, dict[str, Any]]] = []
+        pieces: list[tuple[datetime | None, str, int, dict[str, Any]]] = []
+        revenue = 0
+        cost = 0
+        profit = 0
+        recognized: list[bool] = []
         for leg_id in (cargo_id, deal.pair_cargo_id):
             cargo = self.cargos.get(leg_id)
             line = next((row for row in self.deal_money(leg_id) if row["role"] == "carrier"), None)
             if cargo is None or line is None:
                 return None
             plan = self.plans.get(leg_id)
-            legs.append(
+            depart = None if plan is None else plan.depart_at
+            empty_km = int(line.get("empty_km") or 0)
+            empty_rub = int(line.get("empty_cost_rub") or 0)
+            pieces.append(
                 (
-                    None if plan is None else plan.depart_at,
+                    depart,
+                    leg_id,
+                    0,
                     {
+                        "kind": "loaded",
                         "cargo_id": leg_id,
                         "origin": cargo.origin,
                         "dest": cargo.dest,
                         "revenue_rub": line["revenue_rub"],
-                        "cost_rub": line["cost_rub"],
-                        "profit_rub": line["profit_rub"],
+                        "cost_rub": int(line["cost_rub"]) - empty_rub,
+                        "profit_rub": int(line["profit_rub"]) + empty_rub,
                         "recognized": line["recognized"],
                     },
                 )
             )
-        legs.sort(key=lambda item: (item[0] is None, item[0] or datetime.min.replace(tzinfo=MSK), item[1]["cargo_id"]))
-        rows = [row for _, row in legs]
-        revenue = sum(int(row["revenue_rub"]) for row in rows)
-        cost = sum(int(row["cost_rub"]) for row in rows)
-        profit = sum(int(row["profit_rub"]) for row in rows)
+            if empty_km > 0:
+                pieces.append(
+                    (
+                        depart,
+                        leg_id,
+                        1,
+                        {
+                            "kind": "empty",
+                            "cargo_id": leg_id,
+                            "origin": line.get("empty_from"),
+                            "dest": line.get("empty_to"),
+                            "empty_km": empty_km,
+                            "revenue_rub": 0,
+                            "cost_rub": empty_rub,
+                            "profit_rub": -empty_rub,
+                            "recognized": line["recognized"],
+                        },
+                    )
+                )
+            revenue += int(line["revenue_rub"])
+            cost += int(line["cost_rub"])
+            profit += int(line["profit_rub"])
+            recognized.append(bool(line["recognized"]))
+        pieces.sort(key=lambda item: (item[0] is None, item[0] or datetime.min.replace(tzinfo=MSK), item[1], item[2]))
         return {
             "carrier_id": deal.carrier_id,
-            "legs": rows,
+            "legs": [row for _, _, _, row in pieces],
             "revenue_rub": revenue,
             "cost_rub": cost,
             "profit_rub": profit,
             "margin_pct": None if cost <= 0 else 100.0 * profit / cost,
-            "recognized": all(row["recognized"] for row in rows),
+            "recognized": all(recognized),
         }
 
     def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:
