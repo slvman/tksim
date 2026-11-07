@@ -22,6 +22,7 @@ from tksim.agents.rules import (
     minimum_rate,
     offer_rate,
     passes_margin,
+    round_pair_allowed,
     starting_margin_pct,
 )
 from tksim.cargo.ladder import make_ladder
@@ -225,6 +226,7 @@ for (const [name, rows] of Object.entries(cases.calls)) {
       case "passesMargin": return M.passesMargin(...args);
       case "minimumRate": return M.minimumRate(...args);
       case "combinedMarginClears": return M.combinedMarginClears(...args);
+      case "roundPairAllowed": return M.roundPairAllowed(...args);
       case "minimumCombinedRate": return M.minimumCombinedRate(...args);
       case "startingMarginPct": return M.startingMarginPct({ desired: args[0], liftMax: args[1], spread: args[2], meanSpread: args[3], roll: args[4] });
       case "ladder": {
@@ -280,6 +282,7 @@ def test_js_formulas_match_rules(tmp_path):
         "passesMargin": [[r, c, m] for r in rates for c in costs for m in margins],
         "minimumRate": [[c, m] for c in costs for m in margins],
         "combinedMarginClears": [[ra, rb, ca, cb, t] for ra, rb in [(63960, 97774), (34780, 61691), (34780, 61690), (0, 0)] for ca, cb in [(32232, 59645), (61500, 61500), (0, 0)] for t in [5, 0, 7.5]],
+        "roundPairAllowed": [[ra, rb, ca, cb, t] for ra, rb, ca, cb, t in [(7001, 14000, 10000, 10000, 5), (10000, 14000, 10000, 10000, 5), (10500, 10500, 10000, 10000, 5), (10501, 10501, 10000, 10000, 5), (9000, 9000, 10000, 10000, -20)]],
         "minimumCombinedRate": [[pr, c, pc, t] for pr in [0, 34780, 63960, 500000] for c in [59645, 61500, 0] for pc in [32232, 61500] for t in [5, 0, 12.5]],
         "startingMarginPct": [[15, 20, s, ms, roll] for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)] for roll in [0, 0.37, 1]],
         "ladder": [[avg, step, list(range(0, 40, 3))] for avg, step in lanes],
@@ -303,6 +306,9 @@ def test_js_formulas_match_rules(tmp_path):
         "minimumRate": [minimum_rate(*args) for args in calls["minimumRate"]],
         "combinedMarginClears": [
             combined_margin_clears(a, b, c, d, threshold_pct=t) for a, b, c, d, t in calls["combinedMarginClears"]
+        ],
+        "roundPairAllowed": [
+            round_pair_allowed(a, b, c, d, threshold_pct=t) for a, b, c, d, t in calls["roundPairAllowed"]
         ],
         "minimumCombinedRate": [
             minimum_combined_rate(a, b, c, threshold_pct=t) for a, b, c, t in calls["minimumCombinedRate"]

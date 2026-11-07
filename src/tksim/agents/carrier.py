@@ -15,11 +15,12 @@ from tksim.agents.rules import (
     away_tail,
     carrier_margin,
     collection_minutes,
-    combined_margin_clears,
     direction_margin,
+    leg_covers_cost,
     minimum_combined_rate,
     minimum_rate,
     passes_margin,
+    round_pair_allowed,
 )
 from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
@@ -469,7 +470,12 @@ class CarrierAgent:
                 if not booked and not self._fits_after(truck, plan, partner):
                     continue
                 combined = minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold)
-                if combined < candidate:
+                # Круг не называет ставку ниже себестоимости этого плеча.
+                if not leg_covers_cost(float(combined), trip):
+                    combined = minimum_rate(trip, 0)
+                if combined < candidate and round_pair_allowed(
+                    float(combined), partner_rate, trip, partner_cost, threshold_pct=threshold
+                ):
                     candidate = combined
                     via_round = True
             detail = {
@@ -497,6 +503,7 @@ class CarrierAgent:
     ) -> bool:
         """Ставка ниже порога машины, но пара с другим рейсом этой машины строго выше порога компании.
 
+        Убыточное плечо к рейсу, который сам покрывает себестоимость, не добавляется.
         Сначала деньги, потом план: неуспевающий по марже партнёр не требует расчёта рейса.
         """
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
@@ -504,7 +511,7 @@ class CarrierAgent:
             return False
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
-            if not combined_margin_clears(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
+            if not round_pair_allowed(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
                 continue
             if booked or self._fits_after(truck, plan, partner):
                 return True
@@ -535,7 +542,7 @@ class CarrierAgent:
             return None
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
-            if not combined_margin_clears(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
+            if not round_pair_allowed(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
                 continue
             if booked or self._fits_after(truck, plan, partner):
                 return partner.cargo_id
@@ -747,7 +754,7 @@ class CarrierAgent:
             loaded_partner = None if loaded_new is None else self.world._cost(partner, carrier_id)
             if loaded_new is None or loaded_partner is None:
                 continue
-            if not combined_margin_clears(
+            if not round_pair_allowed(
                 rate, partner_rate, loaded_new, loaded_partner, threshold_pct=threshold
             ):
                 continue
@@ -843,7 +850,7 @@ class CarrierAgent:
         second_empty = self.world._empty_cost(carrier_id, self._deadhead_km(first_dest, second_origin))
         if first_empty is None or second_empty is None:
             return False
-        return combined_margin_clears(
+        return round_pair_allowed(
             first_rate,
             second_rate,
             first_loaded + first_empty,
@@ -885,7 +892,7 @@ class CarrierAgent:
         if first_cost is None or second_cost is None:
             return None
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
-        if not combined_margin_clears(first_rate, second_rate, first_cost, second_cost, threshold_pct=threshold):
+        if not round_pair_allowed(first_rate, second_rate, first_cost, second_cost, threshold_pct=threshold):
             return None
         return first, second
 
@@ -1006,7 +1013,7 @@ class CarrierAgent:
         if loaded_new is None or loaded_partner is None:
             return []
         threshold = self.world._company(inquiry.carrier_id).tuning.round_trip_margin_pct
-        if not combined_margin_clears(
+        if not round_pair_allowed(
             inquiry.new_rate, memory_rate, loaded_new, loaded_partner, threshold_pct=threshold
         ):
             return []
@@ -1380,7 +1387,7 @@ class CarrierAgent:
         for partner_rate, partner_cost, _partner, _booked in self._partner_quotes(
             other.carrier_id, other_cargo, other_plan
         ):
-            if not combined_margin_clears(
+            if not round_pair_allowed(
                 other.rate_rub, partner_rate, other_cost, partner_cost, threshold_pct=threshold
             ):
                 continue
