@@ -201,6 +201,7 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
     assert [row["state"] for row in live] == ["searching", "new", "new", "new"]
+    assert all(row["carrier_id"] is None for row in live)
     assert live[0]["avg_rub"] == msk_kzn
     assert live[0]["vs_avg_pct"] == (30_000 - msk_kzn) / msk_kzn * 100
     assert "avg_samples" not in live[0]
@@ -343,6 +344,14 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
     assert waiting["status"] == "to_pickup"
     assert waiting["phase"] == "waiting"
 
+    live_by_id = {row["id"]: row for row in snap["freight"]["live"]}
+    assert live_by_id["C-GO"]["carrier_id"] == "ТК1"
+    assert live_by_id["C-WAIT"]["carrier_id"] == "ТК2"
+    assert live_by_id["C-ROLL"]["carrier_id"] is None
+    assert live_by_id["C-HOLD"]["carrier_id"] is None
+    assert "C-DONE" not in live_by_id
+    assert "C-GONE" not in live_by_id
+
 
 def test_freight_lists_every_completed_trip_and_the_map_keeps_twenty(engine: WorldEngine) -> None:
     sim = _sim(engine)
@@ -394,7 +403,13 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
         live_head = page[page.index('id="live-cargos"') : page.index('id="trips-transit"')]
         assert "<th>Статус</th>" in live_head
-        assert live_head.index("<th>Направление</th>") < live_head.index("<th>Статус</th>") < live_head.index('<th class="num">Ставка</th>')
+        assert "<th>Перевозчик</th>" in live_head
+        assert (
+            live_head.index("<th>Направление</th>")
+            < live_head.index("<th>Статус</th>")
+            < live_head.index("<th>Перевозчик</th>")
+            < live_head.index('<th class="num">Ставка</th>')
+        )
         assert "Ожидаемая доля" in page
         assert "Средняя ATI" in page
         assert "Средняя в прогоне" in page
@@ -417,14 +432,17 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert 'state === "in_transit") return "в пути"' in js
         assert "label(state)" in js
         assert "cell(cargoStateRu(row.state))" in js
-        assert "td.colSpan = 7" in js
+        assert "cell(row.carrier_id || \"—\")" in js
+        assert "td.colSpan = 8" in js
         assert "loadDays" not in js
         assert "Погрузка" not in page
         fmt = client.get("/static/format.js").text
         assert "function loadDays(" not in fmt
         assert "function day(" in fmt
         assert "showPane" not in js
-        assert "tab-journal" not in js
+        assert 'id="tab-log"' in page
+        assert 'data-dash="log"' in page
+        assert 'id="view-log"' in page
         state = client.get("/api/state").json()
         assert "freight" in state
         assert state["freight"]["live"] == []
