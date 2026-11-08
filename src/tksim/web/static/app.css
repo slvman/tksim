@@ -1323,6 +1323,7 @@ svg .hov:hover line { stroke-opacity: 0.35; }
   border-radius: 10px;
 }
 .report-board h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.span-12 { grid-column: span 12; }
 .span-8 { grid-column: span 8; }
 .span-7 { grid-column: span 7; }
 .span-5 { grid-column: span 5; }
@@ -1398,6 +1399,7 @@ svg .hov:hover line { stroke-opacity: 0.35; }
 .stack .row i:last-child { border-radius: 0 4px 4px 0; }
 .stack .row .empty { flex: 1; border-radius: 4px; background: var(--panel-2); }
 .heat { display: grid; grid-template-columns: 64px repeat(3, minmax(0, 1fr)); gap: 4px; font-size: 12px; }
+.heat.dlg-facts { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
 .heat .hd { color: var(--muted); font-weight: 650; text-align: center; }
 .heat .cell {
   padding: 7px 6px;

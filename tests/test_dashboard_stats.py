@@ -12,12 +12,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tksim.bus.local import Conversation
 from tksim.ledger import daily_fixed_rub
 from tksim.rates.provider import FixtureRateProvider
 from tksim.scenario import Scenario
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
-from tksim.sim.types import Offer
+from tksim.sim.types import Deal, Offer
 from tksim.web.app import create_app
 from tksim.web.snapshot import build_snapshot
 from tksim.web.stats import FLEET_AHEAD, FLEET_BACK, _truck_order, build_stats
@@ -117,6 +118,161 @@ def test_offer_outcomes_bucket_reasons(engine: WorldEngine) -> None:
     stats = build_stats(sim, engine.clock.now)
     assert stats["offers"] == {
         "Эксп1": {"late": 2, "low_rate": 1, "declined": 1, "confirmed": 1, "released": 1, "open": 2}
+    }
+
+
+def _dialog(sim: WorldSim, forwarder: str, carrier: str, cargo: str, messages: int, *, close: bool) -> str:
+    sim.bus.can_open = lambda: True
+    conversation = sim.bus.start(forwarder_id=forwarder, carrier_id=carrier, cargo_id=cargo, title=cargo)
+    assert conversation is not None
+    for index in range(messages):
+        sim.bus.send(
+            conversation_id=conversation.conversation_id,
+            sender=forwarder if index % 2 == 0 else carrier,
+            recipient=carrier if index % 2 == 0 else forwarder,
+            text=f"m{index}",
+            envelope={"type": "ask_price" if index == 0 else "quote", "run": "t"},
+        )
+    if close:
+        sim.bus.close(conversation.conversation_id)
+    return conversation.conversation_id
+
+
+def _offer(
+    sim: WorldSim,
+    offer_id: str,
+    conversation_id: str,
+    *,
+    cargo: str,
+    forwarder: str,
+    carrier: str,
+    state: str,
+    reason: str | None,
+) -> None:
+    sim.offers[offer_id] = Offer(
+        offer_id=offer_id,
+        cargo_id=cargo,
+        forwarder_id=forwarder,
+        carrier_id=carrier,
+        round=1,
+        rate_rub=1000.0,
+        state=state,
+        reason=reason,
+        conversation_id=conversation_id,
+    )
+
+
+def test_dialog_stats_match_stored_dialogs(ran: WorldSim) -> None:
+    """Итоги считают диалоги, сделки пары, отказы и реплики по уже лежащим данным."""
+    dialogs = build_stats(ran, ran.engine.clock.now)["dialogs"]
+    conversations = list(ran.bus.conversations.values())
+    assert dialogs["total"] == len(conversations) > 0
+    assert dialogs["open"] == sum(item.open for item in conversations)
+    assert dialogs["closed"] == dialogs["total"] - dialogs["open"]
+
+    def dealt(conversation: Conversation) -> bool:
+        deal = ran.deals.get(conversation.cargo_id)
+        return bool(
+            deal is not None
+            and deal.kind == "carriage"
+            and conversation.carrier_id == deal.carrier_id
+            and conversation.forwarder_id == deal.customer_id
+        )
+
+    assert dialogs["with_deal"] == sum(dealt(item) for item in conversations)
+    assert dialogs["closed_without_deal"] == sum(not item.open and not dealt(item) for item in conversations)
+    messages = sum(len(ran.bus.messages_in(item.conversation_id)) for item in conversations)
+    assert dialogs["messages"] == messages > 0
+    assert dialogs["avg_replies"] == pytest.approx(messages / dialogs["total"])
+    assert set(dialogs["refusals"]) == {"low_rate", "late", "no_truck"}
+    assert sum(dialogs["refusals"].values()) <= dialogs["closed_without_deal"]
+
+
+def test_dialog_stats_bucket_deals_and_refusals(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    low = _dialog(sim, "Эксп1", "ТК1", "C-low", 3, close=True)
+    low2 = _dialog(sim, "Эксп1", "ТК2", "C-low2", 1, close=True)
+    late = _dialog(sim, "Эксп2", "ТК1", "C-late", 2, close=True)
+    truck = _dialog(sim, "Эксп2", "ТК2", "C-truck", 4, close=True)
+    ended = _dialog(sim, "Эксп1", "ТК3", "C-end", 2, close=True)
+    _dialog(sim, "Эксп2", "ТК3", "C-silent", 2, close=True)
+    dealt = _dialog(sim, "Эксп1", "ТК1", "C-deal", 5, close=True)
+    rival = _dialog(sim, "Эксп1", "ТК2", "C-deal", 2, close=True)
+    own = _dialog(sim, "Эксп2", "ТК1", "C-own", 2, close=True)
+    live = _dialog(sim, "Эксп1", "ТК3", "C-open", 1, close=False)
+    live_deal = _dialog(sim, "Эксп2", "ТК2", "C-live-deal", 2, close=False)
+    mixed = _dialog(sim, "Эксп1", "ТК1", "C-mixed", 2, close=True)
+    busy = _dialog(sim, "Эксп2", "ТК3", "C-busy", 1, close=True)
+    _offer(sim, "O-low", low, cargo="C-low", forwarder="Эксп1", carrier="ТК1", state="declined", reason="low_rate")
+    _offer(sim, "O-low2", low2, cargo="C-low2", forwarder="Эксп1", carrier="ТК2", state="declined", reason="low_rate")
+    _offer(sim, "O-late", late, cargo="C-late", forwarder="Эксп2", carrier="ТК1", state="declined", reason="late")
+    _offer(
+        sim, "O-truck", truck, cargo="C-truck", forwarder="Эксп2", carrier="ТК2", state="declined", reason="no_truck"
+    )
+    _offer(sim, "O-end", ended, cargo="C-end", forwarder="Эксп1", carrier="ТК3", state="released", reason="day_end")
+    _offer(sim, "O-deal", dealt, cargo="C-deal", forwarder="Эксп1", carrier="ТК1", state="confirmed", reason=None)
+    _offer(sim, "O-rival", rival, cargo="C-deal", forwarder="Эксп1", carrier="ТК2", state="declined", reason="late")
+    _offer(sim, "O-own", own, cargo="C-own", forwarder="Эксп2", carrier="ТК1", state="released", reason=None)
+    _offer(sim, "O-live", live, cargo="C-open", forwarder="Эксп1", carrier="ТК3", state="sent", reason=None)
+    _offer(
+        sim,
+        "O-live-deal",
+        live_deal,
+        cargo="C-live-deal",
+        forwarder="Эксп2",
+        carrier="ТК2",
+        state="agreed",
+        reason=None,
+    )
+    _offer(
+        sim, "O-mixed-a", mixed, cargo="C-mixed", forwarder="Эксп1", carrier="ТК1", state="declined", reason="low_rate"
+    )
+    _offer(
+        sim, "O-mixed-b", mixed, cargo="C-mixed", forwarder="Эксп1", carrier="ТК1", state="declined", reason="no_truck"
+    )
+    _offer(sim, "O-busy", busy, cargo="C-busy", forwarder="Эксп2", carrier="ТК3", state="declined", reason="truck_busy")
+
+    def deal(cargo: str, kind: str, customer: str, carrier: str) -> None:
+        sim.deals[cargo] = Deal(
+            deal_id=f"D-{cargo}",
+            cargo_id=cargo,
+            kind=kind,
+            customer_id=customer,
+            carrier_id=carrier,
+            truck_id="ТК1-1",
+            offer_id=None,
+            customer_price_rub=10_000,
+            carrier_rate_rub=8_000,
+            vat_basis="none",
+            created_at=now,
+        )
+
+    deal("C-deal", "carriage", "Эксп1", "ТК1")
+    deal("C-own", "own_fleet", "Эксп2", "ТК1")
+    deal("C-live-deal", "carriage", "Эксп2", "ТК2")
+    dialogs = build_stats(sim, now)["dialogs"]
+    assert dialogs["total"] == 13
+    assert dialogs["open"] == 2
+    assert dialogs["closed"] == 11
+    assert dialogs["with_deal"] == 2
+    assert dialogs["closed_without_deal"] == 10
+    assert dialogs["refusals"] == {"low_rate": 2, "late": 2, "no_truck": 1}
+    assert dialogs["messages"] == 29
+    assert dialogs["avg_replies"] == pytest.approx(29 / 13)
+
+
+def test_dialog_stats_empty_without_dialogs(engine: WorldEngine) -> None:
+    dialogs = build_stats(_sim(engine), engine.clock.now)["dialogs"]
+    assert dialogs == {
+        "total": 0,
+        "open": 0,
+        "closed": 0,
+        "with_deal": 0,
+        "closed_without_deal": 0,
+        "refusals": {"low_rate": 0, "late": 0, "no_truck": 0},
+        "messages": 0,
+        "avg_replies": None,
     }
 
 
@@ -334,8 +490,22 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert 'id="kpis"' in page and 'id="panel-fleet"' in page and 'id="fleet"' in page
     assert 'id="chart-tip"' in page
     assert page.index("/static/stats.js") < page.index("/static/app.js")
-    for slot in ("rep-line", "rep-coverage", "rep-dirs", "rep-offers", "rep-pairs", "rep-days"):
+    for slot in ("rep-line", "rep-coverage", "rep-dirs", "rep-offers", "rep-dialogs", "rep-pairs", "rep-days"):
         assert f'id="{slot}"' in page
+    assert ">Диалоги<" in page
+    for label in (
+        "всего",
+        "открыты",
+        "закрыты без сделки",
+        "со сделкой",
+        "низкая ставка",
+        "не успеть к погрузке",
+        "нет машины",
+        "реплик на диалог",
+    ):
+        assert label in stats_js.text
+    assert "function dialogsHtml(" in stats_js.text
+    assert "stats.dialogs" in stats_js.text
     assert stats_js.status_code == 200
     assert stats_js.headers["cache-control"] == "no-cache"
     for name in ("renderStats", "renderCargoFunnel", "companyPlHtml", "fleetSvg", "renderReport"):
@@ -346,6 +516,9 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     stats = state["stats"]
     assert stats["days"] and all(len(row["cum_rub"]) == len(stats["days"]) for row in stats["companies"])
     assert stats["offers"] == {} and stats["ratings"] == []
+    assert stats["dialogs"]["total"] == 0
+    assert stats["dialogs"]["avg_replies"] is None
+    assert stats["dialogs"]["refusals"] == {"low_rate": 0, "late": 0, "no_truck": 0}
 
 
 FORMAT_RUN = r"""
@@ -384,6 +557,63 @@ def test_chart_number_format(tmp_path: Path) -> None:
     assert payload["steps"] == [100000, 10, 1]
     assert payload["days"] == ["день", "дня", "дней", "день"]
     assert payload["label"] == "02.11"
+
+
+DIALOGS_RUN = r"""
+const src = require("fs").readFileSync(process.argv[2], "utf8");
+const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
+const CH = { text: "#e7eef4" };
+eval(["esc", "absNum", "avgRepliesText", "dialogsHtml"].map(pick).join("\n"));
+const filled = dialogsHtml({
+  total: 13, open: 2, closed: 11, with_deal: 2, closed_without_deal: 10,
+  refusals: { low_rate: 2, late: 1, no_truck: 4 },
+  messages: 29, avg_replies: 29 / 13,
+});
+const empty = dialogsHtml({
+  total: 0, open: 0, closed: 0, with_deal: 0, closed_without_deal: 0,
+  refusals: { low_rate: 0, late: 0, no_truck: 0 },
+  messages: 0, avg_replies: null,
+});
+console.log(JSON.stringify({ filled, empty, avg: avgRepliesText(2.5), missing: avgRepliesText(null) }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+def test_dialog_totals_markup(tmp_path: Path) -> None:
+    """Вкладка «Итоги» показывает счётчики диалогов теми же ячейками, что и остальные итоги."""
+    script = tmp_path / "dialogs.js"
+    script.write_text(DIALOGS_RUN, encoding="utf-8")
+    out = subprocess.run(["node", str(script), str(STATIC / "stats.js")], check=True, capture_output=True, text=True)
+    payload = json.loads(out.stdout)
+    html = payload["filled"]["html"]
+    note = payload["filled"]["note"]
+    for label in (
+        "всего",
+        "открыты",
+        "закрыты",
+        "со сделкой",
+        "закрыты без сделки",
+        "низкая ставка",
+        "не успеть к погрузке",
+        "нет машины",
+        "реплик на диалог",
+    ):
+        assert label in html
+    assert ">13<" in html and ">2<" in html and ">11<" in html and ">10<" in html
+    assert ">4<" in html
+    assert "2,2" in html
+    assert "Открыты <b>2</b> из <b>13</b>" in note
+    assert "Со сделкой <b>2</b>" in note
+    assert "закрыты без сделки <b>10</b>" in note
+    assert "низкая ставка <b>2</b>" in note
+    assert "не успеть к погрузке <b>1</b>" in note
+    assert "нет машины <b>4</b>" in note
+    assert "В среднем <b>2,2</b> реплик на диалог." in note
+    assert payload["empty"]["note"] == ""
+    assert ">0<" in payload["empty"]["html"]
+    assert ">—<" in payload["empty"]["html"] or ">—</b>" in payload["empty"]["html"]
+    assert payload["avg"] == "2,5"
+    assert payload["missing"] == "—"
 
 
 def test_utilization_counts_loaded_time_against_deadhead_and_idle(ran: WorldSim) -> None:
