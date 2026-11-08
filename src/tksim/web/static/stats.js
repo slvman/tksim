@@ -163,10 +163,16 @@ function sparkLine(values, color) {
   const Y = (v) => 3 + ((hi - v) / range) * (h - 6);
   const pts = values.map((v, i) => `${f1(X(i))},${f1(Y(v))}`).join(" L");
   const zero = Y(0);
+  // Один день — путь из одной точки не рисует линию, и на карточке остаётся только пунктир нуля.
+  const level = f1(n === 1 ? Y(values[0]) : 0);
+  const series = n === 1 ? `M8,${level} L${f1(w - 8)},${level}` : `M${pts}`;
+  const area = n === 1
+    ? `M8,${f1(zero)} L8,${level} L${f1(w - 8)},${level} L${f1(w - 8)},${f1(zero)} Z`
+    : `M${f1(X(0))},${f1(zero)} L${pts} L${f1(X(n - 1))},${f1(zero)} Z`;
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="накопленный итог по дням">
     <line x1="0" x2="${w}" y1="${f1(zero)}" y2="${f1(zero)}" stroke="${CH.zero}" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>
-    <path d="M${f1(X(0))},${f1(zero)} L${pts} L${f1(X(n - 1))},${f1(zero)} Z" fill="${color}" opacity=".18"/>
-    <path d="M${pts}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+    <path d="${area}" fill="${color}" opacity=".18"/>
+    <path d="${series}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
   </svg>`;
 }
 

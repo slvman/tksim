@@ -337,7 +337,18 @@ const noBlock = cells(companyCardStats({
   id: "Эксп1", name: "Эксп1", kind: "forwarder", color: "#f60",
   earned_rub: 0, expected_rub: 0, counts: { deals: 1 },
 }));
-console.log(JSON.stringify({ tk1, tk2, exp, expEmpty, noBlock }));
+const oneDay = sparkLine([-20000], "#f07167");
+const severalDays = sparkLine([-1000, -4000, -2500], "#55c48b");
+state = {
+  companies: [{ id: "ТК1", earned_rub: -20000, expected_rub: 0 }],
+  stats: { companies: [{ id: "ТК1", revenue_rub: 0, margin_rub: 0, fixed_rub: 20000, cost_rub: 0, cum_rub: [-20000] }], offers: {} },
+  freight: { trips: { carriers: [] } },
+};
+const card = companyCardHtml({
+  id: "ТК1", name: "ТК1", kind: "carrier", color: "#abc", home: "msk",
+  earned_rub: -20000, expected_rub: 0, counts: { deals: 0, trucks: 1 },
+});
+console.log(JSON.stringify({ tk1, tk2, exp, expEmpty, noBlock, oneDay, severalDays, card }));
 """
 
 
@@ -376,3 +387,12 @@ def test_card_stats_reuse_figures_already_on_the_dashboard(tmp_path: Path) -> No
     assert "Загрузка" not in exp
     assert payload["expEmpty"]["Открытые"] == "0"
     assert payload["noBlock"]["Открытые"] == "—"
+    # График накопленного итога остаётся на карточке. Один день тоже рисует отрезок, не пустой путь.
+    one_day = payload["oneDay"]
+    assert 'aria-label="накопленный итог по дням"' in one_day
+    assert "M8,25 L132,25" in one_day
+    assert "M70,25" not in one_day
+    assert "M3," in payload["severalDays"] and " L" in payload["severalDays"]
+    assert 'class="card-spark"' in payload["card"]
+    assert "накопленный итог на конец дня" in payload["card"]
+    assert "<svg" in payload["card"]

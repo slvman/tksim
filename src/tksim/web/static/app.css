@@ -388,8 +388,8 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
   text-overflow: ellipsis;
 }
 .company-card .card-pl { margin: 0; }
-.card-spark { height: 28px; }
-.card-spark svg { display: block; width: 100%; height: 28px; }
+.card-spark { height: 44px; }
+.card-spark svg { display: block; width: 100%; height: 44px; }
 .card-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
