@@ -100,19 +100,56 @@ const onlyForwarders = dashboardCompanies([
   company("Эксп1", "forwarder"),
 ]).map((row) => row.id);
 
+function view(nodes) {
+  const rows = nodes.map((row) => ({
+    tag: row.tag,
+    className: row.className,
+    cards: row.children.map((card) => ({
+      tag: card.tag,
+      title: card.title,
+      className: card.className,
+    })),
+  }));
+  return {
+    rows,
+    cards: rows.flatMap((row) => row.cards),
+  };
+}
+
 state = { companies: scenario };
 renderCompanies();
 const first = companiesEl.children;
-const cards = first.map((card) => ({
-  tag: card.tag,
-  title: card.title,
-  className: card.className,
-}));
+const shown = view(first);
 renderCompanies();
 const skipped = companiesEl.children === first;
 state = { companies: scenario.map((row) => ({ ...row, earned_rub: 1 })) };
 renderCompanies();
-const rebuilt = companiesEl.children.map((card) => card.title);
+const rebuilt = view(companiesEl.children).cards.map((card) => card.title);
+
+// ТК стоит вперемешку с экспедиторами и даже после них — в строку экспедиторов не попадает.
+state = {
+  companies: [
+    company("Эксп2", "forwarder"),
+    company("ТК3", "carrier"),
+    company("Эксп1", "forwarder"),
+    company("ТК1", "carrier"),
+    company("Эксп3", "forwarder"),
+  ].map((row) => ({ ...row, earned_rub: 2 })),
+};
+renderCompanies();
+const trap = view(companiesEl.children);
+
+state = {
+  companies: [
+    company("Эксп2", "forwarder"),
+    company("Чужая", "other"),
+    company("ТК3", "carrier"),
+    company("Ещё", "other"),
+    company("ТК1", "carrier"),
+  ].map((row) => ({ ...row, earned_rub: 3 })),
+};
+renderCompanies();
+const restRows = view(companiesEl.children).rows;
 
 console.log(JSON.stringify({
   before,
@@ -123,9 +160,12 @@ console.log(JSON.stringify({
   empty,
   onlyCarriers,
   onlyForwarders,
-  cards,
+  rows: shown.rows,
+  cards: shown.cards,
   skipped,
   rebuilt,
+  trap,
+  restRows,
 }));
 """
 
@@ -167,7 +207,7 @@ def test_api_lists_keep_scenario_order(tmp_path: Path) -> None:
     assert state_ids == SCENARIO_ORDER
     assert list_ids == SCENARIO_ORDER
     assert 'id="companies"' in page
-    assert "/static/app.js?v=etk153" in page
+    assert "/static/app.js?v=etk160" in page
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
@@ -202,5 +242,137 @@ def test_home_blocks_put_carriers_before_forwarders(tmp_path: Path) -> None:
         "card company-card is-forwarder",
         "card company-card is-forwarder",
     ]
+    rows = payload["rows"]
+    assert [row["tag"] for row in rows] == ["div", "div"]
+    assert [row["className"] for row in rows] == ["company-row is-carrier", "company-row is-forwarder"]
+    assert [card["title"] for card in rows[0]["cards"]] == [f"Открыть {name}" for name in ("ТК1", "ТК2", "ТК3")]
+    assert [card["title"] for card in rows[1]["cards"]] == [f"Открыть {name}" for name in ("Эксп1", "Эксп2", "Эксп3")]
+    assert all("is-carrier" not in card["className"] for card in rows[1]["cards"])
+    assert all(not card["title"].startswith("Открыть ТК") for card in rows[1]["cards"])
+    trap_rows = payload["trap"]["rows"]
+    assert [row["className"] for row in trap_rows] == ["company-row is-carrier", "company-row is-forwarder"]
+    assert [card["title"] for card in trap_rows[0]["cards"]] == ["Открыть ТК3", "Открыть ТК1"]
+    assert [card["title"] for card in trap_rows[1]["cards"]] == ["Открыть Эксп2", "Открыть Эксп1", "Открыть Эксп3"]
+    assert all("is-carrier" not in card["className"] for card in trap_rows[1]["cards"])
+    assert all("is-forwarder" not in card["className"] for card in trap_rows[0]["cards"])
+    rest = payload["restRows"]
+    assert [row["className"] for row in rest] == [
+        "company-row is-carrier",
+        "company-row is-forwarder",
+        "company-row is-other",
+    ]
+    assert [card["title"] for card in rest[0]["cards"]] == ["Открыть ТК3", "Открыть ТК1"]
+    assert [card["title"] for card in rest[1]["cards"]] == ["Открыть Эксп2"]
+    assert all("is-carrier" not in card["className"] for card in rest[1]["cards"])
+    assert [card["title"] for card in rest[2]["cards"]] == ["Открыть Чужая", "Открыть Ещё"]
     assert payload["skipped"] is True
     assert payload["rebuilt"] == [f"Открыть {name}" for name in DASHBOARD_ORDER]
+
+
+STATS_HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const document = { querySelector() { return null; }, addEventListener() {} };
+const window = { addEventListener() {} };
+let state = null;
+eval(src);
+
+function cells(html) {
+  const rows = {};
+  for (const chunk of html.split("<dt>").slice(1)) {
+    const [label, rest] = chunk.split("</dt><dd>");
+    rows[label] = rest.split("</dd>")[0];
+  }
+  return rows;
+}
+
+state = {
+  companies: [],
+  stats: {
+    companies: [{ id: "Эксп1", revenue_rub: 10000, margin_rub: 1500, fixed_rub: 0, cost_rub: 8500 }],
+    offers: { "Эксп1": { open: 2, confirmed: 1 }, "Эксп2": {} },
+  },
+  freight: {
+    trips: {
+      carriers: [
+        {
+          id: "ТК1",
+          utilization_pct: 40,
+          deadhead_time_pct: 10,
+          idle_pct: 50,
+          trucks: 4,
+          empty_share_pct: 12,
+          empty_km: 30,
+          loaded_km: 220,
+          margin_pct: 8,
+          profit_rub: 1000,
+          cost_rub: 12000,
+          active: 1,
+          completed: 2,
+          rub_per_km: 55,
+        },
+        { id: "ТК2", utilization_pct: 10, deadhead_time_pct: 5, trucks: 2 },
+      ],
+    },
+  },
+};
+const tk1 = cells(companyCardStats({
+  id: "ТК1", name: "ТК1", kind: "carrier", color: "#abc",
+  earned_rub: 1000, expected_rub: 0, counts: { trucks: 4, deals: 7 },
+}));
+const tk2 = cells(companyCardStats({
+  id: "ТК2", name: "ТК2", kind: "carrier", color: "#abc",
+  earned_rub: 0, expected_rub: 0, counts: { trucks: 2, deals: 0 },
+}));
+const exp = cells(companyCardStats({
+  id: "Эксп1", name: "Эксп1", kind: "forwarder", color: "#f60",
+  earned_rub: 0, expected_rub: 0, counts: { deals: 4, open_cargos: 1, active_trips: 2 },
+}));
+const expEmpty = cells(companyCardStats({
+  id: "Эксп2", name: "Эксп2", kind: "forwarder", color: "#f60",
+  earned_rub: 0, expected_rub: 0, counts: { deals: 0, open_cargos: 0, active_trips: 0 },
+}));
+state = { companies: [], freight: { trips: { carriers: [] } } };
+const noBlock = cells(companyCardStats({
+  id: "Эксп1", name: "Эксп1", kind: "forwarder", color: "#f60",
+  earned_rub: 0, expected_rub: 0, counts: { deals: 1 },
+}));
+console.log(JSON.stringify({ tk1, tk2, exp, expEmpty, noBlock }));
+"""
+
+
+def _cells(script: Path, stats_js: Path) -> dict:
+    completed = subprocess.run(
+        ["node", str(script), str(stats_js)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr or completed.stdout)
+    return json.loads(completed.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+def test_card_stats_reuse_figures_already_on_the_dashboard(tmp_path: Path) -> None:
+    """Простой, сделки и открытые опросы — уже посчитанные поля. Нет блока — прочерк, не ноль."""
+    script = tmp_path / "stats.js"
+    script.write_text(STATS_HARNESS, encoding="utf-8")
+    payload = _cells(script, STATIC / "stats.js")
+    tk1 = payload["tk1"]
+    assert "50" in tk1["Простой"]
+    assert tk1["Сделки"] == "7"
+    assert "55" in tk1["₽/км"]
+    assert "Открытые" not in tk1
+    tk2 = payload["tk2"]
+    assert tk2["Простой"] == "—"
+    assert "0" not in tk2["Простой"]
+    assert tk2["₽/км"] == "—"
+    exp = payload["exp"]
+    assert exp["Открытые"] == "2"
+    assert exp["Сделки"] == "4"
+    assert "Простой" not in exp
+    assert "Загрузка" not in exp
+    assert payload["expEmpty"]["Открытые"] == "0"
+    assert payload["noBlock"]["Открытые"] == "—"

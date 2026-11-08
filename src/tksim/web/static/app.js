@@ -393,43 +393,58 @@ function dashboardCompanies(companies) {
 }
 
 function renderCompanies() {
+  function companyButton(company) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `card company-card is-${company.kind}`;
+    card.style.setProperty("--c", company.color);
+    card.title = `Открыть ${company.name}`;
+    if (typeof companyCardHtml === "function") {
+      card.innerHTML = companyCardHtml(company);
+    } else {
+      const head = document.createElement("header");
+      head.textContent = company.name;
+      card.append(head);
+    }
+    // Под показателями — то, чего в них нет, и диалоги за последний час.
+    const counts = document.createElement("div");
+    counts.className = "counts";
+    if (typeof companyCardFoot === "function") counts.innerHTML = companyCardFoot(company);
+    const pulse = document.createElement("span");
+    pulse.className = "dialog-pulse";
+    pulse.title = "Диалоги за последний час: входящие ↓ и исходящие ↑";
+    for (const [arrow, value] of [["↓", company.dialogs_in ?? 0], ["↑", company.dialogs_out ?? 0]]) {
+      const part = document.createElement("span");
+      if (!value) part.className = "is-zero";
+      part.textContent = `${arrow}${value}`;
+      pulse.append(part, " ");
+    }
+    counts.append(pulse);
+    card.append(counts);
+    card.addEventListener("click", () => {
+      window.open(`/company/${encodeURIComponent(company.id)}`, "_blank", "noopener");
+    });
+    return card;
+  }
+
   const sig = (c) => (typeof companyCardSig === "function" ? companyCardSig(c) : null);
   const companies = dashboardCompanies(state.companies);
   const shown = companies.map((c) => [c.id, c.name, c.color, c.kind, c.home, c.earned_rub, c.counts, c.dialogs_in, c.dialogs_out, sig(c)]);
   if (unchanged("companies", shown)) return;
+  // Две строки: все ТК, затем все экспедиторы. Чужой kind — отдельной строкой, не в чужой ряд.
+  const groups = [];
+  for (const company of companies) {
+    const kind = company.kind === "carrier" || company.kind === "forwarder" ? company.kind : "other";
+    const last = groups[groups.length - 1];
+    if (!last || last.kind !== kind) groups.push({ kind, cards: [] });
+    groups[groups.length - 1].cards.push(companyButton(company));
+  }
   companiesEl.replaceChildren(
-    ...companies.map((company) => {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = `card company-card is-${company.kind}`;
-      card.style.setProperty("--c", company.color);
-      card.title = `Открыть ${company.name}`;
-      if (typeof companyCardHtml === "function") {
-        card.innerHTML = companyCardHtml(company);
-      } else {
-        const head = document.createElement("header");
-        head.textContent = company.name;
-        card.append(head);
-      }
-      // Под показателями — то, чего в них нет, и диалоги за последний час.
-      const counts = document.createElement("div");
-      counts.className = "counts";
-      if (typeof companyCardFoot === "function") counts.innerHTML = companyCardFoot(company);
-      const pulse = document.createElement("span");
-      pulse.className = "dialog-pulse";
-      pulse.title = "Диалоги за последний час: входящие ↓ и исходящие ↑";
-      for (const [arrow, value] of [["↓", company.dialogs_in ?? 0], ["↑", company.dialogs_out ?? 0]]) {
-        const part = document.createElement("span");
-        if (!value) part.className = "is-zero";
-        part.textContent = `${arrow}${value}`;
-        pulse.append(part, " ");
-      }
-      counts.append(pulse);
-      card.append(counts);
-      card.addEventListener("click", () => {
-        window.open(`/company/${encodeURIComponent(company.id)}`, "_blank", "noopener");
-      });
-      return card;
+    ...groups.map((group) => {
+      const row = document.createElement("div");
+      row.className = `company-row is-${group.kind}`;
+      row.append(...group.cards);
+      return row;
     }),
   );
 }

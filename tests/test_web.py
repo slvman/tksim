@@ -769,11 +769,14 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert ".companies-panel" in css
         companies_panel = css[css.index(".companies-panel {") : css.index(".companies-panel {") + 120]
         assert "grid-column: 1 / -1" in companies_panel
-        # Карточки компаний сеткой без скролла: overflow hidden, не auto.
+        # Две строки компаний без скролла: overflow hidden, не auto.
         companies_css = css[css.index("#companies {") : css.index("#companies {") + 280]
-        assert "repeat(auto-fill" in companies_css
+        assert "flex-direction: column" in companies_css
         assert "overflow: hidden" in companies_css
         assert "overflow: auto" not in companies_css
+        row_css = css[css.index(".company-row {") : css.index(".company-row {") + 220]
+        assert "auto-fit" in row_css
+        assert "360px" in row_css
         js = client.get("/static/app.js").text
         cards_js = client.get("/static/stats.js").text
         assert "card-earned" in cards_js
