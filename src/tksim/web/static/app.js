@@ -1410,6 +1410,8 @@ async function loadDialogs() {
   if (dialogCompany.value) params.set("company", dialogCompany.value);
   const cargo = dialogCargo.value.trim().toUpperCase();
   if (cargo) params.set("cargo", cargo);
+  // «Сделка» — серверный отбор with_deal (диалог Эксп→ТК, по которому назначили рейс).
+  if (dialogStatus && dialogStatus.value === "deal") params.set("with_deal", "true");
   const query = params.toString();
   const response = await api(`/api/dialogs${query ? `?${query}` : ""}`);
   if (!response || !response.ok) return;
@@ -1424,13 +1426,14 @@ async function loadDialogs() {
   }
 }
 
-/** Клиентский отбор поверх ответа API: поиск и статус. Компания/груз — на сервере. */
+/** Клиентский отбор поверх ответа API: поиск и открыт/закрыт. Компания/груз/сделка — на сервере. */
 function visibleDialogs() {
   const q = (dialogSearch.value || "").trim().toLowerCase();
   const st = dialogStatus.value || "";
   return dialogRows.filter((row) => {
     if (st === "open" && !row.open) return false;
     if (st === "closed" && row.open) return false;
+    if (st === "deal" && !row.has_deal) return false;
     if (!q) return true;
     const hay = [
       row.id,
@@ -1873,7 +1876,8 @@ dialogCargo.addEventListener("input", () => {
   if (!dialogCargo.value.trim()) dialogsSoon(true);
 });
 dialogSearch.addEventListener("input", () => renderDialogs());
-dialogStatus.addEventListener("change", () => renderDialogs());
+// Смена статуса: «сделка» ходит на сервер (with_deal), открыт/закрыт — поверх полного списка.
+dialogStatus.addEventListener("change", () => dialogsSoon(true));
 const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
   getIds: () => cargoBrowseIds(),
   getCurrent: () => openCargoId,
