@@ -50,8 +50,8 @@ class ForwarderAgent:
             if company.kind != "forwarder":
                 continue
             for cargo in self.world._visible(company.company_id):
-                if cargo.shared and self.world._carrier_can_see(cargo):
-                    continue
+                # Общий лот ведёт экспедитор из видимости, даже если его видит и ТК.
+                # ТК может забрать лот своим парком раньше в этом же проходе; сама видимость опрос не глушит.
                 if cargo.owner_company_id not in {None, company.company_id}:
                     continue
                 if (
