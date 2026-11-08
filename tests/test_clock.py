@@ -13,7 +13,7 @@ DAY = {"day_start": time(8, 0), "day_end": time(18, 0)}
 
 
 def test_presets_are_the_ui_set() -> None:
-    assert SPEED_PRESETS == {1, 60, 300, 600, 3600}
+    assert SPEED_PRESETS == {60, 600, 1200, 2400, 3600}
 
 
 def test_default_start_is_monday_morning_msk(scenario: Scenario) -> None:
@@ -46,26 +46,26 @@ def test_pause_stops_accumulation_and_resume_continues() -> None:
 
 
 def test_unknown_accel_is_rejected() -> None:
-    clock = SimClock(START, 1, **DAY)
+    clock = SimClock(START, 60, **DAY)
     with pytest.raises(ValueError):
         clock.set_accel(100)
 
 
 def test_clock_does_not_move_backwards() -> None:
-    clock = SimClock(START, 1, **DAY)
+    clock = SimClock(START, 60, **DAY)
     clock.advance_real(5)
     with pytest.raises(ValueError):
         clock.jump_to(START)
 
 
-def test_five_ticks_at_x1_are_one_sim_second(scenario: Scenario, tmp_path) -> None:
+def test_five_ticks_at_x60_are_one_sim_minute(scenario: Scenario, tmp_path) -> None:
     from tksim.world.engine import WorldEngine
 
     world = WorldEngine(scenario, seed=1, db_path=tmp_path / "ticks.sqlite", run_id="ticks")
-    world.set_accel(1)
+    world.set_accel(60)
     for _ in range(5):
         world.tick()
-    assert world.clock.now == START + timedelta(seconds=1)
+    assert world.clock.now == START + timedelta(seconds=60)
     world.close()
 
 
@@ -92,8 +92,8 @@ def test_workday_is_08_to_18_and_the_clock_jumps(scenario: Scenario) -> None:
     assert add_movement(datetime(2026, 11, 2, 18, 0, tzinfo=MSK), 0, **kwargs) == datetime(
         2026, 11, 2, 18, 0, tzinfo=MSK
     )
-    clock = SimClock(datetime(2026, 11, 2, 17, 0, tzinfo=MSK), 1, **kwargs)
-    clock.advance_real(2 * 3600)
+    clock = SimClock(datetime(2026, 11, 2, 17, 0, tzinfo=MSK), 60, **kwargs)
+    clock.advance_real(2 * 60)
     assert clock.now == datetime(2026, 11, 3, 9, 0, tzinfo=MSK)
 
 
@@ -128,7 +128,7 @@ def test_x3600_is_local_only(scenario: Scenario, tmp_path) -> None:
     local = WorldEngine(scenario, seed=3, db_path=tmp_path / "local.sqlite", run_id="local", bus_mode="local")
     panda = WorldEngine(scenario, seed=3, db_path=tmp_path / "panda.sqlite", run_id="panda", bus_mode="panda")
     assert local.clock.accel == 60
-    assert panda.clock.accel == 300
+    assert panda.clock.accel == 60
     local.set_accel(3600)
     assert local.clock.accel == 3600
     with pytest.raises(ValueError):

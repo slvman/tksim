@@ -533,7 +533,7 @@ def _speed(raw: dict[str, Any]) -> SpeedConfig:
     presets = frozenset(int(item) for item in row["presets"])
     local_only = frozenset(int(item) for item in row["local_only"])
     if presets != SPEED_PRESETS:
-        raise ScenarioError("speed presets must be 1, 60, 300, 600, 3600")
+        raise ScenarioError("speed presets must be 60, 600, 1200, 2400, 3600")
     if not local_only <= presets:
         raise ScenarioError("local_only speed is outside presets")
     default_local = int(row["default_local"])
