@@ -271,13 +271,19 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
 }
 .companies-panel .toolbar { flex-wrap: nowrap; }
 #companies {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  grid-auto-rows: min-content;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-height: 0;
   overflow: hidden;
   align-content: start;
+}
+/* Строка ТК и строка экспедиторов. Карточка делит ширину строки и переносится, только если min не влезает. */
+.company-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 8px;
+  min-width: 0;
 }
 
 .card {
@@ -382,8 +388,8 @@ a.cargo-assigned:any-link, a.cargo-loading:any-link { color: var(--amber); }
   text-overflow: ellipsis;
 }
 .company-card .card-pl { margin: 0; }
-.card-spark { height: 28px; }
-.card-spark svg { display: block; width: 100%; height: 28px; }
+.card-spark { height: 44px; }
+.card-spark svg { display: block; width: 100%; height: 44px; }
 .card-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

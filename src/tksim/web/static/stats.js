@@ -163,10 +163,16 @@ function sparkLine(values, color) {
   const Y = (v) => 3 + ((hi - v) / range) * (h - 6);
   const pts = values.map((v, i) => `${f1(X(i))},${f1(Y(v))}`).join(" L");
   const zero = Y(0);
+  // Один день — путь из одной точки не рисует линию, и на карточке остаётся только пунктир нуля.
+  const level = f1(n === 1 ? Y(values[0]) : 0);
+  const series = n === 1 ? `M8,${level} L${f1(w - 8)},${level}` : `M${pts}`;
+  const area = n === 1
+    ? `M8,${f1(zero)} L8,${level} L${f1(w - 8)},${level} L${f1(w - 8)},${f1(zero)} Z`
+    : `M${f1(X(0))},${f1(zero)} L${pts} L${f1(X(n - 1))},${f1(zero)} Z`;
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="накопленный итог по дням">
     <line x1="0" x2="${w}" y1="${f1(zero)}" y2="${f1(zero)}" stroke="${CH.zero}" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>
-    <path d="M${f1(X(0))},${f1(zero)} L${pts} L${f1(X(n - 1))},${f1(zero)} Z" fill="${color}" opacity=".18"/>
-    <path d="M${pts}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+    <path d="${area}" fill="${color}" opacity=".18"/>
+    <path d="${series}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
   </svg>`;
 }
 
@@ -464,6 +470,14 @@ function carrierRow(id) {
   return rows.find((row) => row.id === id) || null;
 }
 
+/** Открытые опросы экспедитора из блока stats.offers. Нет блока — null, не ноль. */
+function openOfferCount(id) {
+  if (!state || !state.stats || !state.stats.offers) return null;
+  const row = state.stats.offers[id];
+  if (!row) return 0;
+  return Number(row.open) || 0;
+}
+
 /** Короткая сумма для тесной сетки: «−40 тыс ₽», «1,2 млн ₽». */
 function shortRub(value, sign = false) {
   const n = Number(value) || 0;
@@ -496,6 +510,11 @@ function companyCardStats(company) {
     return [
       cardStat("Загрузка", `${pctText(util)}${timeShareBar(util, row.deadhead_time_pct, company.color)}`, utilTip),
       cardStat(
+        "Простой",
+        row.idle_pct == null ? "—" : pctText(row.idle_pct),
+        `доля рабочего времени без рейса · среднее по ${absNum(row.trucks || c.trucks)} машинам`,
+      ),
+      cardStat(
         "Порожн.",
         row.empty_share_pct == null ? "—" : pctText(row.empty_share_pct),
         `порожний подгон ${absNum(row.empty_km)} из ${absNum(km)} км пробега`,
@@ -507,16 +526,23 @@ function companyCardStats(company) {
         row.margin_pct != null && row.margin_pct < 0 ? " is-neg" : "",
       ),
       cardStat("Рейсы", `${absNum(row.active)} <small>· ${absNum(row.completed)}</small>`, "в деле · завершённые"),
+      cardStat("Сделки", absNum(c.deals), "сделки с начала прогона"),
       cardStat("₽/км", row.rub_per_km == null ? "—" : absNum(row.rub_per_km), "выручка ТК на километр пробега, порожний включён"),
       expectedStat,
     ].join("");
   }
   const revenue = money ? money.revenue_rub : 0;
   const margin = money && revenue > 0 ? (100 * money.margin_rub) / revenue : null;
+  const openOffers = company.kind === "forwarder" ? openOfferCount(company.id) : null;
   return [
     cardStat("Нераспр.", absNum(c.open_cargos), "свои живые грузы без сделки", c.open_cargos ? " is-warn" : ""),
     cardStat("В работе", absNum(c.active_trips), "перевозки в исполнении"),
     cardStat("Сделки", absNum(c.deals), "сделки с начала прогона"),
+    cardStat(
+      "Открытые",
+      openOffers == null ? "—" : absNum(openOffers),
+      "опросы, которые ещё идут",
+    ),
     cardStat("Выручка", money ? shortRub(revenue) : "—", `признанная выручка доставленных грузов: ${rubText(revenue)}`),
     cardStat(
       "Маржа",
@@ -543,7 +569,8 @@ function companyCardFoot(company) {
   }
   const money = companyMoney(company.id);
   return [
-    part(c.cargos, "грузов видно", "живые грузы, которые видит экспедитор, включая общие"),
+    part(c.cargos_individual, "индивидуальных", "живые грузы своего потока, которые видит экспедитор, без общих лотов"),
+    part(c.cargos_lots, "в лотах", "живые общие лоты, которые видит экспедитор"),
     money ? `<span title="постоянные расходы с начала прогона · ${absNum(company.fixed_cost_rub_per_month)} ₽/мес">расходы <b>${shortRub(-money.fixed_rub)}</b></span>` : "",
   ].join("");
 }
@@ -571,7 +598,7 @@ function companyCardHtml(company) {
 }
 
 function companyCardSig(company) {
-  return [companyPlSig(company), companyMoney(company.id), carrierRow(company.id)];
+  return [companyPlSig(company), companyMoney(company.id), carrierRow(company.id), openOfferCount(company.id)];
 }
 
 /* ---------- диаграмма парка ---------- */

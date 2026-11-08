@@ -55,6 +55,9 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             and sim.cargos[deal.cargo_id].state in running
         )
         incoming, outgoing = (0, 0) if pulse is None else pulse.counts(company.company_id, sim_now=now)
+        live = [cargo for cargo in visible if cargo.state not in {"delivered", "expired"}]
+        individual = sum(1 for cargo in live if not cargo.shared)
+        lots = sum(1 for cargo in live if cargo.shared)
         companies.append(
             {
                 "id": company.company_id,
@@ -70,7 +73,9 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
                 "counts": {
                     "trucks": len(own_trucks),
                     "free": sum(1 for truck in own_trucks if truck.state == "free"),
-                    "cargos": sum(1 for cargo in visible if cargo.state not in {"delivered", "expired"}),
+                    "cargos": individual + lots,
+                    "cargos_individual": individual,
+                    "cargos_lots": lots,
                     "deals": len(deals),
                     "open_cargos": open_cargos,
                     "active_trips": active_trips,
