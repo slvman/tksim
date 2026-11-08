@@ -101,22 +101,25 @@ def test_release_after_deal_does_not_withdraw_a_price_request(engine: WorldEngin
         assert sim.bus.conversations[offer.conversation_id or ""].open is False
 
 
-def test_ask_price_then_forwarder_sends_its_maximum_when_quote_is_too_high(engine: WorldEngine) -> None:
-    """Ставка ТК выше потолка — экспедитор шлёт свой максимум (пол маржи), дальше прежние правила."""
-    sim, cargo = _sim(engine, price=10_000)
+def test_ask_price_then_forwarder_sends_its_maximum_when_quote_is_within_10pct(
+    engine: WorldEngine,
+) -> None:
+    """Ставка ТК выше потолка, но не больше чем на 10 % — экспедитор шлёт максимум (пол маржи)."""
+    sim, cargo = _sim(engine, price=12_000)
     start = engine.clock.now
     sim._settle()
 
     ask = sim.offers["O-C-ASK-1-1"]
     assert ask.state == "released" and ask.counter_rate_rub == 11_200
-    ceiling = offer_rate(10_000, 10)
-    assert ask.counter_rate_rub > ceiling == 9_000
+    ceiling = offer_rate(12_000, 10)
+    assert ceiling == 10_800
+    assert ceiling < ask.counter_rate_rub <= ceiling * 1.10
 
     maximum = next(offer for offer in sim.offers.values() if offer.round == 2)
     assert maximum.rate_rub == ceiling
     assert maximum.state == "declined" and maximum.reason == "low_rate"
     assert maximum.counter_rate_rub == 11_200
-    assert _dialog(sim, ask.conversation_id)[2] == ("offer", 9_000, "Моя ставка 9\u00a0000 ₽.")
+    assert _dialog(sim, ask.conversation_id)[2] == ("offer", 10_800, "Моя ставка 10\u00a0800 ₽.")
 
     negotiation = sim.negotiations[cargo.cargo_id]
     assert negotiation.pending_cut is True
@@ -128,6 +131,22 @@ def test_ask_price_then_forwarder_sends_its_maximum_when_quote_is_too_high(engin
     sim.run_until(start + timedelta(minutes=31))
     assert sim.negotiations[cargo.cargo_id].margin_pct == 10
     assert cargo.cargo_id not in sim.deals
+    engine.audit()
+
+
+def test_ask_price_closes_when_quote_is_more_than_10pct_above_ceiling(engine: WorldEngine) -> None:
+    """Ставка ТК строго больше потолка × 1.10 — своей цены нет, диалог закрыт."""
+    sim, cargo = _sim(engine, price=10_000)
+    sim._settle()
+
+    ask = sim.offers["O-C-ASK-1-1"]
+    ceiling = offer_rate(10_000, 10)
+    assert ask.state == "quoted" and ask.counter_rate_rub == 11_200
+    assert ask.counter_rate_rub > ceiling * 1.10
+    assert [row[0] for row in _dialog(sim, ask.conversation_id)] == ["ask_price", "quote"]
+    assert sim.bus.conversations[ask.conversation_id].open is False
+    assert not any(offer.round >= 2 for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id)
+    assert sim.negotiations[cargo.cargo_id].counters == {"ТК1": 11_200}
     engine.audit()
 
 

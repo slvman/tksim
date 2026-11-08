@@ -99,7 +99,11 @@ def test_forwarder_does_not_send_parallel_rate_offers_for_same_cargo(engine: Wor
 
 def test_forwarder_asks_next_carrier_after_decline(engine: WorldEngine) -> None:
     sim = _sim(engine, ("ТК1", "ТК2"))
-    cargo = _cargo(engine.clock.now, cargo_id="C-NXT", price_rub=8_000.0)
+    # Обе ТК в городе погрузки: встречная одна, выше потолка, но в пределах 10 % — уходит максимум.
+    for truck in engine.trucks.values():
+        if truck.company_id in {"ТК1", "ТК2"}:
+            truck.city = "msk"
+    cargo = _cargo(engine.clock.now, cargo_id="C-NXT", price_rub=12_000.0)
     sim.add_cargo(cargo)
     sim._settle()
     rate_offers = [

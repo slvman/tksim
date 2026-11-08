@@ -11,10 +11,23 @@ from tksim.money import rubles
 INSTANT_MARGIN_EXTRA = 5.0
 # Общая маржа двух рейсов одной машины. Сравнение строгое: ровно 5 % пару не открывает.
 ROUND_COMBINED_MARGIN_PCT = 5.0
+# Ставка ТК строго выше ставки экспедитора на столько процентов — диалог закрыть без своей цены.
+# Ровно на границе (carrier == forwarder × 1.10) обычный ответ ещё разрешён.
+CARRIER_ASK_OVER_PCT = 10.0
 
 
 def offer_rate(price_rub: float, margin_pct: float) -> int:
     return rubles(price_rub * (1 - margin_pct / 100))
+
+
+def carrier_ask_too_high(
+    carrier_ask: float,
+    forwarder_rate: float,
+    *,
+    over_pct: float = CARRIER_ASK_OVER_PCT,
+) -> bool:
+    """True, если ставка ТК строго больше forwarder_rate × (1 + over_pct/100)."""
+    return carrier_ask > forwarder_rate * (1 + over_pct / 100)
 
 
 def starting_margin_pct(

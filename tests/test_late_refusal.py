@@ -41,11 +41,12 @@ def _prepare(engine: WorldEngine) -> tuple[WorldSim, object]:
 
     sim.carrier._decide = decide  # type: ignore[method-assign]
     now = engine.clock.now
+    # 12 000: встречная ТК2 выше потолка, но в пределах 10 % — уходит максимум и low_rate для среза маржи.
     cargo = _cargo(
         now,
         cargo_id=LATE_CARGO,
-        price_rub=10_000,
-        ladder=Ladder(average_rub=10_000, step_pct=5, start_rub=10_000, ceiling_rub=40_000),
+        price_rub=12_000,
+        ladder=Ladder(average_rub=10_000, step_pct=5, start_rub=12_000, ceiling_rub=40_000),
     )
     sim.add_cargo(cargo)
     return sim, cargo
@@ -98,7 +99,8 @@ def test_rate_rise_does_not_reoffer_after_late_but_other_refusals_retry(engine: 
 
     low = _offer_for(sim, LOW_RATE_CARRIER)
     counter = low.counter_rate_rub
-    assert counter is not None and counter > offer_rate(10_000, 10)
+    ceiling = offer_rate(12_000, 10)
+    assert counter is not None and ceiling < counter <= ceiling * 1.10
     missed = _offer_for(sim, OTHER_REASON_CARRIER)
     assert missed.state == "declined" and missed.reason == "no_truck"
 
@@ -117,7 +119,7 @@ def test_rate_rise_does_not_reoffer_after_late_but_other_refusals_retry(engine: 
         if offer_rate(cargo.ladder.price_after(step), floor) >= counter
     )
     sim.run_until(start + timedelta(hours=hour))
-    assert cargo.price_rub > 10_000
+    assert cargo.price_rub > 12_000
     assert _ids(sim, LATE_CARGO, LATE_CARRIER) == late_sent
     rates = [
         message.envelope["rate_rub"]
