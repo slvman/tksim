@@ -82,9 +82,10 @@
     return rate + 1e-6 >= cost;
   }
 
-  function roundPairAllowed(rateA, rateB, costA, costB, thresholdPct = 5.0) {
-    if (!legCoversCost(rateA, costA) || !legCoversCost(rateB, costB)) return false;
-    return combinedMarginClears(rateA, rateB, costA, costB, thresholdPct);
+  function roundPairAllowed(outboundRate, returnRate, outboundCost, returnCost, thresholdPct = 5.0) {
+    // Исходящее плечо может быть ниже себестоимости. Обратное — нет.
+    if (!legCoversCost(returnRate, returnCost)) return false;
+    return combinedMarginClears(outboundRate, returnRate, outboundCost, returnCost, thresholdPct);
   }
 
   function minimumCombinedRate(partnerRate, cost, partnerCost, thresholdPct = 5.0) {

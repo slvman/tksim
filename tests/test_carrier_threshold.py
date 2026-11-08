@@ -66,12 +66,14 @@ def test_finished_non_home_trip_does_not_open_a_cheap_leg(engine: WorldEngine) -
 def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     """Уже прибыльный рейс не дополняется ставкой ниже себестоимости второго плеча.
 
-    Общая маржа такой пары может быть строго больше 5 %, но убыточное плечо не берётся.
+    Исходящее плечо круга может быть ниже себестоимости. Обратное — нет.
     Плечо, которое покрывает свою себестоимость и не дотягивает до порога машины, круг берёт.
     """
     assert combined_margin_clears(7_001, 14_000, 10_000, 10_000)
-    assert not round_pair_allowed(7_001, 14_000, 10_000, 10_000)
+    assert round_pair_allowed(7_001, 14_000, 10_000, 10_000)
+    assert not round_pair_allowed(14_000, 7_001, 10_000, 10_000)
     assert round_pair_allowed(10_000, 14_000, 10_000, 10_000)
+    assert not round_pair_allowed(10_500, 10_500, 10_000, 10_000)
     assert minimum_combined_rate(14_000, 10_000, 10_000) == 7_001
 
     sim = WorldSim(engine, GapRateProvider(), seed=3)
@@ -86,8 +88,8 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     assert second == 10_000 and partner is not None and partner > second
     floor = minimum_combined_rate(back_rate, second, partner)
     assert floor < second
-    assert not round_pair_allowed(floor, back_rate, second, partner)
-    assert round_pair_allowed(second, back_rate, second, partner)
+    assert not round_pair_allowed(back_rate, floor, partner, second)
+    assert round_pair_allowed(back_rate, second, partner, second)
 
     assert sim._decide("ТК2", cargo, floor) == ("low_rate", None)
     quote = sim._min_rate("ТК2", cargo)
@@ -112,6 +114,28 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     assert cargo.cargo_id in sim.deals
     assert sim.deals[cargo.cargo_id].truck_id == truck.truck_id
     assert sim.deals[cargo.cargo_id].carrier_rate_rub == second
+
+
+def test_outbound_counter_can_sit_below_its_cost(engine: WorldEngine) -> None:
+    """Встречная по исходящему плечу — минимум пары, даже ниже себестоимости этого плеча.
+
+    Обратный свой груз свою себестоимость покрывает. Новой ₽/км нет.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    cargo = _cargo(now)
+    back = _back(now, price=14_000)
+    back.owner_company_id = "ТК1"
+    back.visibility = ("ТК1",)
+    sim.add_cargo(cargo)
+    sim.add_cargo(back)
+    loaded = sim._trip_cost(cargo, "ТК1", 0)
+    assert loaded == 10_000
+    circle = minimum_combined_rate(14_000, loaded, loaded)
+    assert circle == 7_001 and circle < loaded
+    assert sim._min_rate("ТК1", cargo) == circle
+    assert sim._decide("ТК1", cargo, circle)[0] is None
+    assert sim._decide("ТК1", cargo, circle - 1) == ("low_rate", None)
 
 
 def test_own_cargo_waits_until_the_ladder_passes_the_carrier_threshold(engine: WorldEngine) -> None:
