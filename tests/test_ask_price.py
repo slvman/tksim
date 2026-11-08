@@ -129,3 +129,33 @@ def test_ask_price_then_forwarder_sends_its_maximum_when_quote_is_too_high(engin
     assert sim.negotiations[cargo.cargo_id].margin_pct == 10
     assert cargo.cargo_id not in sim.deals
     engine.audit()
+
+
+def test_shared_lot_visible_to_a_carrier_still_gets_a_forwarder_ask(engine: WorldEngine) -> None:
+    """Общий лот, который видит ТК, экспедитор всё равно берёт в опрос.
+
+    По этой цене ТК лот своим парком не забирает. Видимость сама по себе опрос не глушит.
+    Экспедитор вне списка видимости к грузу не подключается.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    cargo = _cargo(
+        engine.clock.now,
+        cargo_id="C-LOT",
+        owner_company_id=None,
+        visibility=("Эксп2", "ТК1"),
+        shared=True,
+        price_rub=10_000.0,
+    )
+    sim.add_cargo(cargo)
+    sim._settle()
+
+    assert cargo.cargo_id not in sim.deals
+    assert sim.negotiations[cargo.cargo_id].forwarder_id == "Эксп2"
+    asks = [
+        offer
+        for offer in sim.offers.values()
+        if offer.cargo_id == cargo.cargo_id and offer.ask_price and offer.forwarder_id == "Эксп2"
+    ]
+    assert asks
+    assert all(offer.forwarder_id == "Эксп2" for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id)
+    engine.audit()
