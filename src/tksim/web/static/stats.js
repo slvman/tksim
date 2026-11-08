@@ -921,6 +921,46 @@ function offerBucket(key) {
   return OFFER_OUTCOMES.some(([known]) => known === key) ? key : "other";
 }
 
+function avgRepliesText(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const negative = Number(value) < 0;
+  const [whole, frac] = Math.abs(Number(value)).toFixed(1).split(".");
+  return `${negative ? "−" : ""}${whole},${frac}`;
+}
+
+function dialogsHtml(dialogs) {
+  if (!dialogs) return { html: "", note: "" };
+  const refusals = dialogs.refusals || {};
+  const cells = [
+    ["всего", dialogs.total, "#1f2b38", CH.text],
+    ["открыты", dialogs.open, "#aab7c5", "#0b121a"],
+    ["закрыты", dialogs.closed, "#5d6b7c", CH.text],
+    ["со сделкой", dialogs.with_deal, "#55c48b", "#0b121a"],
+    ["закрыты без сделки", dialogs.closed_without_deal, "#3d4b5a", CH.text],
+    ["низкая ставка", refusals.low_rate || 0, "#f0b429", "#0b121a"],
+    ["не успеть к погрузке", refusals.late || 0, "#f07167", "#0b121a"],
+    ["нет машины", refusals.no_truck || 0, "#6cb0f0", "#0b121a"],
+    ["реплик на диалог", dialogs.total ? avgRepliesText(dialogs.avg_replies) : "—", "#1f2b38", CH.text],
+  ];
+  const html = cells
+    .map(([name, value, color, ink]) => {
+      const shown = typeof value === "number" ? absNum(value) : value;
+      const tip = `<b>${esc(name)}</b><br>${esc(shown)}`;
+      return `<span class="cell" style="background:${color};color:${ink}" data-tip="${esc(tip)}"><b>${esc(shown)}</b><span>${esc(name)}</span></span>`;
+    })
+    .join("");
+  let note = "";
+  if (dialogs.total) {
+    note = [
+      `Открыты <b>${absNum(dialogs.open)}</b> из <b>${absNum(dialogs.total)}</b>, закрыты <b>${absNum(dialogs.closed)}</b>.`,
+      `Со сделкой <b>${absNum(dialogs.with_deal)}</b>, закрыты без сделки <b>${absNum(dialogs.closed_without_deal)}</b>.`,
+      `Отказы: низкая ставка <b>${absNum(refusals.low_rate || 0)}</b>, не успеть к погрузке <b>${absNum(refusals.late || 0)}</b>, нет машины <b>${absNum(refusals.no_truck || 0)}</b>.`,
+      `В среднем <b>${avgRepliesText(dialogs.avg_replies)}</b> реплик на диалог.`,
+    ].join(" ");
+  }
+  return { html, note };
+}
+
 function offersHtml(stats) {
   const forwarders = state.companies.filter((company) => company.kind === "forwarder").map((company) => company.id);
   const totals = {};
@@ -1047,7 +1087,7 @@ function renderReport() {
   const stats = state.stats;
   const live = (state.freight.live || []).map((row) => row.vs_avg_pct);
   const widths = ["#rep-line", "#rep-dirs", "#rep-days"].map(chartWidth);
-  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, state.freight.directions, live, widths])) return;
+  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, stats.dialogs, state.freight.directions, live, widths])) return;
   const first = stats.days[0];
   const last = stats.days[stats.days.length - 1];
   setHtml("#rep-range", `${dayLabel(first)} — ${dayLabel(last)} · ${stats.days.length} ${plural(stats.days.length, "день", "дня", "дней")} · грузов ${state.freight.cargos.created || 0} · сделок ${state.deals.length}`);
@@ -1069,6 +1109,9 @@ function renderReport() {
   setHtml("#rep-offers", offers.html);
   setHtml("#rep-offers-legend", offers.legend);
   setHtml("#rep-offers-note", offers.note);
+  const dialogs = dialogsHtml(stats.dialogs);
+  setHtml("#rep-dialogs", dialogs.html);
+  setHtml("#rep-dialogs-note", dialogs.note);
   setHtml("#rep-pairs", pairsHtml(stats));
   const carriers = state.companies.filter((company) => company.kind === "carrier").length;
   const pairs = reportEl.querySelector("#rep-pairs");

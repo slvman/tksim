@@ -10,10 +10,12 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from tksim.bus.local import Conversation
 from tksim.cargo.ladder import raise_ceiling_rub, unclaimed_max_raise_pct
 from tksim.ledger import daily_fixed_rub
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
+from tksim.sim.types import Offer
 from tksim.world.clock import MSK
 from tksim.world.movement import work_between
 
@@ -22,6 +24,8 @@ FLEET_BACK = timedelta(days=4)
 FLEET_AHEAD = timedelta(days=3)
 # Опрос ещё идёт: ТК не ответило или стороны не закончили сделку.
 _OPEN_OFFER = frozenset({"ask_price", "quoted", "sent", "ready", "proposed", "agreed"})
+# Причины отказа ТК, которые панель «Итоги» показывает отдельно. Остальные причины в эти три не входят.
+_REFUSAL_REASONS = ("low_rate", "late", "no_truck")
 
 
 def build_stats(sim: WorldSim, now: datetime) -> dict[str, Any]:
@@ -37,6 +41,7 @@ def build_stats(sim: WorldSim, now: datetime) -> dict[str, Any]:
         "offers": _offer_outcomes(sim),
         "ratings": _ratings(sim),
         "ladder": _ladder(sim),
+        "dialogs": _dialog_stats(sim),
         "fleet": _fleet(sim, now),
     }
 
@@ -138,6 +143,65 @@ def _offer_outcomes(sim: WorldSim) -> dict[str, dict[str, int]]:
             key = offer.state
         outcomes.setdefault(offer.forwarder_id, Counter())[key] += 1
     return {company: dict(counts) for company, counts in sorted(outcomes.items())}
+
+
+def _dialog_stats(sim: WorldSim) -> dict[str, Any]:
+    """Диалоги шины: сколько всего, открытых и закрытых, со сделкой и без, отказы, реплики.
+
+    Со сделкой — диалог экспедитора и ТК, которые заключили перевозку этого груза
+    (тот же отбор, что фильтр «Сделка» в панели диалогов). Свой парк диалог не ведёт.
+    Закрыты без сделки — остальные закрытые, в том числе чужая пара по грузу со сделкой.
+    Причина отказа — у закрытого диалога без этой сделки, если опрос закрыт отказом
+    ``low_rate``, ``late`` или ``no_truck``. Несколько разных причин у одного диалога
+    не выбираются. Реплики — сохранённые сообщения; среднего нет, пока диалогов нет.
+    """
+    by_conversation: dict[str, list[Offer]] = {}
+    for offer in sim.offers.values():
+        if offer.conversation_id:
+            by_conversation.setdefault(offer.conversation_id, []).append(offer)
+    total = open_count = closed = with_deal = closed_without = messages = 0
+    refusals = {reason: 0 for reason in _REFUSAL_REASONS}
+    for conversation in sim.bus.conversations.values():
+        total += 1
+        dealt = _conversation_has_deal(sim, conversation)
+        thread = len(sim.bus.messages_in(conversation.conversation_id))
+        messages += thread
+        if conversation.open:
+            open_count += 1
+        else:
+            closed += 1
+            if not dealt:
+                closed_without += 1
+                linked = by_conversation.get(conversation.conversation_id)
+                reason = _conversation_refusal(linked) if linked else None
+                if reason is not None:
+                    refusals[reason] += 1
+        if dealt:
+            with_deal += 1
+    return {
+        "total": total,
+        "open": open_count,
+        "closed": closed,
+        "with_deal": with_deal,
+        "closed_without_deal": closed_without,
+        "refusals": refusals,
+        "messages": messages,
+        "avg_replies": (messages / total) if total else None,
+    }
+
+
+def _conversation_has_deal(sim: WorldSim, conversation: Conversation) -> bool:
+    deal = sim.deals.get(conversation.cargo_id)
+    if deal is None or deal.kind != "carriage":
+        return False
+    return conversation.carrier_id == deal.carrier_id and conversation.forwarder_id == deal.customer_id
+
+
+def _conversation_refusal(offers: list[Offer]) -> str | None:
+    reasons = {offer.reason for offer in offers if offer.state == "declined" and offer.reason in _REFUSAL_REASONS}
+    if len(reasons) == 1:
+        return next(iter(reasons))
+    return None
 
 
 def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
