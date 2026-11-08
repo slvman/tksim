@@ -12,7 +12,7 @@ from datetime import datetime, time, timedelta, timezone
 from tksim.world.movement import add_work, snap_forward
 
 MSK = timezone(timedelta(hours=3))
-SPEED_PRESETS = frozenset({1, 60, 300, 600, 3600})
+SPEED_PRESETS = frozenset({60, 600, 1200, 2400, 3600})
 
 
 class SimClock:

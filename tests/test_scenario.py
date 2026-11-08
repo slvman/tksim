@@ -101,9 +101,9 @@ def test_lane_matrix_is_symmetric_and_follows_the_formula(scenario: Scenario) ->
 
 
 def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
-    assert scenario.speed.presets == {1, 60, 300, 600, 3600}
+    assert scenario.speed.presets == {60, 600, 1200, 2400, 3600}
     assert scenario.speed.default_local == 60
-    assert scenario.speed.default_panda == 300
+    assert scenario.speed.default_panda == 60
     assert scenario.speed.local_only == {3600}
     assert scenario.speed_kmh == 70
     assert not hasattr(scenario, "load_hours")

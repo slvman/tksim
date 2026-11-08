@@ -1068,10 +1068,6 @@ class WorldSim:
     def _visible(self, company_id: str) -> list[Cargo]:
         return [cargo for cargo in self.cargos.values() if company_id in cargo.visibility]
 
-    def _carrier_can_see(self, cargo: Cargo) -> bool:
-        carriers = {company.company_id for company in self._carriers_companies()}
-        return any(company_id in carriers for company_id in cargo.visibility)
-
     def _carriers_companies(self) -> list[Company]:
         return [company for company in self.engine.scenario.companies if company.kind == "carrier"]
 

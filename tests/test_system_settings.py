@@ -282,10 +282,10 @@ def test_default_speed_follows_only_while_it_is_still_the_default(tmp_path: Path
     with TestClient(app) as client:
         session = client.app.state.session
         body = client.get("/api/settings").json()
-        body["speed"]["default_local"] = 300
+        body["speed"]["default_local"] = 1200
         assert client.post("/api/settings", json=body).status_code == 200
-        assert session.engine.clock.accel == 300
-        assert session.engine.scenario.speed.default_local == 300
+        assert session.engine.clock.accel == 1200
+        assert session.engine.scenario.speed.default_local == 1200
         session.set_speed(600)
         body["speed"]["default_local"] = 60
         assert client.post("/api/settings", json=body).status_code == 200

@@ -18,10 +18,10 @@ end = "18:00"
 dialog_cutoff_min = 20
 
 [speed]
-presets = [1, 60, 300, 600, 3600]
+presets = [60, 600, 1200, 2400, 3600]
 default_local = 60
 # Зарезервировано (фаза 4/сеть Panda): в локальной симуляции не используется.
-default_panda = 300
+default_panda = 60
 local_only = [3600]
 
 [movement]

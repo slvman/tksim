@@ -78,6 +78,7 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert sum(company["counts"]["trucks"] for company in state["companies"]) == 15
         for row in state["companies"]:
             assert row["counts"]["open_cargos"] >= 0 and row["counts"]["active_trips"] >= 0
+            assert row["counts"]["cargos"] == row["counts"]["cargos_individual"] + row["counts"]["cargos_lots"]
         open_ids = {
             cargo["id"] for cargo in state["cargos"] if cargo["state"] in {"new", "searching"}
         }
@@ -122,6 +123,33 @@ def test_state_lists_world(tmp_path, monkeypatch):
             assert "lat" not in truck
             for segment in truck["segments"]:
                 assert "lat" not in segment
+
+
+def test_visible_cargos_split_into_individual_and_lots(tmp_path, monkeypatch):
+    """Живые грузы в видимости — индивидуальные плюс общие лоты, без отдельной выдуманной метрики."""
+    _force_rates_dir(monkeypatch, tmp_path / "empty-rates")
+    app = create_app(db_path=tmp_path / "split.sqlite", seed=4, autostart=False)
+    done = {"delivered", "expired"}
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        session.tick(24)
+        state = client.get("/api/state").json()
+    saw_both = False
+    for row in state["companies"]:
+        visible = [
+            cargo
+            for cargo in state["cargos"]
+            if row["id"] in cargo["visibility"] and cargo["state"] not in done
+        ]
+        individual = sum(1 for cargo in visible if not cargo["shared"])
+        lots = sum(1 for cargo in visible if cargo["shared"])
+        assert row["counts"]["cargos_individual"] == individual
+        assert row["counts"]["cargos_lots"] == lots
+        assert row["counts"]["cargos"] == individual + lots
+        if individual and lots:
+            saw_both = True
+    assert saw_both
 
 
 def test_state_with_average_prices_snapshot(tmp_path, monkeypatch):
@@ -189,11 +217,15 @@ def test_state_with_average_prices_snapshot(tmp_path, monkeypatch):
 def test_speed_presets_and_pause_freeze_clock(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
-        ok = client.post("/api/sim/speed", json={"accel": 3600})
+        assert client.get("/api/state").json()["clock"]["presets"] == [60, 600, 1200, 2400, 3600]
+        ok = client.post("/api/sim/speed", json={"accel": 1200})
         assert ok.status_code == 200
-        assert ok.json()["accel"] == 3600
-        rejected = client.post("/api/sim/speed", json={"accel": 999})
-        assert rejected.status_code == 422
+        assert ok.json()["accel"] == 1200
+        assert client.post("/api/sim/speed", json={"accel": 2400}).json()["accel"] == 2400
+        assert client.post("/api/sim/speed", json={"accel": 3600}).json()["accel"] == 3600
+        for bad in (1, 300, 999):
+            rejected = client.post("/api/sim/speed", json={"accel": bad})
+            assert rejected.status_code == 422
         before = client.get("/api/state").json()["clock"]["sim_now"]
         assert client.post("/api/sim/pause").json()["paused"] is True
         client.app.state.session.tick(30)
@@ -772,11 +804,14 @@ def test_reset_restarts_like_fresh_process(tmp_path):
         assert ".companies-panel" in css
         companies_panel = css[css.index(".companies-panel {") : css.index(".companies-panel {") + 120]
         assert "grid-column: 1 / -1" in companies_panel
-        # Карточки компаний сеткой без скролла: overflow hidden, не auto.
+        # Две строки компаний без скролла: overflow hidden, не auto.
         companies_css = css[css.index("#companies {") : css.index("#companies {") + 280]
-        assert "repeat(auto-fill" in companies_css
+        assert "flex-direction: column" in companies_css
         assert "overflow: hidden" in companies_css
         assert "overflow: auto" not in companies_css
+        row_css = css[css.index(".company-row {") : css.index(".company-row {") + 220]
+        assert "auto-fit" in row_css
+        assert "360px" in row_css
         js = client.get("/static/app.js").text
         cards_js = client.get("/static/stats.js").text
         assert "card-earned" in cards_js
