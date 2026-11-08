@@ -569,7 +569,8 @@ function companyCardFoot(company) {
   }
   const money = companyMoney(company.id);
   return [
-    part(c.cargos, "грузов видно", "живые грузы, которые видит экспедитор, включая общие"),
+    part(c.cargos_individual, "индивидуальных", "живые грузы своего потока, которые видит экспедитор, без общих лотов"),
+    part(c.cargos_lots, "в лотах", "живые общие лоты, которые видит экспедитор"),
     money ? `<span title="постоянные расходы с начала прогона · ${absNum(company.fixed_cost_rub_per_month)} ₽/мес">расходы <b>${shortRub(-money.fixed_rub)}</b></span>` : "",
   ].join("");
 }

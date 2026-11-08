@@ -348,7 +348,18 @@ const card = companyCardHtml({
   id: "ТК1", name: "ТК1", kind: "carrier", color: "#abc", home: "msk",
   earned_rub: -20000, expected_rub: 0, counts: { deals: 0, trucks: 1 },
 });
-console.log(JSON.stringify({ tk1, tk2, exp, expEmpty, noBlock, oneDay, severalDays, card }));
+const foot = companyCardFoot({
+  id: "Эксп1",
+  kind: "forwarder",
+  fixed_cost_rub_per_month: 0,
+  counts: { cargos: 5, cargos_individual: 3, cargos_lots: 2 },
+});
+const carrierFoot = companyCardFoot({
+  id: "ТК1",
+  kind: "carrier",
+  counts: { trucks: 5, free: 4, open_cargos: 1, cargos_individual: 2, cargos_lots: 1 },
+});
+console.log(JSON.stringify({ tk1, tk2, exp, expEmpty, noBlock, oneDay, severalDays, card, foot, carrierFoot }));
 """
 
 
@@ -396,3 +407,7 @@ def test_card_stats_reuse_figures_already_on_the_dashboard(tmp_path: Path) -> No
     assert 'class="card-spark"' in payload["card"]
     assert "накопленный итог на конец дня" in payload["card"]
     assert "<svg" in payload["card"]
+    assert "<b>3</b> индивидуальных" in payload["foot"]
+    assert "<b>2</b> в лотах" in payload["foot"]
+    assert "грузов видно" not in payload["foot"]
+    assert "в лотах" not in payload["carrierFoot"]

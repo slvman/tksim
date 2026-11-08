@@ -78,6 +78,7 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert sum(company["counts"]["trucks"] for company in state["companies"]) == 15
         for row in state["companies"]:
             assert row["counts"]["open_cargos"] >= 0 and row["counts"]["active_trips"] >= 0
+            assert row["counts"]["cargos"] == row["counts"]["cargos_individual"] + row["counts"]["cargos_lots"]
         open_ids = {
             cargo["id"] for cargo in state["cargos"] if cargo["state"] in {"new", "searching"}
         }
@@ -119,6 +120,33 @@ def test_state_lists_world(tmp_path, monkeypatch):
             assert "lat" not in truck
             for segment in truck["segments"]:
                 assert "lat" not in segment
+
+
+def test_visible_cargos_split_into_individual_and_lots(tmp_path, monkeypatch):
+    """Живые грузы в видимости — индивидуальные плюс общие лоты, без отдельной выдуманной метрики."""
+    _force_rates_dir(monkeypatch, tmp_path / "empty-rates")
+    app = create_app(db_path=tmp_path / "split.sqlite", seed=4, autostart=False)
+    done = {"delivered", "expired"}
+    with TestClient(app) as client:
+        session = client.app.state.session
+        session.set_speed(3600)
+        session.tick(24)
+        state = client.get("/api/state").json()
+    saw_both = False
+    for row in state["companies"]:
+        visible = [
+            cargo
+            for cargo in state["cargos"]
+            if row["id"] in cargo["visibility"] and cargo["state"] not in done
+        ]
+        individual = sum(1 for cargo in visible if not cargo["shared"])
+        lots = sum(1 for cargo in visible if cargo["shared"])
+        assert row["counts"]["cargos_individual"] == individual
+        assert row["counts"]["cargos_lots"] == lots
+        assert row["counts"]["cargos"] == individual + lots
+        if individual and lots:
+            saw_both = True
+    assert saw_both
 
 
 def test_state_with_average_prices_snapshot(tmp_path, monkeypatch):
