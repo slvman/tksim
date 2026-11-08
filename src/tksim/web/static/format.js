@@ -240,8 +240,26 @@ function bindEntityPager(root, { getIds, getCurrent, go, dialog }) {
 /** Query-параметры адресных ссылок: груз, диалог, рейс (id рейса = cargo_id плана). */
 const ENTITY_PARAMS = ["cargo", "dialog", "trip"];
 
-/** Разбор `?cargo=` / `?dialog=` / `?trip=` из search или URLSearchParams. Первый найденный ключ. */
-function parseEntityLink(search) {
+/** Положительный номер реплики: «3» → 3; «0» / «3x» / пусто → null. */
+function parseReplyNo(raw) {
+  if (raw == null) return null;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) return null;
+  const n = Number.parseInt(text, 10);
+  return n >= 1 ? n : null;
+}
+
+/** Номер реплики из query `reply=` или hash `#reply-N`. */
+function replyFromParams(params, hash) {
+  const fromQuery = parseReplyNo(params instanceof URLSearchParams ? params.get("reply") : null);
+  if (fromQuery != null) return fromQuery;
+  const match = String(hash || "").match(/^#reply-(\d+)$/i);
+  return match ? parseReplyNo(match[1]) : null;
+}
+
+/** Разбор `?cargo=` / `?dialog=` / `?trip=` из search или URLSearchParams. Первый найденный ключ.
+ *  Для диалога опционально `reply` (query или hash `#reply-N`) — номер реплики с 1. */
+function parseEntityLink(search, hash) {
   const params =
     search instanceof URLSearchParams
       ? search
@@ -250,37 +268,69 @@ function parseEntityLink(search) {
     const raw = params.get(kind);
     if (raw == null) continue;
     const id = String(raw).trim();
-    if (id) return { kind, id };
+    if (!id) continue;
+    const link = { kind, id };
+    if (kind === "dialog") {
+      const reply = replyFromParams(params, hash);
+      if (reply != null) link.reply = reply;
+    }
+    return link;
   }
   return null;
 }
 
-/** Относительный href с одним entity-параметром; path по умолчанию — текущий pathname. */
-function entityHref(kind, id, path) {
+/** Относительный href с entity-параметром; path по умолчанию — текущий pathname.
+ *  Для диалога четвёртый аргумент — номер реплики (`&reply=N`). */
+function entityHref(kind, id, path, reply) {
   const base = path == null ? (typeof location !== "undefined" ? location.pathname : "/") : path;
   const params = new URLSearchParams();
   params.set(kind, id);
+  if (kind === "dialog") {
+    const n = parseReplyNo(reply);
+    if (n != null) params.set("reply", String(n));
+  }
   return `${base}?${params.toString()}`;
 }
 
-/** Текущая entity-ссылка из location.search (или null). */
+/** Текущая entity-ссылка из location.search (+ hash `#reply-N` для диалога) или null. */
 function currentEntityLink() {
   if (typeof location === "undefined") return null;
-  return parseEntityLink(location.search);
+  return parseEntityLink(location.search, location.hash);
 }
 
 /**
  * Пишет `?kind=id` в адресную строку, остальные query сбрасывает.
  * replace: true — replaceState (закрытие / та же сущность), иначе pushState при смене.
+ * reply — только для dialog: `&reply=N`.
  */
-function setEntityLink(kind, id, { replace = false } = {}) {
+function setEntityLink(kind, id, { replace = false, reply = null } = {}) {
   if (typeof history === "undefined" || typeof location === "undefined") return;
-  const next = entityHref(kind, id);
-  const same = location.pathname + location.search === next;
+  const next = entityHref(kind, id, null, reply);
+  const same = location.pathname + location.search === next && !location.hash;
   if (same && !replace) return;
-  const state = { entity: { kind, id } };
+  const state = { entity: { kind, id, reply: reply == null ? undefined : reply } };
   if (replace || same) history.replaceState(state, "", next);
   else history.pushState(state, "", next);
+}
+
+/** Порядковый номер реплики в окне диалога: 1..n по хронологии массива сообщений. */
+function dialogReplyNo(index) {
+  return index + 1;
+}
+
+/** Прокрутка и подсветка реплики `#reply-N` / `[data-reply]` в ленте чата. */
+function focusChatReply(list, reply) {
+  if (!list) return false;
+  const n = parseReplyNo(reply);
+  if (n == null) return false;
+  const item = list.querySelector(`[data-reply="${n}"]`);
+  if (!item) return false;
+  for (const el of list.querySelectorAll(".bubble.is-target")) el.classList.remove("is-target");
+  item.classList.add("is-target");
+  if (typeof item.scrollIntoView === "function") {
+    item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  return true;
 }
 
 /** Убирает entity-параметры из URL, оставляя path. */

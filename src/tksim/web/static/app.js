@@ -1498,20 +1498,39 @@ function renderChat(list, conversationId, messages, me) {
     : new Set();
   list.dataset.id = conversationId;
   list.replaceChildren(
-    ...messages.map((message) => {
+    ...messages.map((message, index) => {
+      const n = dialogReplyNo(index);
       const item = document.createElement("li");
       item.className = message.sender === me ? "bubble out" : "bubble in";
+      item.id = `reply-${n}`;
+      item.dataset.reply = String(n);
       const text = document.createElement("div");
       text.className = "bubble-text";
       text.textContent = chatText(message.text);
       const meta = document.createElement("div");
       meta.className = "bubble-meta";
-      meta.textContent = `${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`;
+      const num = document.createElement("a");
+      num.className = "bubble-n";
+      num.href = entityHref("dialog", conversationId, null, n);
+      num.textContent = String(n);
+      num.title = `реплика ${n}`;
+      num.setAttribute("aria-label", `реплика ${n}`);
+      num.addEventListener("click", (event) => {
+        if (!samePageEntityClick(event)) return;
+        event.preventDefault();
+        setEntityLink("dialog", conversationId, { replace: true, reply: n });
+        focusChatReply(list, n);
+      });
+      meta.append(num, document.createTextNode(` · ${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`));
       item.append(text, meta);
       if (message.envelope) item.append(envelopeBlock(message, opened.has(message.id)));
       return item;
     }),
   );
+  const link = currentEntityLink();
+  const wantReply =
+    link && link.kind === "dialog" && String(link.id) === String(conversationId) ? link.reply : null;
+  if (wantReply != null && focusChatReply(list, wantReply)) return;
   if (stick) list.scrollTop = list.scrollHeight;
 }
 

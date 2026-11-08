@@ -23,7 +23,13 @@ const pick = (name) => {
   return src.slice(head, src.indexOf("\n}\n", head) + 3);
 };
 const ENTITY_PARAMS = ["cargo", "dialog", "trip"];
-eval([pick("parseEntityLink"), pick("entityHref")].join("\n"));
+eval([
+  pick("parseReplyNo"),
+  pick("replyFromParams"),
+  pick("parseEntityLink"),
+  pick("entityHref"),
+  pick("dialogReplyNo"),
+].join("\n"));
 const out = {
   cargo: parseEntityLink("?cargo=C-0001&dialog=x"),
   dialog: parseEntityLink("dialog=K-9&trip=C-1"),
@@ -33,6 +39,14 @@ const out = {
   hrefCargo: entityHref("cargo", "C-1", "/"),
   hrefDialog: entityHref("dialog", "K-2", "/company/%D0%A2%D0%9A1"),
   hrefTrip: entityHref("trip", "C-9", "/"),
+  dialogReply: parseEntityLink("?dialog=local-459&reply=3"),
+  dialogReplyHash: parseEntityLink("?dialog=local-459", "#reply-3"),
+  dialogReplyBad: parseEntityLink("?dialog=local-459&reply=0"),
+  dialogReplyJunk: parseEntityLink("?dialog=local-459&reply=3x"),
+  cargoIgnoresReply: parseEntityLink("?cargo=C-1&reply=3"),
+  hrefDialogReply: entityHref("dialog", "local-459", "/", 3),
+  hrefDialogNoReply: entityHref("dialog", "local-459", "/", 0),
+  replyNos: [0, 1, 2].map(dialogReplyNo),
 };
 console.log(JSON.stringify(out));
 """
@@ -53,6 +67,8 @@ const pick = (src, name) => {
 };
 const ENTITY_PARAMS = ["cargo", "dialog", "trip"];
 eval([
+  pick(formatSrc, "parseReplyNo"),
+  pick(formatSrc, "replyFromParams"),
   pick(formatSrc, "parseEntityLink"),
   pick(formatSrc, "entityHref"),
   pick(formatSrc, "currentEntityLink"),
@@ -187,15 +203,72 @@ const format = fs.readFileSync(process.argv[4], "utf8");
 const checks = {
   parse: /function parseEntityLink/.test(format),
   href: /function entityHref/.test(format),
+  focus: /function focusChatReply/.test(format),
+  replyNo: /function dialogReplyNo/.test(format),
   appApply: /async function applyDeepLink/.test(app),
   appTrip: /async function openTrip/.test(app),
   appCargoHref: /entityHref\(\s*["']cargo["']/.test(app),
   appDialogHref: /entityHref\(\s*["']dialog["']/.test(app),
+  appReplyMark: /dataset\.reply/.test(app) && /focusChatReply/.test(app),
   companyApply: /async function applyDeepLink/.test(company),
   companyTrip: /async function openTrip/.test(company) && /entityListLink\(\s*["']trip["']/.test(company),
+  companyReplyMark: /dataset\.reply/.test(company) && /focusChatReply/.test(company),
   popstate: /addEventListener\(\s*["']popstate["']/.test(app) && /addEventListener\(\s*["']popstate["']/.test(company),
 };
 console.log(JSON.stringify(checks));
+"""
+
+FOCUS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const pick = (name) => {
+  const head = src.search(new RegExp(`function ${name}\\(`));
+  if (head < 0) throw new Error(`нет ${name}`);
+  return src.slice(head, src.indexOf("\n}\n", head) + 3);
+};
+eval([pick("parseReplyNo"), pick("focusChatReply")].join("\n"));
+
+function el(reply, target) {
+  return {
+    dataset: { reply: String(reply) },
+    classList: {
+      _on: !!target,
+      add(name) { if (name === "is-target") this._on = true; },
+      remove(name) { if (name === "is-target") this._on = false; },
+      contains(name) { return name === "is-target" && this._on; },
+    },
+    scrollIntoView() { this.scrolled = true; },
+  };
+}
+const a = el(1);
+const b = el(2);
+const c = el(3);
+const items = [a, b, c];
+const list = {
+  querySelectorAll(sel) {
+    if (sel === ".bubble.is-target") return items.filter((item) => item.classList.contains("is-target"));
+    return [];
+  },
+  querySelector(sel) {
+    const m = String(sel).match(/data-reply="(\d+)"/);
+    if (!m) return null;
+    return items.find((item) => item.dataset.reply === m[1]) || null;
+  },
+};
+b.classList.add("is-target");
+const ok = focusChatReply(list, 3);
+const after = {
+  aOn: a.classList.contains("is-target"),
+  bOn: b.classList.contains("is-target"),
+  cOn: c.classList.contains("is-target"),
+  cScrolled: !!c.scrolled,
+};
+const miss = focusChatReply(list, 9);
+const bad = focusChatReply(list, 0);
+console.log(JSON.stringify({
+  ok, miss, bad, ...after,
+  afterMiss: c.classList.contains("is-target"),
+}));
 """
 
 
@@ -225,6 +298,27 @@ def test_parse_entity_link_kinds(tmp_path):
     assert result["hrefCargo"] == "/?cargo=C-1"
     assert result["hrefDialog"] == "/company/%D0%A2%D0%9A1?dialog=K-2"
     assert result["hrefTrip"] == "/?trip=C-9"
+    assert result["dialogReply"] == {"kind": "dialog", "id": "local-459", "reply": 3}
+    assert result["dialogReplyHash"] == {"kind": "dialog", "id": "local-459", "reply": 3}
+    assert result["dialogReplyBad"] == {"kind": "dialog", "id": "local-459"}
+    assert result["dialogReplyJunk"] == {"kind": "dialog", "id": "local-459"}
+    assert result["cargoIgnoresReply"] == {"kind": "cargo", "id": "C-1"}
+    assert result["hrefDialogReply"] == "/?dialog=local-459&reply=3"
+    assert result["hrefDialogNoReply"] == "/?dialog=local-459"
+    assert result["replyNos"] == [1, 2, 3]
+
+
+@needs_node
+def test_focus_chat_reply(tmp_path):
+    result = _run_file(tmp_path, FOCUS, str(STATIC / "format.js"))
+    assert result["ok"] is True
+    assert result["miss"] is False
+    assert result["bad"] is False
+    assert result["aOn"] is False
+    assert result["bOn"] is False
+    assert result["cOn"] is True
+    assert result["cScrolled"] is True
+    assert result["afterMiss"] is True
 
 
 @pytest.mark.parametrize(

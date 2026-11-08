@@ -791,6 +791,20 @@ dialog.chat[open] { display: flex; flex-direction: column; max-height: 82vh; }
   overflow-wrap: anywhere;
 }
 .bubble-meta { margin-top: 2px; font-size: 10px; color: var(--muted); text-align: right; }
+.bubble-n {
+  color: var(--muted);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.bubble-n:hover,
+.bubble-n:focus-visible {
+  color: var(--link-hover, #f0b429);
+  -webkit-text-fill-color: var(--link-hover, #f0b429);
+}
+.bubble.is-target {
+  outline: 1px solid var(--amber, #f0b429);
+  outline-offset: 2px;
+}
 
 a.nav-link {
   color: var(--text);
