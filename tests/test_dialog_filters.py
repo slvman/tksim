@@ -16,12 +16,29 @@ def _dealt_dialogs(client: TestClient) -> list[dict]:
     return client.get("/api/dialogs", params={"with_deal": True}).json()
 
 
+def test_dialog_status_filter_has_deal_option(tmp_path):
+    """В панели диалогов статус «Сделка» рядом с открыт/закрыт."""
+    app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        page = client.get("/").text
+        assert 'id="dialog-status"' in page
+        assert '<option value="deal">Сделка</option>' in page
+        assert '<option value="open">Открыт</option>' in page
+        assert '<option value="closed">Закрыт</option>' in page
+        js = client.get("/static/app.js").text
+        assert 'dialogStatus.value === "deal"' in js
+        assert 'params.set("with_deal", "true")' in js
+        assert 'st === "deal" && !row.has_deal' in js
+        assert "dialogsSoon(true)" in js
+
+
 def test_dialog_panel_filters_combine(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
         dealt = _dealt_dialogs(client)
         assert len(dealt) >= 2
         assert len({row["cargo_id"] for row in dealt}) >= 2
+        assert all(row.get("has_deal") and row.get("deal_kind") == "carriage" for row in dealt)
         head = dealt[0]
         params = {"with_deal": True, "cargo": head["cargo_id"]}
         by_cargo = client.get("/api/dialogs", params=params).json()
@@ -31,6 +48,10 @@ def test_dialog_panel_filters_combine(tmp_path):
         assert [row["id"] for row in both] == [row["id"] for row in by_cargo]
         stranger = client.get("/api/dialogs", params={"with_deal": True, "cargo": "C-9999"}).json()
         assert stranger == []
+        # Без with_deal тот же груз может дать и диалоги без сделки (другие ТК).
+        all_for_cargo = client.get("/api/dialogs", params={"cargo": head["cargo_id"]}).json()
+        assert {row["id"] for row in by_cargo} <= {row["id"] for row in all_for_cargo}
+        assert all(row["has_deal"] for row in by_cargo)
 
 
 def test_dialog_messages_carry_envelope_for_panel(tmp_path):

@@ -114,7 +114,10 @@ def test_state_lists_world(tmp_path, monkeypatch):
         assert "showPane" not in js
         assert 'log: "#view-log"' in js
         assert "visibleDialogs" in js
+        # with_deal только при статусе «Сделка», не всегда.
         assert 'with_deal: "true"' not in js
+        assert 'params.set("with_deal", "true")' in js
+        assert '<option value="deal">Сделка</option>' in page.text
         for truck in state["trucks"]:
             assert "lat" not in truck
             for segment in truck["segments"]:
