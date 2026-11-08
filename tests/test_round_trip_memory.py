@@ -68,17 +68,17 @@ def _thread(sim: WorldSim, conversation_id: str | None) -> list:
 
 
 def _assert_pair_close(sim: WorldSim, offer_id: str, rate: float) -> None:
-    """Хвост диалога: предложение, подтверждение, затем «Рейс назначен»."""
+    """Хвост диалога после «в силе»: ТК предлагает, экспедитор подтверждает, затем «Рейс назначен»."""
     offer = sim.offers[offer_id]
     messages = _thread(sim, offer.conversation_id)
     assert [message.envelope["type"] for message in messages][-3:] == ["propose_deal", "deal_confirm", "scheduled"]
     propose, confirm, scheduled = messages[-3:]
     deal = sim.deals[offer.cargo_id]
     assert _human(propose.text) == f"Предлагаю заключить сделку по ставке {_money(rate)} ₽."
-    assert propose.sender == offer.forwarder_id and propose.recipient == offer.carrier_id
+    assert propose.sender == offer.carrier_id and propose.recipient == offer.forwarder_id
     assert propose.envelope["rate_rub"] == int(rate) and propose.envelope["truck_id"] == deal.truck_id
     assert _human(confirm.text) == "Подтверждаю перевозку."
-    assert confirm.sender == offer.carrier_id and confirm.recipient == offer.forwarder_id
+    assert confirm.sender == offer.forwarder_id and confirm.recipient == offer.carrier_id
     assert confirm.envelope["truck_id"] == deal.truck_id
     assert _human(scheduled.text) == f"Рейс назначен, сделка {deal.deal_id}."
     assert scheduled.sender == offer.forwarder_id and scheduled.envelope["deal_id"] == deal.deal_id

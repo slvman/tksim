@@ -62,7 +62,7 @@ class _RoundInquiry:
 
 
 class CarrierAgent:
-    """Решения перевозчика. Публикует: quote, ready, decline, deal_confirm, round_ask."""
+    """Решения перевозчика. Публикует: quote, ready, decline, propose_deal, deal_confirm, round_ask."""
 
     def __init__(self, world: WorldSim) -> None:
         self.world = world
@@ -1255,18 +1255,30 @@ class CarrierAgent:
         return self.world.offers.get(offer_id)
 
     def _voice_pair_leg(self, offer: Offer, plan: TripPlan) -> None:
-        """Предложение сделки и подтверждение до брони, тем же текстом, что обычное закрытие.
+        """После «груз в силе»: ТК предлагает сделку, экспедитор подтверждает перевозку.
 
-        Реплики уже исполнены этим закрытием и в ящик не возвращаются: иначе экспедитор
-        разобрал бы подтверждение ещё раз и забронировал плечо отдельно от пары.
+        Тексты те же, что при обычном закрытии, но авторы наоборот: ставка уже подтверждена
+        ответом «в силе», поэтому предлагает ТК. Реплики сразу сняты с ящика: иначе
+        экспедитор разобрал бы подтверждение ещё раз и забронировал плечо отдельно от пары.
         """
-        if not self.world.forwarder.post_deal_proposal(offer, truck_id=plan.truck_id):
+        if not self.world.forwarder._ensure_dialog(offer):
             return
         self._reply(
             offer,
-            "deal_confirm",
-            {"truck_id": plan.truck_id, "eta_pickup": plan.load_start.isoformat()},
+            "propose_deal",
+            {
+                "cargo_id": offer.cargo_id,
+                "rate_rub": int(offer.rate_rub),
+                "truck_id": plan.truck_id,
+            },
             ack=True,
+        )
+        if self._proposal_count(offer) == 0:
+            return
+        self.world.forwarder.post_deal_confirm(
+            offer,
+            truck_id=plan.truck_id,
+            eta_pickup=plan.load_start.isoformat(),
         )
 
     def _pair_booking(

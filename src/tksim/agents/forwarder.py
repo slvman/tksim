@@ -36,7 +36,7 @@ def _proposal_text(rate_rub: float) -> str:
 
 
 class ForwarderAgent:
-    """Решения экспедитора. Публикует: ask_price, offer, propose_deal, release, scheduled, round_answer."""
+    """Решения экспедитора. Публикует: ask_price, offer, propose_deal, deal_confirm, release, scheduled, round_answer."""
 
     def __init__(self, world: WorldSim) -> None:
         self.world = world
@@ -701,19 +701,17 @@ class ForwarderAgent:
             _proposal_text(offer.rate_rub),
         )
 
-    def post_deal_proposal(self, offer: Offer, *, truck_id: str | None) -> bool:
-        """«Предлагаю заключить сделку…» до брони. False — диалог не открыть, реплики нет.
+    def post_deal_confirm(self, offer: Offer, *, truck_id: str | None, eta_pickup: str) -> bool:
+        """«Подтверждаю перевозку.» после предложения ТК по ответу «в силе». False — диалог закрыт.
 
-        Реплика сразу снята с ящика ТК: закрытие круга само пишет подтверждение,
-        а не ждёт, что ТК разберёт предложение как обычный шаг.
+        Реплика сразу снята с ящика ТК: закрытие круга само бронирует дальше,
+        а не ждёт разбора подтверждения как обычного шага.
         """
-        if not self._ensure_dialog(offer):
-            return False
         return self._post_forwarder(
             offer,
-            "propose_deal",
-            {"cargo_id": offer.cargo_id, "rate_rub": int(offer.rate_rub), "truck_id": truck_id},
-            _proposal_text(offer.rate_rub),
+            "deal_confirm",
+            {"truck_id": truck_id, "eta_pickup": eta_pickup},
+            "Подтверждаю перевозку.",
             ack=True,
         )
 

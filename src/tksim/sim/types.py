@@ -36,6 +36,9 @@ def _reply_text(offer: Offer, kind: str, fields: dict[str, Any]) -> str:
     if kind == "quote":
         rate = fields.get("rate_rub", fields.get("min_rate_rub"))
         return f"Готов от {_money(rate)} ₽." if rate is not None else "Готов назвать ставку."
+    if kind == "propose_deal":
+        rate = fields.get("rate_rub", offer.rate_rub)
+        return f"Предлагаю заключить сделку по ставке {_money(rate)} ₽."
     if kind == "deal_confirm":
         return "Подтверждаю перевозку."
     if kind == "decline":
