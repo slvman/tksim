@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from tksim.agents.rules import offer_rate, reduce_margin, starting_margin_pct
+from tksim.agents.rules import carrier_ask_too_high, offer_rate, reduce_margin, starting_margin_pct
 from tksim.bus.envelope import render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo
@@ -369,6 +369,10 @@ class ForwarderAgent:
         Приемлема встреча/ответ на запрос цены не выше потолка (пол маржи) по текущей цене груза.
         Потолок — наибольшая ставка, которую экспедитор готов платить; уходит один раз, в ``countered``
         не ставится, чтобы при росте цены встречная могла уйти позже. Опросы со ставкой — по одной.
+
+        Если ставка ТК строго больше текущей ставки экспедитора более чем на ``CARRIER_ASK_OVER_PCT``,
+        свою цену не называем: диалог закрывается. Встречная остаётся в ``counters`` — когда потолок
+        дорастёт, уйдёт точный ``offer`` по ней.
         """
         policy = self.world._company(forwarder_id).policy
         ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
@@ -384,10 +388,13 @@ class ForwarderAgent:
             if carrier_id in negotiation.queue:
                 continue
             offer_id = negotiation.offered.get(carrier_id)
+            offer = None if offer_id is None else self.world.offers.get(offer_id)
             if offer_id is not None:
-                offer = self.world.offers.get(offer_id)
                 if offer is None or not self._awaits_rate_answer(offer):
                     continue
+            if offer is not None and carrier_ask_too_high(rate, self._gap_reference_rate(offer, ceiling)):
+                self._close_high_ask_dialog(offer)
+                continue
             batch.append((carrier_id, rate))
             exact.add(carrier_id)
         for carrier_id, offer_id in negotiation.offered.items():
@@ -403,6 +410,9 @@ class ForwarderAgent:
                 or offer.counter_rate_rub is None
                 or offer.counter_rate_rub <= ceiling
             ):
+                continue
+            if carrier_ask_too_high(offer.counter_rate_rub, self._gap_reference_rate(offer, ceiling)):
+                self._close_high_ask_dialog(offer)
                 continue
             batch.append((carrier_id, ceiling))
         if not batch or not self.world._dialogs_allowed():
@@ -426,6 +436,18 @@ class ForwarderAgent:
                 negotiation.awaiting_counter.discard(carrier_id)
             return False
         return True
+
+    @staticmethod
+    def _gap_reference_rate(offer: Offer, ceiling: int) -> int:
+        """Ставка экспедитора для порога 10%: уже названная в диалоге, иначе потолок."""
+        if offer.ask_price or not offer.rate_rub:
+            return ceiling
+        return int(offer.rate_rub)
+
+    def _close_high_ask_dialog(self, offer: Offer) -> None:
+        """Ставка ТК слишком выше ставки экспедитора — свою цену не предлагаем, диалог закрываем."""
+        if offer.conversation_id and self.world._conversation_open(offer.conversation_id):
+            self.world.bus.close(offer.conversation_id)
 
     @staticmethod
     def _awaits_rate_answer(offer: Offer) -> bool:

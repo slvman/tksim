@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 
 from test_phase1_sim import _cargo, _offer
-from tksim.agents.rules import minimum_combined_rate, minimum_rate
+from tksim.agents.rules import carrier_ask_too_high, minimum_combined_rate, minimum_rate, offer_rate
 from tksim.bus.envelope import parse
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -163,16 +163,18 @@ def test_forwarder_offers_the_counter_rate_at_once_and_the_deal_goes_through(eng
 
 
 def test_carrier_with_a_counter_above_the_margin_floor_is_not_asked_again(engine: WorldEngine) -> None:
-    sim, cargo = _sim(engine, price=10_000)
+    """Встречная выше потолка, но в пределах 10 % — максимум ушёл; дальше раунд со ставкой не повторяется."""
+    sim, cargo = _sim(engine, price=12_000)
     start = engine.clock.now
     sim._settle()
 
     negotiation = sim.negotiations[cargo.cargo_id]
     first = sim.offers["O-C-CNT-1-1"]
+    ceiling = offer_rate(12_000, 10)
     assert first.state == "released" and first.counter_rate_rub == 11_200
-    assert first.counter_rate_rub > 9_000
+    assert ceiling < first.counter_rate_rub <= ceiling * 1.10
     maximum = next(offer for offer in sim.offers.values() if offer.round == 2)
-    assert maximum.rate_rub == 9_000 and maximum.reason == "low_rate"
+    assert maximum.rate_rub == ceiling and maximum.reason == "low_rate"
     assert negotiation.pending_cut is True
     assert negotiation.next_round_at == start + timedelta(minutes=30)
 
@@ -184,23 +186,25 @@ def test_carrier_with_a_counter_above_the_margin_floor_is_not_asked_again(engine
 
 
 def test_each_declining_carrier_gets_only_its_own_acceptable_counter(engine: WorldEngine) -> None:
-    """ТК1 уже в Москве. ТК3 едет из Казани порожняком и выше потолка.
+    """ТК1 уже в Москве. ТК3 едет из Казани порожняком: разрыв > 10 % — без максимума.
 
-    Ставки уходят по одной: сначала приемлемая ТК1; ТК3 с максимумом ждёт в очереди,
-    пока жив опрос ТК1.
+    Ставка уходит только приемлемой ТК1; диалог с ТК3 закрыт без контрпредложения.
     """
     sim, cargo = _sim(engine, price=12_500, carriers=("ТК1", "ТК3"))
     sim._settle()
     first = {offer.carrier_id: offer for offer in sim.offers.values() if offer.round == 1}
     away = sim._trip_cost(cargo, "ТК3", sim._empty_km("kzn", cargo.origin))
+    ceiling = offer_rate(12_500, 10)
     assert first["ТК1"].counter_rate_rub == 11_200
     assert first["ТК3"].counter_rate_rub == minimum_rate(away, 4)
     assert first["ТК3"].counter_rate_rub > first["ТК1"].counter_rate_rub
+    assert carrier_ask_too_high(first["ТК3"].counter_rate_rub, ceiling)
     answers = {offer.carrier_id: offer.rate_rub for offer in sim.offers.values() if offer.round == 2}
     assert answers == {"ТК1": 11_200}
     negotiation = sim.negotiations[cargo.cargo_id]
-    assert "ТК3" in negotiation.queue
-    assert negotiation.pending_rates["ТК3"] == 11_250
+    assert "ТК3" not in negotiation.queue
+    assert first["ТК3"].state == "quoted"
+    assert sim.bus.conversations[first["ТК3"].conversation_id].open is False
 
 
 def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: WorldEngine) -> None:
@@ -240,33 +244,36 @@ def _cargo_offers(sim: WorldSim) -> list[tuple[object, int]]:
 
 
 def test_counter_rate_goes_out_once_the_cargo_price_makes_it_acceptable(engine: WorldEngine) -> None:
+    """Разрыв > 10 % — без потолка сразу; точная встречная уходит, когда потолок дорос."""
     start = engine.clock.now
     sim, cargo = _rising(engine, created_at=start, price=10_000)
     sim._settle()
     assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_200
-    # Сначала потолок экспедитора (после запроса цены), затем точная встречная, когда цена доросла.
-    assert [rate for _at, rate in _cargo_offers(sim)] == [9_000]
+    assert [rate for _at, rate in _cargo_offers(sim)] == []
 
     sim.run_until(start + timedelta(hours=8))
-    assert [rate for _at, rate in _cargo_offers(sim)] == [9_000, 11_200]
+    assert [rate for _at, rate in _cargo_offers(sim)] == [11_200]
     assert _cargo_offers(sim)[-1][0] == start + timedelta(hours=5)
     assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_200
 
 
 def test_round_rate_does_not_jump_over_a_known_counter_rate(engine: WorldEngine) -> None:
+    """Когда потолок дорос до известной встречной, уходит она, а не ступень маржи выше неё."""
     start = engine.clock.now
     sim, cargo = _rising(
         engine,
         created_at=subtract_work(start, 30 * 60, day_start=engine.scenario.day_start, day_end=engine.scenario.day_end),
-        price=11_000,
+        price=12_000,
     )
     sim._settle()
     assert sim.offers["O-C-CNT-1-1"].counter_rate_rub == 11_200
-    assert [rate for _at, rate in _cargo_offers(sim)] == [9_900]
+    # В пределах 10 % выше потолка — сначала максимум, не ступень маржи.
+    assert [rate for _at, rate in _cargo_offers(sim)] == [10_800]
 
     sim.run_until(start + timedelta(hours=4))
-    assert [rate for _at, rate in _cargo_offers(sim)] == [9_900, 11_200]
-    assert _cargo_offers(sim)[-1][0] == start + timedelta(minutes=150)
+    rates = [rate for _at, rate in _cargo_offers(sim)]
+    assert rates[0] == 10_800
+    assert rates[-1] == 11_200
     assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_200
 
 

@@ -81,19 +81,20 @@ def test_carrier_quote_breakdown_with_empty_leg(engine: WorldEngine) -> None:
 
 
 def test_forwarder_offer_breakdown_margin_and_ceiling(engine: WorldEngine) -> None:
-    sim, cargo = _priced(engine, price=10_000)
+    # 12 000: встречная выше потолка, но в пределах 10 % — уходит максимум экспедитора.
+    sim, cargo = _priced(engine, price=12_000)
     sim._settle()
     offer_env = next(
         message.envelope
         for message in sim.bus.messages.values()
         if message.envelope and message.envelope.get("type") == "offer"
     )
-    ceiling = offer_rate(10_000, 10)
+    ceiling = offer_rate(12_000, 10)
     assert offer_env["rate_rub"] == ceiling
-    assert offer_env["price_rub"] == 10_000
+    assert offer_env["price_rub"] == 12_000
     assert offer_env["rate_basis"] == "ceiling"
     assert offer_env["margin_pct"] == 10
-    assert offer_env["margin_rub"] == 10_000 - ceiling
+    assert offer_env["margin_rub"] == 12_000 - ceiling
     note = _rate_breakdown_note(offer_env)
     assert note is not None and note.startswith("маржа ")
     assert "потолок" not in note and "цена" not in note and "₽" not in note
