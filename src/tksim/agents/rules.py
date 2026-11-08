@@ -126,7 +126,7 @@ def combined_margin_clears(
 
     Общая маржа = (ставка₁ + ставка₂ − себестоимость₁ − себестоимость₂) / (себестоимость₁ + себестоимость₂).
     Порог по умолчанию 5 %. Ровно порог не проходит. Обычный порог каждого плеча здесь не проверяется.
-    Убыточное плечо эта функция не отсекает: это делает ``round_pair_allowed``.
+    Убыточное обратное плечо эта функция не отсекает: это делает ``round_pair_allowed``.
     """
     total_cost = cost_a + cost_b
     if total_cost <= 0:
@@ -140,22 +140,25 @@ def leg_covers_cost(rate: float, cost: float) -> bool:
 
 
 def round_pair_allowed(
-    rate_a: float,
-    rate_b: float,
-    cost_a: float,
-    cost_b: float,
+    outbound_rate: float,
+    return_rate: float,
+    outbound_cost: float,
+    return_cost: float,
     *,
     threshold_pct: float = ROUND_COMBINED_MARGIN_PCT,
 ) -> bool:
-    """Круг: общая маржа строго выше порога, и ни одно плечо не ниже своей себестоимости.
+    """Круг в порядке хода машины: исходящее плечо, затем обратное.
 
-    Рейс, который сам в плюсе, не дополняется убыточным. Из города разгрузки
-    машина ищет следующий груз или новый круг. Плечо может быть ниже порога
-    своей машины, если свою себестоимость оно покрывает.
+    Исходящее может быть ниже своей себестоимости. Обратное — нет.
+    Общая маржа пары строго выше порога. Ровно порог не проходит.
+    Новая ставка ₽/км здесь не задаётся: ставки — цены плеч, себестоимость —
+    прежние ₽/км ТК × километры, включая порожний подгон плеча.
     """
-    if not leg_covers_cost(rate_a, cost_a) or not leg_covers_cost(rate_b, cost_b):
+    if not leg_covers_cost(return_rate, return_cost):
         return False
-    return combined_margin_clears(rate_a, rate_b, cost_a, cost_b, threshold_pct=threshold_pct)
+    return combined_margin_clears(
+        outbound_rate, return_rate, outbound_cost, return_cost, threshold_pct=threshold_pct
+    )
 
 
 def minimum_combined_rate(

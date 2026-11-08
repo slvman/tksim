@@ -43,19 +43,36 @@ def test_shared_return_cannot_subsidize_unsecured_loss(engine):
     assert all(not t.bindings for t in sim._company_trucks("ТК1"))
 
 
-def test_profitable_own_leg_is_not_paired_with_a_loss(engine):
-    """Плюсовый свой груз не забирает убыточный ради круга: убыточный ждёт, плюсовый едет сам."""
+def test_outbound_below_cost_leaves_with_a_covering_return(engine):
+    """Исходящее ниже себестоимости уезжает со своим обратным.
+
+    Цена — лестница груза, не новая ₽/км. Обратное покрывает свою себестоимость,
+    общая маржа пары строго выше 5 %.
+    """
     sim = _sim(engine)
     now = engine.clock.now
-    engine.trucks["ТК1-2"].city, engine.trucks["ТК1-2"].city_id = "kzn", 80
     sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=9000))
     sim.add_cargo(_back(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=14000))
+    assert sim._own_and_shared()
+    out, back = sim.deals["C-OUT"], sim.deals["C-BACK"]
+    assert out.truck_id == back.truck_id
+    assert out.pair_deal_id == back.deal_id and back.pair_deal_id == out.deal_id
+    assert (out.customer_price_rub, back.customer_price_rub) == (9000, 14000)
+    assert len(engine.trucks[out.truck_id].bindings) == 2
+
+
+def test_return_below_cost_does_not_open_the_round(engine):
+    """Обратное плечо ниже себестоимости пару не открывает. Плюсовый рейс едет сам."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(_out(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=14000))
+    sim.add_cargo(_back(now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=9000))
     sim._own_and_shared()
-    assert "C-OUT" not in sim.deals
-    back = sim.deals["C-BACK"]
-    assert back.pair_deal_id is None
-    assert back.truck_id == "ТК1-2"
-    assert len(engine.trucks["ТК1-2"].bindings) == 1
+    assert "C-BACK" not in sim.deals
+    out = sim.deals["C-OUT"]
+    assert out.pair_deal_id is None
+    assert out.customer_price_rub == 14000
+    assert len(engine.trucks[out.truck_id].bindings) == 1
 
 
 def test_dependent_own_legs_are_reserved_on_one_truck(engine):

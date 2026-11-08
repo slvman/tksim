@@ -470,11 +470,17 @@ class CarrierAgent:
                 if not booked and not self._fits_after(truck, plan, partner):
                     continue
                 combined = minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold)
-                # Круг не называет ставку ниже себестоимости этого плеча.
-                if not leg_covers_cost(float(combined), trip):
+                # Груз за уже взятым рейсом — обратное плечо: ниже его себестоимости не называем.
+                # Исходящее может быть ниже. Это минимум пары, не новая ставка ₽/км.
+                if booked and not leg_covers_cost(float(combined), trip):
                     combined = minimum_rate(trip, 0)
-                if combined < candidate and round_pair_allowed(
-                    float(combined), partner_rate, trip, partner_cost, threshold_pct=threshold
+                if combined < candidate and self._travel_pair_allowed(
+                    float(combined),
+                    trip,
+                    partner_rate,
+                    partner_cost,
+                    booked=booked,
+                    threshold=threshold,
                 ):
                     candidate = combined
                     via_round = True
@@ -493,6 +499,46 @@ class CarrierAgent:
                 best = detail
         return best
 
+    def _travel_pair_allowed(
+        self,
+        new_rate: float,
+        new_cost: float,
+        partner_rate: float,
+        partner_cost: float,
+        *,
+        booked: bool,
+        threshold: float,
+    ) -> bool:
+        """Порядок — ход машины. Уже взятый рейс исходящий, новый груз — обратный.
+
+        Свободная машина сначала везёт новый груз: он может быть ниже себестоимости.
+        """
+        if booked:
+            return round_pair_allowed(
+                partner_rate, new_rate, partner_cost, new_cost, threshold_pct=threshold
+            )
+        return round_pair_allowed(new_rate, partner_rate, new_cost, partner_cost, threshold_pct=threshold)
+
+    def _either_order_allowed(
+        self,
+        new_rate: float,
+        new_cost: float,
+        partner_rate: float,
+        partner_cost: float,
+        *,
+        threshold: float,
+    ) -> bool:
+        """Грубый отсев до плана: какое плечо первое, ещё неизвестно.
+
+        Порожний подгон только увеличивает себестоимость. Если ни один порядок
+        не проходит без него, с ним тоже не пройдёт.
+        """
+        return self._travel_pair_allowed(
+            new_rate, new_cost, partner_rate, partner_cost, booked=False, threshold=threshold
+        ) or self._travel_pair_allowed(
+            partner_rate, partner_cost, new_rate, new_cost, booked=False, threshold=threshold
+        )
+
     def _round_pair(
         self,
         carrier_id: str,
@@ -503,7 +549,8 @@ class CarrierAgent:
     ) -> bool:
         """Ставка ниже порога машины, но пара с другим рейсом этой машины строго выше порога компании.
 
-        Убыточное плечо к рейсу, который сам покрывает себестоимость, не добавляется.
+        Исходящее плечо может быть ниже себестоимости. Обратное — нет: плюсовый рейс
+        убыточным следующим плечом не дополняется.
         Сначала деньги, потом план: неуспевающий по марже партнёр не требует расчёта рейса.
         """
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
@@ -511,7 +558,9 @@ class CarrierAgent:
             return False
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
-            if not round_pair_allowed(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
+            if not self._travel_pair_allowed(
+                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold
+            ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
                 return True
@@ -542,7 +591,9 @@ class CarrierAgent:
             return None
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
-            if not round_pair_allowed(rate, partner_rate, cost, partner_cost, threshold_pct=threshold):
+            if not self._travel_pair_allowed(
+                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold
+            ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
                 return partner.cargo_id
@@ -754,8 +805,8 @@ class CarrierAgent:
             loaded_partner = None if loaded_new is None else self.world._cost(partner, carrier_id)
             if loaded_new is None or loaded_partner is None:
                 continue
-            if not round_pair_allowed(
-                rate, partner_rate, loaded_new, loaded_partner, threshold_pct=threshold
+            if not self._either_order_allowed(
+                rate, loaded_new, partner_rate, loaded_partner, threshold=threshold
             ):
                 continue
             for truck in self.world._company_trucks(carrier_id):
@@ -1013,8 +1064,8 @@ class CarrierAgent:
         if loaded_new is None or loaded_partner is None:
             return []
         threshold = self.world._company(inquiry.carrier_id).tuning.round_trip_margin_pct
-        if not round_pair_allowed(
-            inquiry.new_rate, memory_rate, loaded_new, loaded_partner, threshold_pct=threshold
+        if not self._either_order_allowed(
+            inquiry.new_rate, loaded_new, memory_rate, loaded_partner, threshold=threshold
         ):
             return []
         found: list[tuple[tuple[object, ...], _RoundInquiry]] = []
@@ -1384,11 +1435,16 @@ class CarrierAgent:
             return None
         best = other.rate_rub - other_cost
         threshold = self.world._company(other.carrier_id).tuning.round_trip_margin_pct
-        for partner_rate, partner_cost, _partner, _booked in self._partner_quotes(
+        for partner_rate, partner_cost, _partner, booked in self._partner_quotes(
             other.carrier_id, other_cargo, other_plan
         ):
-            if not round_pair_allowed(
-                other.rate_rub, partner_rate, other_cost, partner_cost, threshold_pct=threshold
+            if not self._travel_pair_allowed(
+                other.rate_rub,
+                other_cost,
+                partner_rate,
+                partner_cost,
+                booked=booked,
+                threshold=threshold,
             ):
                 continue
             best = max(best, other.rate_rub + partner_rate - other_cost - partner_cost)
