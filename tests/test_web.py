@@ -189,11 +189,15 @@ def test_state_with_average_prices_snapshot(tmp_path, monkeypatch):
 def test_speed_presets_and_pause_freeze_clock(tmp_path):
     app = create_app(db_path=tmp_path / "web.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
-        ok = client.post("/api/sim/speed", json={"accel": 3600})
+        assert client.get("/api/state").json()["clock"]["presets"] == [60, 600, 1200, 2400, 3600]
+        ok = client.post("/api/sim/speed", json={"accel": 1200})
         assert ok.status_code == 200
-        assert ok.json()["accel"] == 3600
-        rejected = client.post("/api/sim/speed", json={"accel": 999})
-        assert rejected.status_code == 422
+        assert ok.json()["accel"] == 1200
+        assert client.post("/api/sim/speed", json={"accel": 2400}).json()["accel"] == 2400
+        assert client.post("/api/sim/speed", json={"accel": 3600}).json()["accel"] == 3600
+        for bad in (1, 300, 999):
+            rejected = client.post("/api/sim/speed", json={"accel": bad})
+            assert rejected.status_code == 422
         before = client.get("/api/state").json()["clock"]["sim_now"]
         assert client.post("/api/sim/pause").json()["paused"] is True
         client.app.state.session.tick(30)
