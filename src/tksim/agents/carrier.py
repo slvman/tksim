@@ -217,7 +217,10 @@ class CarrierAgent:
         return changed
 
     def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
-        """Запрос цены без ставки экспедитора: ТК называет свой минимум или отказывает без ставки."""
+        """Запрос цены без ставки экспедитора: меньшее из порога себестоимости и круга.
+
+        Отказ без ставки — только если нет машины или она не успевает.
+        """
         offer_id = str(envelope["offer_id"])
         if offer_id in self.world.offers:
             return False
@@ -442,10 +445,11 @@ class CarrierAgent:
         return None if detail is None else int(detail["rate_rub"])
 
     def _min_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
-        """Минимум и разбивка выбранной машины: гружёное, порожний, маржа, круг.
+        """Меньшее из обычного порога и круга, и разбивка выбранной машины.
 
-        Учитывается пара «в круг»: ставка не выше той, с которой общая маржа уже выше порога компании.
-        Шаг уступки снижает обычный порог, но не порог пары.
+        Обычный порог — себестоимость плеча с порожним и маржа машины. Круг — свой груз
+        или уже взятый рейс, в обоих порядках. Называется меньшее из двух. Шаг уступки
+        снижает обычный порог, но не порог пары. Новой ₽/км нет.
         """
         loaded = self.world._cost(cargo, carrier_id)
         if loaded is None:
@@ -497,6 +501,54 @@ class CarrierAgent:
             }
             if best is None or int(candidate) < int(best["rate_rub"]):
                 best = detail
+        own_first = self._own_first_counter(carrier_id, cargo, loaded)
+        if own_first is not None and (best is None or int(own_first["rate_rub"]) < int(best["rate_rub"])):
+            best = own_first
+        return best
+
+    def _own_first_counter(self, carrier_id: str, cargo: Cargo, loaded: int) -> dict[str, Any] | None:
+        """Минимум, когда свой груз идёт первым, а запрашиваемое плечо — обратным.
+
+        Обратное покрывает свою себестоимость. Это не новая ₽/км.
+        """
+        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        best: dict[str, Any] | None = None
+        for partner, partner_rate in self._open_pair_rates(carrier_id, cargo):
+            for truck in self.world._company_trucks(carrier_id):
+                first = plan_trip(self.world.engine, truck, partner)
+                if first is None or self._blocks_pair(carrier_id, first, {cargo.cargo_id, partner.cargo_id}):
+                    continue
+                second = self._second_plan(truck, first, cargo)
+                if second is None:
+                    continue
+                own_cost = self.world._trip_cost(partner, carrier_id, first.deadhead_km)
+                offer_cost = self.world._trip_cost(cargo, carrier_id, second.deadhead_km)
+                empty = self.world._empty_cost(carrier_id, second.deadhead_km)
+                if own_cost is None or offer_cost is None or empty is None:
+                    continue
+                combined = minimum_combined_rate(
+                    partner_rate, float(offer_cost), float(own_cost), threshold_pct=threshold
+                )
+                if not leg_covers_cost(float(combined), float(offer_cost)):
+                    combined = minimum_rate(float(offer_cost), 0)
+                if not round_pair_allowed(
+                    partner_rate, float(combined), float(own_cost), float(offer_cost), threshold_pct=threshold
+                ):
+                    continue
+                if best is not None and int(combined) >= int(best["rate_rub"]):
+                    continue
+                margin = self._negotiated_margin(carrier_id, cargo, truck)
+                best = {
+                    "rate_rub": int(combined),
+                    "min_rate_rub": int(combined),
+                    "truck_id": truck.truck_id,
+                    "loaded_cost_rub": int(loaded),
+                    "empty_km": int(second.deadhead_km),
+                    "empty_cost_rub": int(empty),
+                    "margin_pct": float(margin),
+                    "margin_rub": int(combined) - int(offer_cost),
+                    "via_round": True,
+                }
         return best
 
     def _travel_pair_allowed(
