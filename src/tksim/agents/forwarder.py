@@ -109,6 +109,34 @@ class ForwarderAgent:
         if offer is None or offer.forwarder_id != forwarder_id or offer.state != "agreed":
             return False
         cargo = self.world.cargos.get(offer.cargo_id)
+        existing = None if cargo is None else self.world.deals.get(cargo.cargo_id)
+        if cargo is not None and existing is not None and existing.offer_id == offer.offer_id:
+            plan = self.world.plans.get(cargo.cargo_id)
+            offer.state = "confirmed"
+            self.world._offer_epoch += 1
+            offer.truck_id = existing.truck_id
+            if plan is not None:
+                offer.eta = plan.load_start
+            negotiation = self.world.negotiations.get(cargo.cargo_id)
+            if negotiation is not None:
+                negotiation.chosen = offer.offer_id
+                negotiation.deal_wait_until = None
+                negotiation.queue.clear()
+                negotiation.pending_rates.clear()
+                negotiation.awaiting_counter.clear()
+            fields: dict[str, Any] = {"deal_id": existing.deal_id, "truck_id": existing.truck_id}
+            if plan is not None:
+                fields["eta_pickup"] = plan.load_start.isoformat()
+            self._post_forwarder(
+                offer,
+                "scheduled",
+                fields,
+                f"Рейс назначен, сделка {existing.deal_id}.",
+            )
+            if offer.conversation_id:
+                self.world.bus.close(offer.conversation_id)
+            self._release_others(cargo.cargo_id, keep=offer.offer_id)
+            return True
         if cargo is None or cargo.cargo_id in self.world.deals or cargo.state not in {"new", "searching"}:
             self._send_release(offer)
             return True
