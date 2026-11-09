@@ -76,6 +76,10 @@ class Offer:
     ready_at: datetime | None = None
     stall_until: datetime | None = None
     ask_price: bool = False
+    # Ставка круга: второе плечо. Сделка по нему закрывается до согласия на этот груз.
+    round_cargo_id: str | None = None
+    round_offer_id: str | None = None
+    round_partner_first: bool = False
 
 
 @dataclass
@@ -94,6 +98,10 @@ class Negotiation:
     deal_wait_until: datetime | None = None
     # Первый раунд ещё не ушёл: вместо ставки экспедитора — запрос цены у ТК.
     price_asked: bool = False
+    # Ставка круга: второе плечо, без которого эта ставка не держится. Сделка по нему — до согласия здесь.
+    round_cargo_id: str | None = None
+    round_offer_id: str | None = None
+    round_partner_first: bool = False
     # Очередь последовательного опроса со ставкой: следующий offer — после отказа / таймаута / снятия.
     queue: list[str] = field(default_factory=list)
     pending_rates: dict[str, float] = field(default_factory=dict)

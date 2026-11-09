@@ -46,6 +46,17 @@ class RememberedOffer:
 
 
 @dataclass(frozen=True, slots=True)
+class _RatePoll:
+    """Опрос «ещё в силе?» только ради ставки. Сделок по нему нет."""
+
+    round_id: str
+    carrier_id: str
+    priced_offer_id: str
+    partner_offer_id: str
+    partner_cargo_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class _RoundInquiry:
     round_id: str
     carrier_id: str
@@ -68,8 +79,11 @@ class CarrierAgent:
         self.world = world
         self.memory: dict[str, dict[str, RememberedOffer]] = {}
         self._pending: dict[str, _RoundInquiry] = {}
+        self._rate_polls: dict[str, _RatePoll] = {}
         # Ответ «груз в силе» по номеру запроса: (подтверждён, ставка). Пока запрос и ставка те же, второй круг не нужен.
         self._answered: dict[tuple[str, str], tuple[bool, float]] = {}
+        # Ответ опроса ставки. В отличие от `_answered`, сам по себе сделку не открывает.
+        self._rate_answers: dict[tuple[str, str], tuple[bool, float]] = {}
         self._solo_only: set[tuple[str, str]] = set()
         self._memory_epoch: dict[str, int] = {}
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
@@ -217,9 +231,11 @@ class CarrierAgent:
         return changed
 
     def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
-        """Запрос цены без ставки экспедитора: меньшее из порога себестоимости и круга.
+        """Запрос цены без ставки экспедитора: меньшее из прямой ставки и круга.
 
-        Отказ без ставки — только если нет машины или она не успевает.
+        Прямая ставка — себестоимость с подачей ближайшей машины и маржа. Круг считается
+        отдельно; чужие предложения переспрашиваются без сделок. Отказ без ставки — только
+        если нет машины или она не успевает.
         """
         offer_id = str(envelope["offer_id"])
         if offer_id in self.world.offers:
@@ -245,15 +261,9 @@ class CarrierAgent:
         if reason is not None and reason != "low_rate":
             self._decline(offer, reason)
             return True
-        detail = self._min_rate_detail(carrier_id, cargo)
-        if detail is None:
-            self._decline(offer, "low_rate")
+        if self._defer_rate_polls(offer):
             return True
-        offer.counter_rate_rub = int(detail["rate_rub"])
-        offer.state = "quoted"
-        self.world._offer_epoch += 1
-        self._reply(offer, "quote", detail)
-        return True
+        return self._settle_priced(offer)
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
         offer_id = str(envelope["offer_id"])
@@ -280,18 +290,11 @@ class CarrierAgent:
         if cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
             self._decline(offer, "no_truck")
             return True
-        if self._ask_memory_pair(
-            carrier_id,
-            cargo,
-            rate,
-            kind="carriage",
-            customer=offer.forwarder_id,
-            offer_id=offer.offer_id,
-        ):
+        if self._defer_rate_polls(offer):
             return True
-        return self._finish_single(offer)
+        return self._settle_priced(offer)
 
-    def _finish_single(self, offer: Offer) -> bool:
+    def _finish_single(self, offer: Offer, *, forced: TripPlan | None = None) -> bool:
         """Обычный путь одного рейса: мгновенное «Готов», окно вариантов или отказ."""
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
@@ -300,10 +303,13 @@ class CarrierAgent:
             return False
         carrier_id = offer.carrier_id
         rate = offer.rate_rub
-        reason, plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))
-        if plan is None:
-            self._decline(offer, reason or "no_truck")
-            return True
+        if forced is None:
+            reason, plan = self._decide(carrier_id, cargo, rate, avoid=self._promised_trucks(carrier_id))
+            if plan is None:
+                self._decline(offer, reason or "no_truck")
+                return True
+        else:
+            plan = forced
         policy = self.world._company(carrier_id).policy
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
         truck = self.world.engine.trucks[plan.truck_id]
@@ -351,6 +357,13 @@ class CarrierAgent:
                 self._decline(offer, "no_truck")
         for offer in sorted(best.values(), key=lambda item: (-item.rate_rub, item.offer_id)):
             cargo = self.world.cargos[offer.cargo_id]
+            if offer.round_cargo_id:
+                leg = self._executable_round(offer)
+                if leg is None:
+                    self._decline(offer, "low_rate")
+                else:
+                    self._ready(offer, leg[0])
+                continue
             reason, plan = self._decide(carrier_id, cargo, offer.rate_rub, avoid=self._promised_trucks(carrier_id))
             if plan is None:
                 self._decline(offer, reason or "no_truck")
@@ -445,111 +458,505 @@ class CarrierAgent:
         return None if detail is None else int(detail["rate_rub"])
 
     def _min_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
-        """Меньшее из обычного порога и круга, и разбивка выбранной машины.
+        """Меньшее из ставки 1 и ставки 2. В конверт попадают только поля ставки."""
+        detail = self._named_rate_detail(carrier_id, cargo)
+        if detail is None:
+            return None
+        return self._public_rate(detail)
 
-        Обычный порог — себестоимость плеча с порожним и маржа машины. Круг — свой груз
-        или уже взятый рейс, в обоих порядках. Называется меньшее из двух. Шаг уступки
-        снижает обычный порог, но не порог пары. Новой ₽/км нет.
+    def _public_rate(self, detail: dict[str, Any]) -> dict[str, Any]:
+        keys = (
+            "rate_rub",
+            "min_rate_rub",
+            "truck_id",
+            "loaded_cost_rub",
+            "empty_km",
+            "empty_cost_rub",
+            "margin_pct",
+            "margin_rub",
+            "via_round",
+        )
+        return {key: detail[key] for key in keys}
+
+    def _named_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
+        """Ставка 1 — прямая перевозка ближайшей машиной. Ставка 2 — круг.
+
+        Ставка 2 берёт одно плечо: с самой большой прибылью на километр гружёного пробега.
+        Чужое предложение входит только после ответа «в силе». Свой груз и уже взятый рейс — сразу.
+        Экспедитору называется меньшая из двух. Шаг уступки снижает только ставку 1.
         """
+        direct = self._direct_rate_detail(carrier_id, cargo)
+        if direct is None:
+            return None
+        choice = self._best_round_choice(carrier_id, cargo, int(direct["rate_rub"]))
+        if choice is None or int(choice["rate_rub"]) >= int(direct["rate_rub"]):
+            return direct
+        return choice
+
+    def _direct_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
+        """Себестоимость с подачей ближайшей свободной машины плюс маржа этой машины."""
         loaded = self.world._cost(cargo, carrier_id)
         if loaded is None:
             return None
         plans = [plan for plan in self._ranked_plans(carrier_id, cargo) if not self._blocks_own(carrier_id, plan)]
         if not plans:
             return None
-        trucks = self.world.engine.trucks
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
-        best: dict[str, Any] | None = None
-        for plan in plans:
-            empty = self.world._empty_cost(carrier_id, plan.deadhead_km)
-            trip = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
-            if empty is None or trip is None:
+        plan = plans[0]
+        empty = self.world._empty_cost(carrier_id, plan.deadhead_km)
+        trip = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
+        if empty is None or trip is None:
+            return None
+        truck = self.world.engine.trucks[plan.truck_id]
+        margin = self._negotiated_margin(carrier_id, cargo, truck)
+        rate = minimum_rate(trip, margin)
+        return {
+            "rate_rub": int(rate),
+            "min_rate_rub": int(rate),
+            "truck_id": plan.truck_id,
+            "loaded_cost_rub": int(loaded),
+            "empty_km": int(plan.deadhead_km),
+            "empty_cost_rub": int(empty),
+            "margin_pct": float(margin),
+            "margin_rub": int(rate) - int(trip),
+            "via_round": False,
+            "direct_rate": int(rate),
+            "partner_cargo_id": None,
+            "partner_offer_id": None,
+            "partner_first": False,
+            "offer_plan": plan,
+        }
+
+    def _best_round_choice(self, carrier_id: str, cargo: Cargo, direct_rate: int) -> dict[str, Any] | None:
+        """Плечо с наибольшей прибылью на км и ставка на этот груз, чтобы круг прошёл порог."""
+        loaded = self.world._cost(cargo, carrier_id)
+        if loaded is None:
+            return None
+        partners: list[tuple[Cargo, float, str | None]] = []
+        seen: set[str] = set()
+        for partner, rate in self._open_pair_rates(carrier_id, cargo):
+            partners.append((partner, rate, None))
+            seen.add(partner.cargo_id)
+        for cargo_id in sorted(self.memory.get(carrier_id, {})):
+            if cargo_id == cargo.cargo_id or cargo_id in seen or cargo_id in self.world.deals:
                 continue
-            truck = trucks[plan.truck_id]
-            margin = self._negotiated_margin(carrier_id, cargo, truck)
-            ordinary = minimum_rate(trip, margin)
-            candidate = ordinary
-            via_round = False
-            for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
-                if not booked and not self._fits_after(truck, plan, partner):
+            remembered = self.memory[carrier_id][cargo_id]
+            held = self._known_rate(carrier_id, remembered.offer_id)
+            partner = self.world.cargos.get(cargo_id)
+            if held is None or partner is None:
+                continue
+            partners.append((partner, held, remembered.offer_id))
+            seen.add(cargo_id)
+        best_key: tuple[object, ...] | None = None
+        best: dict[str, Any] | None = None
+        for partner, rate, offer_id in partners:
+            for option in self._round_options(carrier_id, cargo, partner, rate, offer_id):
+                key = option[0]
+                if best_key is not None and key >= best_key:
                     continue
-                combined = minimum_combined_rate(partner_rate, trip, partner_cost, threshold_pct=threshold)
-                # Груз за уже взятым рейсом — обратное плечо: ниже его себестоимости не называем.
-                # Исходящее может быть ниже. Это минимум пары, не новая ставка ₽/км.
-                if booked and not leg_covers_cost(float(combined), trip):
-                    combined = minimum_rate(trip, 0)
-                if combined < candidate and self._travel_pair_allowed(
-                    float(combined),
-                    trip,
-                    partner_rate,
-                    partner_cost,
-                    booked=booked,
-                    threshold=threshold,
-                ):
-                    candidate = combined
-                    via_round = True
-            detail = {
-                "rate_rub": int(candidate),
-                "min_rate_rub": int(candidate),
-                "truck_id": plan.truck_id,
-                "loaded_cost_rub": int(loaded),
-                "empty_km": int(plan.deadhead_km),
-                "empty_cost_rub": int(empty),
-                "margin_pct": float(margin),
-                "margin_rub": int(candidate) - int(trip),
-                "via_round": via_round,
-            }
-            if best is None or int(candidate) < int(best["rate_rub"]):
-                best = detail
-        own_first = self._own_first_counter(carrier_id, cargo, loaded)
-        if own_first is not None and (best is None or int(own_first["rate_rub"]) < int(best["rate_rub"])):
-            best = own_first
+                best_key = key
+                best = self._round_detail(carrier_id, cargo, loaded, direct_rate, option[1])
+        for option in self._booked_round_options(carrier_id, cargo):
+            key = option[0]
+            if best_key is not None and key >= best_key:
+                continue
+            best_key = key
+            best = self._round_detail(carrier_id, cargo, loaded, direct_rate, option[1])
         return best
 
-    def _own_first_counter(self, carrier_id: str, cargo: Cargo, loaded: int) -> dict[str, Any] | None:
-        """Минимум, когда свой груз идёт первым, а запрашиваемое плечо — обратным.
-
-        Обратное покрывает свою себестоимость. Это не новая ₽/км.
-        """
+    def _round_options(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        partner: Cargo,
+        partner_rate: float,
+        partner_offer_id: str | None,
+    ) -> list[tuple[tuple[object, ...], dict[str, Any]]]:
+        """Оба порядка на свободных машинах. Ключ: выше прибыль/км, затем ниже ставка."""
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
-        best: dict[str, Any] | None = None
-        for partner, partner_rate in self._open_pair_rates(carrier_id, cargo):
-            for truck in self.world._company_trucks(carrier_id):
-                first = plan_trip(self.world.engine, truck, partner)
+        found: list[tuple[tuple[object, ...], dict[str, Any]]] = []
+        now = self.world.engine.clock.now
+        for truck in self.world._company_trucks(carrier_id):
+            if any(binding.end > now for binding in truck.bindings):
+                continue
+            for partner_first in (False, True):
+                first_cargo = partner if partner_first else cargo
+                second_cargo = cargo if partner_first else partner
+                first = plan_trip(self.world.engine, truck, first_cargo)
                 if first is None or self._blocks_pair(carrier_id, first, {cargo.cargo_id, partner.cargo_id}):
                     continue
-                second = self._second_plan(truck, first, cargo)
+                second = self._second_plan(truck, first, second_cargo)
                 if second is None:
                     continue
-                own_cost = self.world._trip_cost(partner, carrier_id, first.deadhead_km)
-                offer_cost = self.world._trip_cost(cargo, carrier_id, second.deadhead_km)
-                empty = self.world._empty_cost(carrier_id, second.deadhead_km)
-                if own_cost is None or offer_cost is None or empty is None:
+                first_cost = self.world._trip_cost(first_cargo, carrier_id, first.deadhead_km)
+                second_cost = self.world._trip_cost(second_cargo, carrier_id, second.deadhead_km)
+                if first_cost is None or second_cost is None:
                     continue
-                combined = minimum_combined_rate(
-                    partner_rate, float(offer_cost), float(own_cost), threshold_pct=threshold
-                )
-                if not leg_covers_cost(float(combined), float(offer_cost)):
-                    combined = minimum_rate(float(offer_cost), 0)
-                if not round_pair_allowed(
-                    partner_rate, float(combined), float(own_cost), float(offer_cost), threshold_pct=threshold
+                if partner_first:
+                    offer_plan, offer_cost = second, float(second_cost)
+                    partner_plan, partner_cost = first, float(first_cost)
+                    rate2 = minimum_combined_rate(
+                        partner_rate, offer_cost, partner_cost, threshold_pct=threshold
+                    )
+                    if not leg_covers_cost(float(rate2), offer_cost):
+                        rate2 = minimum_rate(offer_cost, 0)
+                    if not round_pair_allowed(
+                        partner_rate, float(rate2), partner_cost, offer_cost, threshold_pct=threshold
+                    ):
+                        continue
+                else:
+                    offer_plan, offer_cost = first, float(first_cost)
+                    partner_plan, partner_cost = second, float(second_cost)
+                    if not leg_covers_cost(partner_rate, partner_cost):
+                        continue
+                    rate2 = minimum_combined_rate(
+                        partner_rate, offer_cost, partner_cost, threshold_pct=threshold
+                    )
+                    if not round_pair_allowed(
+                        float(rate2), partner_rate, offer_cost, partner_cost, threshold_pct=threshold
+                    ):
+                        continue
+                if partner_plan.loaded_km <= 0:
+                    continue
+                profit_per_km = (partner_rate - partner_cost) / partner_plan.loaded_km
+                body = {
+                    "rate2": int(rate2),
+                    "offer_plan": offer_plan,
+                    "offer_cost": offer_cost,
+                    "partner_cargo_id": partner.cargo_id,
+                    "partner_offer_id": partner_offer_id,
+                    "partner_first": partner_first,
+                    "partner_plan": partner_plan,
+                    "partner_rate": partner_rate,
+                }
+                found.append(((-profit_per_km, int(rate2), truck.truck_id, partner.cargo_id, partner_first), body))
+        return found
+
+    def _booked_round_options(
+        self, carrier_id: str, cargo: Cargo
+    ) -> list[tuple[tuple[object, ...], dict[str, Any]]]:
+        """Уже взятый рейс — исходящее плечо. Новый груз за ним покрывает свою себестоимость."""
+        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        now = self.world.engine.clock.now
+        found: list[tuple[tuple[object, ...], dict[str, Any]]] = []
+        for truck in self.world._company_trucks(carrier_id):
+            live = [binding for binding in truck.bindings if binding.end > now]
+            if not live:
+                continue
+            last = max(live, key=lambda binding: (binding.end, binding.cargo_id))
+            if last.cargo_id == cargo.cargo_id:
+                continue
+            partner = self.world.cargos.get(last.cargo_id)
+            deal = self.world.deals.get(last.cargo_id)
+            stored = self.world.plans.get(last.cargo_id)
+            if partner is None or deal is None or deal.carrier_rate_rub is None or stored is None:
+                continue
+            offer_plan = plan_trip(self.world.engine, truck, cargo)
+            if offer_plan is None or self._blocks_own(carrier_id, offer_plan):
+                continue
+            partner_cost = self.world._trip_cost(partner, carrier_id, stored.deadhead_km)
+            offer_cost = self.world._trip_cost(cargo, carrier_id, offer_plan.deadhead_km)
+            if partner_cost is None or offer_cost is None or stored.loaded_km <= 0:
+                continue
+            partner_rate = float(deal.carrier_rate_rub)
+            rate2 = minimum_combined_rate(
+                partner_rate, float(offer_cost), float(partner_cost), threshold_pct=threshold
+            )
+            if not leg_covers_cost(float(rate2), float(offer_cost)):
+                rate2 = minimum_rate(float(offer_cost), 0)
+            if not round_pair_allowed(
+                partner_rate, float(rate2), float(partner_cost), float(offer_cost), threshold_pct=threshold
+            ):
+                continue
+            profit_per_km = (partner_rate - float(partner_cost)) / stored.loaded_km
+            body = {
+                "rate2": int(rate2),
+                "offer_plan": offer_plan,
+                "offer_cost": float(offer_cost),
+                "partner_cargo_id": partner.cargo_id,
+                "partner_offer_id": None,
+                "partner_first": True,
+                "partner_plan": stored,
+                "partner_rate": partner_rate,
+            }
+            found.append(
+                ((-profit_per_km, int(rate2), truck.truck_id, partner.cargo_id, True), body)
+            )
+        return found
+
+    def _round_detail(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        loaded: int,
+        direct_rate: int,
+        body: dict[str, Any],
+    ) -> dict[str, Any]:
+        offer_plan: TripPlan = body["offer_plan"]
+        empty = self.world._empty_cost(carrier_id, offer_plan.deadhead_km)
+        truck = self.world.engine.trucks[offer_plan.truck_id]
+        margin = self._negotiated_margin(carrier_id, cargo, truck)
+        rate2 = int(body["rate2"])
+        offer_cost = int(body["offer_cost"])
+        return {
+            "rate_rub": rate2,
+            "min_rate_rub": rate2,
+            "truck_id": offer_plan.truck_id,
+            "loaded_cost_rub": int(loaded),
+            "empty_km": int(offer_plan.deadhead_km),
+            "empty_cost_rub": 0 if empty is None else int(empty),
+            "margin_pct": float(margin),
+            "margin_rub": rate2 - offer_cost,
+            "via_round": True,
+            "direct_rate": int(direct_rate),
+            "partner_cargo_id": body["partner_cargo_id"],
+            "partner_offer_id": body["partner_offer_id"],
+            "partner_first": bool(body["partner_first"]),
+            "offer_plan": offer_plan,
+        }
+
+    def _settle_priced(self, offer: Offer) -> bool:
+        """Назвать меньшую из двух ставок или принять предложение, если оно её покрывает."""
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+            if offer.state == "sent":
+                self._decline(offer, "no_truck")
+                return True
+            return False
+        detail = self._named_rate_detail(offer.carrier_id, cargo)
+        if detail is None:
+            reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
+            self._decline(offer, reason or "low_rate")
+            return True
+        if offer.ask_price and offer.state == "sent":
+            self._stamp_round(offer, detail)
+            offer.counter_rate_rub = int(detail["rate_rub"])
+            offer.state = "quoted"
+            self.world._offer_epoch += 1
+            self._reply(offer, "quote", self._public_rate(detail))
+            return True
+        if offer.state != "sent":
+            return False
+        named = float(detail["rate_rub"])
+        direct = float(detail["direct_rate"])
+        if offer.rate_rub + 1e-6 < named:
+            self._decline(offer, "low_rate")
+            return True
+        # Ставка 2 — только когда прямой рейс этой ставкой не берётся.
+        if named < direct and offer.rate_rub + 1e-6 < direct:
+            self._stamp_round(offer, detail)
+            return self._finish_single(offer, forced=detail["offer_plan"])
+        offer.round_cargo_id = None
+        offer.round_offer_id = None
+        offer.round_partner_first = False
+        return self._finish_single(offer)
+
+    def _stamp_round(self, offer: Offer, detail: dict[str, Any]) -> None:
+        """Запомнить второе плечо, только если названа ставка круга, а не прямая."""
+        named = int(detail["rate_rub"])
+        direct = int(detail["direct_rate"])
+        partner = detail.get("partner_cargo_id")
+        if detail.get("via_round") and named < direct and isinstance(partner, str):
+            offer.round_cargo_id = partner
+            raw_offer = detail.get("partner_offer_id")
+            offer.round_offer_id = raw_offer if isinstance(raw_offer, str) else None
+            offer.round_partner_first = bool(detail.get("partner_first"))
+            return
+        offer.round_cargo_id = None
+        offer.round_offer_id = None
+        offer.round_partner_first = False
+
+    def _defer_rate_polls(self, offer: Offer) -> bool:
+        """Переспросить чужие предложения, которые снижают ставку. Сделок здесь нет."""
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None:
+            return False
+        direct = self._direct_rate_detail(offer.carrier_id, cargo)
+        if direct is None:
+            return False
+        direct_rate = int(direct["rate_rub"])
+        for cargo_id in sorted(self.memory.get(offer.carrier_id, {})):
+            if cargo_id == cargo.cargo_id or cargo_id in self.world.deals:
+                continue
+            remembered = self.memory[offer.carrier_id][cargo_id]
+            partner_offer = self.world.offers.get(remembered.offer_id)
+            partner = self.world.cargos.get(cargo_id)
+            if partner_offer is None or partner is None or partner.state not in {"new", "searching"}:
+                continue
+            if self._known_rate(offer.carrier_id, remembered.offer_id) is not None:
+                continue
+            record = self._rate_answers.get((offer.carrier_id, remembered.offer_id))
+            if (
+                record is not None
+                and not record[0]
+                and float(partner_offer.rate_rub) == float(remembered.rate_rub)
+            ):
+                continue
+            options = self._round_options(
+                offer.carrier_id, cargo, partner, float(remembered.rate_rub), remembered.offer_id
+            )
+            if not any(int(option[1]["rate2"]) < direct_rate for option in options):
+                continue
+            self._send_rate_poll(offer, remembered)
+        return any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values())
+
+    def _send_rate_poll(self, offer: Offer, remembered: RememberedOffer) -> bool:
+        partner_offer = self.world.offers.get(remembered.offer_id)
+        if partner_offer is None:
+            return False
+        round_id = f"rate:{offer.offer_id}:{remembered.cargo_id}"
+        if round_id in self._rate_polls:
+            return True
+        conversation_id = self._reopen(partner_offer)
+        if conversation_id is None:
+            return False
+        envelope = {
+            "run": self.world.engine.run_id,
+            "type": "round_ask",
+            "round_id": round_id,
+            "offer_id": partner_offer.offer_id,
+            "cargo_id": partner_offer.cargo_id,
+            "with_cargo_id": offer.cargo_id,
+        }
+        self.world._post_message(
+            conversation_id=conversation_id,
+            sender=offer.carrier_id,
+            recipient=partner_offer.forwarder_id,
+            text=render(f"Груз {partner_offer.cargo_id} ещё в силе? Какая ставка?", envelope),
+            envelope=envelope,
+        )
+        self._rate_polls[round_id] = _RatePoll(
+            round_id=round_id,
+            carrier_id=offer.carrier_id,
+            priced_offer_id=offer.offer_id,
+            partner_offer_id=partner_offer.offer_id,
+            partner_cargo_id=remembered.cargo_id,
+        )
+        return True
+
+    def _executable_round(self, offer: Offer) -> tuple[TripPlan, TripPlan, bool, float] | None:
+        """План пары на текущий момент, если ставка этого груза всё ещё держит круг."""
+        cargo = self.world.cargos.get(offer.cargo_id)
+        partner = None if offer.round_cargo_id is None else self.world.cargos.get(offer.round_cargo_id)
+        if cargo is None or partner is None:
+            return None
+        if partner.cargo_id in self.world.deals:
+            truck_id = self.world.deals[partner.cargo_id].truck_id
+            truck = self.world.engine.trucks.get(truck_id)
+            plan = None if truck is None else plan_trip(self.world.engine, truck, cargo)
+            if plan is None or not self._round_pair(offer.carrier_id, cargo, offer.rate_rub, truck, plan):
+                return None
+            return (plan, plan, True, 0.0)
+        if partner.state not in {"new", "searching"}:
+            return None
+        partner_rate = self._complement_rate(offer, partner)
+        if partner_rate is None:
+            return None
+        threshold = self.world._company(offer.carrier_id).tuning.round_trip_margin_pct
+        best_key: tuple[object, ...] | None = None
+        best: tuple[TripPlan, TripPlan, bool, float] | None = None
+        now = self.world.engine.clock.now
+        for truck in self.world._company_trucks(offer.carrier_id):
+            if any(binding.end > now for binding in truck.bindings):
+                continue
+            for partner_first in (offer.round_partner_first, not offer.round_partner_first):
+                first_cargo = partner if partner_first else cargo
+                second_cargo = cargo if partner_first else partner
+                first = plan_trip(self.world.engine, truck, first_cargo)
+                if first is None or self._blocks_pair(
+                    offer.carrier_id, first, {cargo.cargo_id, partner.cargo_id}
                 ):
                     continue
-                if best is not None and int(combined) >= int(best["rate_rub"]):
+                second = self._second_plan(truck, first, second_cargo)
+                if second is None:
                     continue
-                margin = self._negotiated_margin(carrier_id, cargo, truck)
-                best = {
-                    "rate_rub": int(combined),
-                    "min_rate_rub": int(combined),
-                    "truck_id": truck.truck_id,
-                    "loaded_cost_rub": int(loaded),
-                    "empty_km": int(second.deadhead_km),
-                    "empty_cost_rub": int(empty),
-                    "margin_pct": float(margin),
-                    "margin_rub": int(combined) - int(offer_cost),
-                    "via_round": True,
-                }
+                first_cost = self.world._trip_cost(first_cargo, offer.carrier_id, first.deadhead_km)
+                second_cost = self.world._trip_cost(second_cargo, offer.carrier_id, second.deadhead_km)
+                if first_cost is None or second_cost is None:
+                    continue
+                if partner_first:
+                    ok = round_pair_allowed(
+                        partner_rate, offer.rate_rub, float(first_cost), float(second_cost), threshold_pct=threshold
+                    )
+                    offer_plan, partner_plan = second, first
+                else:
+                    ok = round_pair_allowed(
+                        offer.rate_rub, partner_rate, float(first_cost), float(second_cost), threshold_pct=threshold
+                    )
+                    offer_plan, partner_plan = first, second
+                if not ok:
+                    continue
+                key = (
+                    first.deadhead_km,
+                    second.deadhead_km,
+                    idle_since(self.world.engine, truck),
+                    truck.truck_id,
+                    partner_first != offer.round_partner_first,
+                )
+                if best_key is not None and key >= best_key:
+                    continue
+                best_key = key
+                best = (offer_plan, partner_plan, partner_first, partner_rate)
         return best
+
+    def _complement_rate(self, offer: Offer, partner: Cargo) -> float | None:
+        if offer.round_offer_id:
+            return self._known_rate(offer.carrier_id, offer.round_offer_id)
+        return self._posted_rate(offer.carrier_id, partner)
+
+    def _lock_complement(self, offer: Offer) -> TripPlan | None:
+        """Сначала сделка по второму плечу. Не вышла — эту перевозку не подтверждаем."""
+        leg = self._executable_round(offer)
+        if leg is None:
+            return None
+        offer_plan, partner_plan, partner_first, partner_rate = leg
+        partner = self.world.cargos.get(offer.round_cargo_id or "")
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if partner is None or cargo is None:
+            return None
+        if partner.cargo_id in self.world.deals:
+            return offer_plan
+        partner_offer = self.world.offers.get(offer.round_offer_id) if offer.round_offer_id else None
+        if offer.round_offer_id and (
+            partner_offer is None or partner_offer.state in {"released", "confirmed"}
+        ):
+            return None
+        if partner_offer is not None:
+            partner_offer.rate_rub = partner_rate
+            self._voice_pair_leg(partner_offer, partner_plan)
+            if self._proposal_count(partner_offer) == 0:
+                return None
+        offer_booking = Booking(
+            offer_plan,
+            kind="carriage",
+            customer=offer.forwarder_id,
+            rate=offer.rate_rub,
+            offer_id=offer.offer_id,
+            pair_cargo_id=partner.cargo_id,
+        )
+        if partner_offer is not None:
+            partner_booking = Booking(
+                partner_plan,
+                kind="carriage",
+                customer=partner_offer.forwarder_id,
+                rate=partner_rate,
+                offer_id=partner_offer.offer_id,
+                pair_cargo_id=cargo.cargo_id,
+            )
+        else:
+            partner_booking = Booking(
+                partner_plan,
+                kind="own_fleet",
+                customer=offer.carrier_id,
+                rate=None,
+                offer_id=None,
+                pair_cargo_id=cargo.cargo_id,
+            )
+        bookings = [partner_booking, offer_booking] if partner_first else [offer_booking, partner_booking]
+        if self.world._try_commit_many(bookings) is not None:
+            return None
+        if partner_offer is not None:
+            self.world.forwarder.announce_closed(partner_offer, partner_plan)
+        return offer_plan
 
     def _travel_pair_allowed(
         self,
@@ -841,7 +1248,11 @@ class CarrierAgent:
             partner = self.world.cargos.get(cargo_id)
             if partner is None or partner.state not in {"new", "searching"}:
                 continue
-            if self.world.offers.get(remembered.offer_id) is None:
+            remembered_offer = self.world.offers.get(remembered.offer_id)
+            if remembered_offer is None:
+                continue
+            if remembered_offer.round_cargo_id:
+                # Ставка круга уже названа. Сделка ждёт предложения экспедитора, а не этот вопрос.
                 continue
             held = self._held_rate(carrier_id, remembered.offer_id)
             if confirmed_only:
@@ -1057,6 +1468,9 @@ class CarrierAgent:
         return conversation.conversation_id
 
     def _on_round_answer(self, carrier_id: str, envelope: dict[str, Any]) -> bool:
+        poll = self._rate_polls.get(str(envelope.get("round_id")))
+        if poll is not None and poll.carrier_id == carrier_id:
+            return self._finish_rate_poll(poll, envelope)
         inquiry = self._pending.get(str(envelope.get("round_id")))
         if inquiry is None or inquiry.carrier_id != carrier_id:
             return False
@@ -1077,18 +1491,47 @@ class CarrierAgent:
             self._give_up(inquiry)
         return True
 
+    def _finish_rate_poll(self, poll: _RatePoll, envelope: dict[str, Any]) -> bool:
+        """Ответ на опрос ставки. Сделок нет: после всех ответов называется меньшая ставка."""
+        self._rate_polls.pop(poll.round_id, None)
+        raw = envelope.get("rate_rub")
+        if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
+            self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
+        else:
+            self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (False, 0.0)
+        if any(item.priced_offer_id == poll.priced_offer_id for item in self._rate_polls.values()):
+            return True
+        offer = self.world.offers.get(poll.priced_offer_id)
+        if offer is None or offer.carrier_id != poll.carrier_id:
+            return True
+        return self._settle_priced(offer)
+
+    def _known_rate(self, carrier_id: str, offer_id: str) -> float | None:
+        """Ставка из опроса цены или из закрытия пары, если запрос и число не менялись."""
+        for store in (self._rate_answers, self._answered):
+            record = store.get((carrier_id, offer_id))
+            if record is None or not record[0]:
+                continue
+            rate = self._usable_rate(offer_id, record[1])
+            if rate is not None:
+                return rate
+        return None
+
     def _held_rate(self, carrier_id: str, offer_id: str) -> float | None:
-        """Ставка из ответа «в силе», если запрос и число не менялись и груз ещё можно взять."""
+        """Ставка из ответа на закрытие пары. Опрос цены сюда не входит: он сделок не открывает."""
         record = self._answered.get((carrier_id, offer_id))
         if record is None or not record[0]:
             return None
+        return self._usable_rate(offer_id, record[1])
+
+    def _usable_rate(self, offer_id: str, rate: float) -> float | None:
         offer = self.world.offers.get(offer_id)
-        if offer is None or offer.state in {"released", "confirmed"} or float(offer.rate_rub) != record[1]:
+        if offer is None or offer.state in {"released", "confirmed"} or float(offer.rate_rub) != rate:
             return None
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
             return None
-        return record[1]
+        return rate
 
     def _close_answered_pair(self, inquiry: _RoundInquiry, memory_rate: float) -> str:
         """Закрыть пару по ответу. Сначала машина из вопроса, затем другая машина этой ТК.
@@ -1421,6 +1864,13 @@ class CarrierAgent:
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
             return False
+        if offer.round_cargo_id:
+            plan = self._lock_complement(offer)
+            if plan is None:
+                self._decline(offer, "low_rate")
+                return True
+            self._confirm_carriage(offer, plan)
+            return True
         carrier_id = offer.carrier_id
         if self.world._cost(cargo, carrier_id) is None:
             self._decline(offer, "low_rate")
