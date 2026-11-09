@@ -76,6 +76,14 @@ class CarrierAgent:
         # новое предложение экспедитора или новая цена запускают проверку снова.
         self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime]] = {}
         self._pair_context: dict[str, tuple[object, ...]] = {}
+        # Тик открыт из `_process`. Пока он не сменился, груз с отказом low_rate не спрашиваем «ещё в силе?».
+        self._in_tick = False
+        self._low_rate_this_tick: set[tuple[str, str]] = set()
+
+    def _begin_tick(self) -> None:
+        """Граница тика. Отказы low_rate прошлого тика снова можно спросить."""
+        self._in_tick = True
+        self._low_rate_this_tick.clear()
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -778,6 +786,8 @@ class CarrierAgent:
         from_epoch = 0 if seen is None or seen[1:] != stamp else seen[0]
         best_key: tuple[object, ...] | None = None
         best: _RoundInquiry | None = None
+        # Груз отклонён по ставке в этом тике. Кэш «пары нет» не пишем: следующий тик может спросить.
+        held_for_tick = False
         loaded_new = self.world._cost(cargo, carrier_id)
         threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
         for cargo_id in sorted(self.memory.get(carrier_id, {})):
@@ -785,6 +795,9 @@ class CarrierAgent:
                 continue
             remembered = self.memory[carrier_id][cargo_id]
             if not confirmed_only and remembered.epoch <= from_epoch:
+                continue
+            if not confirmed_only and (carrier_id, cargo_id) in self._low_rate_this_tick:
+                held_for_tick = True
                 continue
             partner = self.world.cargos.get(cargo_id)
             if partner is None or partner.state not in {"new", "searching"}:
@@ -861,7 +874,7 @@ class CarrierAgent:
                         truck_id=truck.truck_id,
                         memory_first=memory_first,
                     )
-        if best is None and not confirmed_only:
+        if best is None and not confirmed_only and not held_for_tick:
             self._pair_scanned[skip_key] = (epoch, rate, cargo.created_at)
         return best
 
@@ -1336,6 +1349,8 @@ class CarrierAgent:
     def _decline(self, offer: Offer, reason: str) -> None:
         if offer.state not in {"sent", "quoted"} | LIVE_STATES:
             return
+        if reason == "low_rate" and self._in_tick:
+            self._low_rate_this_tick.add((offer.carrier_id, offer.cargo_id))
         self._stop_stall(offer)
         offer.state = "declined"
         self.world._offer_epoch += 1

@@ -183,6 +183,7 @@ class WorldSim:
 
     def _process(self, moment: datetime) -> None:
         self._dirty = False
+        self.carrier._begin_tick()
         if is_exact_end(moment, self.engine.scenario.day_end):
             if moment > self.engine.clock.now:
                 self.engine.advance_to(moment)

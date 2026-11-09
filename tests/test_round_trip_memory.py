@@ -493,3 +493,101 @@ def test_same_seed_closes_the_same_pair(scenario: Scenario, tmp_path) -> None:
             world.close()
 
     assert run("a.sqlite") == run("b.sqlite")
+
+
+def _own(now, **overrides):
+    overrides.setdefault("cargo_id", "C-OWN")
+    overrides.setdefault("owner_company_id", "ТК1")
+    overrides.setdefault("visibility", ("ТК1",))
+    overrides.setdefault("price_rub", CLEARS)
+    return _flat(now, **overrides)
+
+
+def test_low_rate_decline_is_not_reasked_in_the_same_tick(engine: WorldEngine) -> None:
+    """Отказ low_rate и свой груз в одном тике: «ещё в силе?» не уходит. Следующий тик — может.
+
+    Часы стоят: `_settle` крутит проходы, не двигая clock. Память предложения остаётся.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.generator.pop_due = lambda moment: []
+    sim.forwarder._forwarders = lambda: False
+    back = _back(now)
+    sim.add_cargo(_own(now))
+    sim.add_cargo(back)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=back.cargo_id, title=back.cargo_id)
+    assert dialog is not None
+    sim._post_message(
+        conversation_id=dialog.conversation_id,
+        sender="Эксп1",
+        recipient="ТК1",
+        text="ставка",
+        envelope={**_offer(back, "back", "ТК1", CLEARS), "run": sim.engine.run_id},
+    )
+
+    sim._process(now)
+
+    assert sim.engine.clock.now == now
+    offer = sim.offers["back"]
+    assert offer.state == "declined" and offer.reason == "low_rate"
+    assert sim.carrier.memory["ТК1"]["C-BACK"].offer_id == "back"
+    assert _envelopes(sim, "round_ask") == []
+    assert sim.deals == {}
+
+    sim._process(now)
+
+    assert sim.engine.clock.now == now
+    asks = _envelopes(sim, "round_ask")
+    assert len(asks) == 1
+    assert asks[0]["cargo_id"] == "C-BACK" and asks[0]["with_cargo_id"] == "C-OWN"
+    text = next(
+        _human(message.text)
+        for message in sim.bus.messages.values()
+        if message.envelope and message.envelope.get("type") == "round_ask"
+    )
+    assert text == "Груз C-BACK ещё в силе? Какая ставка?"
+    assert sim.deals == {}
+
+
+def test_same_tick_low_rate_still_asks_about_another_cargo(engine: WorldEngine) -> None:
+    """Отказ low_rate в этом тике не глушит вопрос по другому запомненному грузу.
+
+    C-BACK по коду груза выигрывает пару, если оба кандидата живы. Его отклонили
+    в этом тике, поэтому вопрос уходит по C-SIDE из прошлого тика.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.carrier._begin_tick()
+    _offer_to(sim, _back(now, cargo_id="C-SIDE"), "side", "ТК1", CLEARS)
+    assert sim.offers["side"].reason == "low_rate"
+    sim.carrier._begin_tick()
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    assert sim.offers["back"].reason == "low_rate"
+    assert _envelopes(sim, "round_ask") == []
+
+    sim.add_cargo(_own(now))
+    assert sim._own_and_shared()
+
+    asks = _envelopes(sim, "round_ask")
+    assert [item["cargo_id"] for item in asks] == ["C-SIDE"]
+    assert asks[0]["with_cargo_id"] == "C-OWN"
+
+
+def test_other_decline_reason_still_asks_in_the_same_tick(engine: WorldEngine) -> None:
+    """Отказ не из-за ставки в том же тике по-прежнему спрашивает «ещё в силе?»."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.carrier._begin_tick()
+    sim.add_cargo(_own(now))
+    assert not sim._own_and_shared()
+    original = sim.carrier._decide
+    sim.carrier._decide = lambda *args, **kwargs: ("late", None)
+    try:
+        _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    finally:
+        sim.carrier._decide = original
+
+    assert sim.offers["back"].state == "declined" and sim.offers["back"].reason == "late"
+    assert sim._own_and_shared()
+    asks = _envelopes(sim, "round_ask")
+    assert len(asks) == 1 and asks[0]["cargo_id"] == "C-BACK" and asks[0]["with_cargo_id"] == "C-OWN"
