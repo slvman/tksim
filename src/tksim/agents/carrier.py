@@ -61,6 +61,18 @@ class _RoundInquiry:
     memory_first: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _OwnRound:
+    """Круг оферты со своим ещё не взятым грузом. Ставку этого груза ТК знает сама."""
+
+    own_cargo_id: str
+    own_rate: float
+    truck_id: str
+    own_first: bool
+    first: TripPlan
+    second: TripPlan
+
+
 class CarrierAgent:
     """Решения перевозчика. Публикует: quote, ready, decline, propose_deal, deal_confirm, round_ask."""
 
@@ -286,6 +298,8 @@ class CarrierAgent:
             offer_id=offer.offer_id,
         ):
             return True
+        if self._accept_own_round(offer):
+            return True
         return self._finish_single(offer)
 
     def _finish_single(self, offer: Offer) -> bool:
@@ -320,6 +334,176 @@ class CarrierAgent:
             self.world._schedule(board.until, "collect", carrier_id)
         board.offer_ids.append(offer.offer_id)
         return True
+
+    def _accept_own_round(self, offer: Offer) -> bool:
+        """Свой груз уже есть: ставка оферты решается как круг в этом же ответе.
+
+        Соло ниже себестоимости по-прежнему отказ. Круг, который сходится, закрывается
+        сразу. Цену своего груза ТК знает, ставка экспедитора только что названа,
+        поэтому «ещё в силе?» в этом тике не спрашивается. Опоздание и отсутствие
+        машины этим путём не обходятся. Новый свой груз в другом тике по-прежнему
+        переспрашивает запомненное предложение.
+        """
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None:
+            return False
+        reason, plan = self._decide(
+            offer.carrier_id, cargo, offer.rate_rub, avoid=self._promised_trucks(offer.carrier_id)
+        )
+        if plan is not None or reason != "low_rate":
+            return False
+        found = self._best_own_round(offer.carrier_id, cargo, offer.rate_rub)
+        if found is None:
+            return False
+        return self._close_own_round(offer, found)
+
+    def _best_own_round(self, carrier_id: str, cargo: Cargo, rate: float) -> _OwnRound | None:
+        """Лучший круг оферты со своим грузом. Порядок плеч тот же, что у пары по памяти.
+
+        Исходящее может быть ниже себестоимости, обратное — нет. Общая маржа строго
+        выше порога компании. Новой ставки ₽/км нет: цены плеч уже названы.
+        """
+        loaded_new = self.world._cost(cargo, carrier_id)
+        if loaded_new is None:
+            return None
+        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        best_key: tuple[object, ...] | None = None
+        best: _OwnRound | None = None
+        for partner, partner_rate in self._open_pair_rates(carrier_id, cargo):
+            loaded_partner = self.world._cost(partner, carrier_id)
+            if loaded_partner is None:
+                continue
+            if not self._either_order_allowed(
+                rate, loaded_new, partner_rate, loaded_partner, threshold=threshold
+            ):
+                continue
+            for truck in self.world._company_trucks(carrier_id):
+                for own_first in (False, True):
+                    if not self._money_clears(
+                        carrier_id,
+                        truck,
+                        cargo,
+                        rate,
+                        partner,
+                        partner_rate,
+                        memory_first=own_first,
+                        loaded_new=loaded_new,
+                        loaded_partner=loaded_partner,
+                        threshold=threshold,
+                    ):
+                        continue
+                    planned = self._plan_memory_pair(
+                        carrier_id,
+                        cargo,
+                        rate,
+                        partner,
+                        partner_rate,
+                        truck_id=truck.truck_id,
+                        memory_first=own_first,
+                    )
+                    if planned is None:
+                        continue
+                    first, second = planned
+                    key = (
+                        first.deadhead_km,
+                        second.deadhead_km,
+                        idle_since(self.world.engine, truck),
+                        truck.truck_id,
+                        partner.cargo_id,
+                        own_first,
+                    )
+                    if best_key is not None and key >= best_key:
+                        continue
+                    best_key = key
+                    best = _OwnRound(
+                        own_cargo_id=partner.cargo_id,
+                        own_rate=partner_rate,
+                        truck_id=truck.truck_id,
+                        own_first=own_first,
+                        first=first,
+                        second=second,
+                    )
+        return best
+
+    def _close_own_round(self, offer: Offer, found: _OwnRound) -> bool:
+        """Принять оферту как плечо круга со своим грузом. False — диалог не открыт, решает один рейс."""
+        cargo = self.world.cargos.get(offer.cargo_id)
+        own = self.world.cargos.get(found.own_cargo_id)
+        if cargo is None or own is None:
+            return False
+        if found.own_first:
+            first_cargo, first_plan = own, found.first
+            second_cargo, second_plan = cargo, found.second
+        else:
+            first_cargo, first_plan = cargo, found.first
+            second_cargo, second_plan = own, found.second
+        offer_plan = first_plan if first_cargo.cargo_id == offer.cargo_id else second_plan
+        self._voice_pair_leg(offer, offer_plan)
+        if self._proposal_count(offer) == 0:
+            return False
+        carrier_id = offer.carrier_id
+
+        def booking(leg: Cargo, plan: TripPlan, pair_id: str) -> Booking:
+            if leg.cargo_id == offer.cargo_id:
+                return Booking(
+                    plan, "carriage", offer.forwarder_id, offer.rate_rub, offer.offer_id, pair_id
+                )
+            return Booking(plan, "own_fleet", carrier_id, None, None, pair_id)
+
+        if self.world._try_commit_many([
+            booking(first_cargo, first_plan, second_cargo.cargo_id),
+            booking(second_cargo, second_plan, first_cargo.cargo_id),
+        ]) is not None:
+            return True
+        self.world._link_pair(first_cargo.cargo_id, second_cargo.cargo_id)
+        self.world.forwarder.announce_closed(offer, offer_plan)
+        return True
+
+    def _own_first_counter(self, carrier_id: str, cargo: Cargo, loaded: int) -> dict[str, Any] | None:
+        """Минимум оферты, когда свой груз идёт первым, а оферта — обратным плечом.
+
+        Обратное покрывает свою себестоимость. Это не новая ₽/км: порог пары от уже
+        названных цен и прежней себестоимости плеч.
+        """
+        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        best: dict[str, Any] | None = None
+        for partner, partner_rate in self._open_pair_rates(carrier_id, cargo):
+            for truck in self.world._company_trucks(carrier_id):
+                first = plan_trip(self.world.engine, truck, partner)
+                if first is None or self._blocks_pair(carrier_id, first, {cargo.cargo_id, partner.cargo_id}):
+                    continue
+                second = self._second_plan(truck, first, cargo)
+                if second is None:
+                    continue
+                own_cost = self.world._trip_cost(partner, carrier_id, first.deadhead_km)
+                offer_cost = self.world._trip_cost(cargo, carrier_id, second.deadhead_km)
+                empty = self.world._empty_cost(carrier_id, second.deadhead_km)
+                if own_cost is None or offer_cost is None or empty is None:
+                    continue
+                combined = minimum_combined_rate(
+                    partner_rate, float(offer_cost), float(own_cost), threshold_pct=threshold
+                )
+                if not leg_covers_cost(float(combined), float(offer_cost)):
+                    combined = minimum_rate(float(offer_cost), 0)
+                if not round_pair_allowed(
+                    partner_rate, float(combined), float(own_cost), float(offer_cost), threshold_pct=threshold
+                ):
+                    continue
+                if best is not None and int(combined) >= int(best["rate_rub"]):
+                    continue
+                margin = self._negotiated_margin(carrier_id, cargo, truck)
+                best = {
+                    "rate_rub": int(combined),
+                    "min_rate_rub": int(combined),
+                    "truck_id": truck.truck_id,
+                    "loaded_cost_rub": int(loaded),
+                    "empty_km": int(second.deadhead_km),
+                    "empty_cost_rub": int(empty),
+                    "margin_pct": float(margin),
+                    "margin_rub": int(combined) - int(offer_cost),
+                    "via_round": True,
+                }
+        return best
 
     def _close_board(self, carrier_id: str) -> None:
         """По каждому грузу ТК оставляет самый дорогой опрос и отвечает «Готов» по всем, где есть машина.
@@ -497,6 +681,9 @@ class CarrierAgent:
             }
             if best is None or int(candidate) < int(best["rate_rub"]):
                 best = detail
+        own_first = self._own_first_counter(carrier_id, cargo, loaded)
+        if own_first is not None and (best is None or int(own_first["rate_rub"]) < int(best["rate_rub"])):
+            best = own_first
         return best
 
     def _travel_pair_allowed(

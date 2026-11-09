@@ -493,3 +493,79 @@ def test_same_seed_closes_the_same_pair(scenario: Scenario, tmp_path) -> None:
             world.close()
 
     assert run("a.sqlite") == run("b.sqlite")
+
+
+def test_offer_that_fails_solo_is_taken_as_a_round_with_own_cargo_already_on_hand(engine: WorldEngine) -> None:
+    """Форма local-5602: свой груз уже есть, оферта ниже одного рейса, но сходится как обратное плечо.
+
+    Решение в момент оферты. Отказ и следом «ещё в силе?» в том же тике круг не открывают.
+    Исходящий свой груз ниже своей себестоимости, обратная оферта свою покрывает.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    own_rate = 7_001.0
+    offer_rate = 14_000.0
+    own = _flat(
+        now,
+        cargo_id="C-0554",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        price_rub=own_rate,
+    )
+    offered = _back(now, cargo_id="C-0613", price_rub=offer_rate)
+    sim.add_cargo(own)
+    assert sim._decide("ТК1", offered, offer_rate) == ("low_rate", None)
+    loaded = sim._cost(offered, "ТК1")
+    assert loaded == 10_000
+    assert combined_margin_clears(own_rate, offer_rate, loaded, loaded)
+
+    _offer_to(sim, offered, "out", "ТК1", offer_rate)
+    # Тот же тик: часы стоят, свой груз проходит ещё раз. Вопроса быть не должно.
+    assert sim._own_and_shared() is False
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert _envelopes(sim, "round_ask") == []
+    assert _envelopes(sim, "decline") == []
+    assert sim.offers["out"].state == "confirmed"
+    assert sim.offers["out"].reason is None
+    assert set(sim.deals) == {"C-0554", "C-0613"}
+    outbound = sim.deals["C-0554"]
+    back = sim.deals["C-0613"]
+    assert outbound.kind == "own_fleet" and back.kind == "carriage"
+    assert outbound.carrier_rate_rub == own_rate
+    assert back.carrier_rate_rub == offer_rate
+    assert outbound.truck_id == back.truck_id
+    assert outbound.pair_cargo_id == "C-0613" and back.pair_cargo_id == "C-0554"
+    assert sim.plans["C-0554"].unload_end <= sim.plans["C-0613"].depart_at
+    own_cost = sim._trip_cost(sim.cargos["C-0554"], "ТК1", sim.plans["C-0554"].deadhead_km)
+    offer_cost = sim._trip_cost(sim.cargos["C-0613"], "ТК1", sim.plans["C-0613"].deadhead_km)
+    assert own_cost is not None and offer_cost is not None
+    assert outbound.carrier_rate_rub < own_cost
+    assert back.carrier_rate_rub + 1e-6 >= offer_cost
+    kinds = [message.envelope["type"] for message in _thread(sim, sim.offers["out"].conversation_id)]
+    assert "decline" not in kinds and "round_ask" not in kinds
+    assert kinds[-3:] == ["propose_deal", "deal_confirm", "scheduled"]
+    _assert_pair_close(sim, "out", offer_rate)
+
+
+def test_offer_short_of_the_own_round_is_still_refused_without_a_same_tick_ask(engine: WorldEngine) -> None:
+    """Ровно порог круга и ставка ниже него — отказ. Тот же тик не спрашивает «ещё в силе?»."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(
+        _flat(now, cargo_id="C-0554", owner_company_id="ТК1", visibility=("ТК1",), price_rub=7_001)
+    )
+    offered = _back(now, cargo_id="C-0613", price_rub=13_999)
+    assert not combined_margin_clears(7_001, 13_999, 10_000, 10_000)
+    _offer_to(sim, offered, "out", "ТК1", 13_999)
+    sim._own_and_shared()
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert sim.deals == {}
+    assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
+    assert sim.offers["out"].counter_rate_rub == 14_000
+    decline = _envelopes(sim, "decline")
+    assert len(decline) == 1 and decline[0]["via_round"] is True and decline[0]["min_rate_rub"] == 14_000
+    assert _envelopes(sim, "round_ask") == []
