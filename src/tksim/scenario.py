@@ -321,12 +321,13 @@ def _lanes(raw: dict[str, Any], cities: dict[str, City]) -> tuple[Lane, ...]:
         source = _text(row, "source")
         if source not in {"scenario", "gis-rm"}:
             raise ScenarioError(f"unknown lane source {source}")
-        for pair in ((origin, dest), (dest, origin)):
-            lane = Lane(origin=pair[0], dest=pair[1], km=km, source=source)
-            previous = directed.get(pair)
-            if previous is not None and (previous.km != km or previous.source != source):
-                raise ScenarioError(f"asymmetric lane {origin}->{dest}")
-            directed[pair] = lane
+        # Каждая строка — одно направление. Обратное не копируется: километры могут различаться.
+        pair = (origin, dest)
+        lane = Lane(origin=origin, dest=dest, km=km, source=source)
+        previous = directed.get(pair)
+        if previous is not None and (previous.km != km or previous.source != source):
+            raise ScenarioError(f"conflicting lane {origin}->{dest}")
+        directed[pair] = lane
     for origin in cities:
         for dest in cities:
             if origin != dest and (origin, dest) not in directed:

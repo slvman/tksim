@@ -1,11 +1,81 @@
 from __future__ import annotations
 
 from tksim.scenario import Scenario, load_scenario
-from tksim.world.lanes import formula_km
 
-LANE_OVERRIDES = {
-    frozenset({"msk", "kzn"}): 820,
-    frozenset({"msk", "krd"}): 1350,
+# Дорожные километры ATI.SU (trace.ati.su), проверено 2026-11-10. Ключ — (откуда, куда).
+ROAD_KM = {
+    ("msk", "nnov"): 435,
+    ("msk", "kzn"): 830,
+    ("msk", "sam"): 1089,
+    ("msk", "vrn"): 514,
+    ("msk", "rnd"): 1075,
+    ("msk", "krd"): 1345,
+    ("msk", "vlg"): 968,
+    ("msk", "yar"): 267,
+    ("nnov", "msk"): 424,
+    ("nnov", "kzn"): 439,
+    ("nnov", "sam"): 696,
+    ("nnov", "vrn"): 732,
+    ("nnov", "rnd"): 1294,
+    ("nnov", "krd"): 1564,
+    ("nnov", "vlg"): 989,
+    ("nnov", "yar"): 376,
+    ("kzn", "msk"): 830,
+    ("kzn", "nnov"): 439,
+    ("kzn", "sam"): 362,
+    ("kzn", "vrn"): 1083,
+    ("kzn", "rnd"): 1537,
+    ("kzn", "krd"): 1804,
+    ("kzn", "vlg"): 1042,
+    ("kzn", "yar"): 773,
+    ("sam", "msk"): 1089,
+    ("sam", "nnov"): 700,
+    ("sam", "kzn"): 362,
+    ("sam", "vrn"): 944,
+    ("sam", "rnd"): 1274,
+    ("sam", "krd"): 1544,
+    ("sam", "vlg"): 807,
+    ("sam", "yar"): 1074,
+    ("vrn", "msk"): 516,
+    ("vrn", "nnov"): 732,
+    ("vrn", "kzn"): 1083,
+    ("vrn", "sam"): 944,
+    ("vrn", "rnd"): 566,
+    ("vrn", "krd"): 836,
+    ("vrn", "vlg"): 576,
+    ("vrn", "yar"): 780,
+    ("rnd", "msk"): 1077,
+    ("rnd", "nnov"): 1294,
+    ("rnd", "kzn"): 1537,
+    ("rnd", "sam"): 1275,
+    ("rnd", "vrn"): 567,
+    ("rnd", "krd"): 274,
+    ("rnd", "vlg"): 474,
+    ("rnd", "yar"): 1341,
+    ("krd", "msk"): 1345,
+    ("krd", "nnov"): 1564,
+    ("krd", "kzn"): 1807,
+    ("krd", "sam"): 1544,
+    ("krd", "vrn"): 836,
+    ("krd", "rnd"): 276,
+    ("krd", "vlg"): 709,
+    ("krd", "yar"): 1612,
+    ("vlg", "msk"): 968,
+    ("vlg", "nnov"): 989,
+    ("vlg", "kzn"): 1042,
+    ("vlg", "sam"): 807,
+    ("vlg", "vrn"): 577,
+    ("vlg", "rnd"): 473,
+    ("vlg", "krd"): 709,
+    ("vlg", "yar"): 1234,
+    ("yar", "msk"): 268,
+    ("yar", "nnov"): 375,
+    ("yar", "kzn"): 773,
+    ("yar", "sam"): 1074,
+    ("yar", "vrn"): 780,
+    ("yar", "rnd"): 1341,
+    ("yar", "krd"): 1611,
+    ("yar", "vlg"): 1234,
 }
 
 HOMES = (
@@ -68,36 +138,23 @@ def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
     assert next(c.home_city for c in scenario.companies if c.company_id == "ТК2") == "vlg"
 
 
-def test_lane_matrix_is_symmetric_and_follows_the_formula(scenario: Scenario) -> None:
+def test_lane_matrix_keeps_directed_ati_road_km(scenario: Scenario) -> None:
     codes = [city.sim_code for city in scenario.cities]
-    by_code = {city.sim_code: city for city in scenario.cities}
+    assert set(codes) == {origin for origin, _dest in ROAD_KM}
     pairs = 0
+    asymmetric = 0
     for origin in codes:
         for dest in codes:
             if origin == dest:
                 continue
             pairs += 1
             forward = scenario.lane(origin, dest)
-            backward = scenario.lane(dest, origin)
-            assert forward.km == backward.km
             assert forward.source == "scenario"
-            override = LANE_OVERRIDES.get(frozenset({origin, dest}))
-            if override is None:
-                assert forward.km == formula_km(
-                    by_code[origin].lat,
-                    by_code[origin].lon,
-                    by_code[dest].lat,
-                    by_code[dest].lon,
-                )
-            else:
-                assert forward.km == override
-                assert override != formula_km(
-                    by_code[origin].lat,
-                    by_code[origin].lon,
-                    by_code[dest].lat,
-                    by_code[dest].lon,
-                )
+            assert forward.km == ROAD_KM[(origin, dest)]
+            if forward.km != scenario.lane(dest, origin).km:
+                asymmetric += 1
     assert pairs == 72
+    assert asymmetric == 26
 
 
 def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:

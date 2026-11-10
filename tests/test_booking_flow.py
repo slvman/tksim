@@ -444,7 +444,8 @@ def _timeout_setup(engine: WorldEngine, *, both_stall: bool):
         )
         sim.add_cargo(rival_z)
         sim._expire_at[rival_z.cargo_id] = now + timedelta(days=30)
-        z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 22_000)
+        # 24 000 ₽ держит прибыль Z выше, чем у X за 28 000 с подгоном Москва → Волгоград.
+        z = _ready_offer(sim, rival_z, "z", "ТК1", "Эксп3", 24_000)
         # Z помнится для круга; без старого короткого окна пара Z→X могла бы сложиться —
         # убираем из памяти, чтобы x1 шёл обычным «Готов», как задумано в сценарии.
         sim.carrier.memory.get("ТК1", {}).pop(rival_z.cargo_id, None)

@@ -542,7 +542,7 @@ def _offer_remembered(sim: WorldSim, cargo, offer_id: str, rate: float) -> None:
 
 
 def _two_forwarder_complements(engine: WorldEngine) -> tuple[WorldSim, object, int, int]:
-    """Казань → Нижний за 8 ₽/км (ставка круга 7 485) и Казань → Москва за 5 ₽/км (6 901).
+    """Казань → Нижний за 8 ₽/км (ставка круга 7 253) и Казань → Москва за 5 ₽/км (6 851).
 
     Запрос — Москва → Казань, прямая ставка 11 200. Первое плечо выгоднее на километр.
     """
@@ -592,12 +592,12 @@ def _two_forwarder_complements(engine: WorldEngine) -> tuple[WorldSim, object, i
     assert offer_cost == 10_000
     quote_short = minimum_combined_rate(rate_short, offer_cost, cost_short)
     quote_long = minimum_combined_rate(rate_long, offer_cost, cost_long)
-    assert quote_short == 7_485 and quote_long == 6_901 and quote_long < quote_short
+    assert quote_short == 7_253 and quote_long == 6_851 and quote_long < quote_short
     return sim, asked, quote_short, quote_long
 
 
 def test_rate_poll_asks_only_the_most_profitable_complement(engine: WorldEngine) -> None:
-    """Два чужих плеча. Пока лучшее в силе, спрашивается только оно, и в ставке 7 485, не 6 901."""
+    """Два чужих плеча. Пока лучшее в силе, спрашивается только оно, и в ставке 7 253, не 6 851."""
     sim, asked, quote_short, quote_long = _two_forwarder_complements(engine)
     direct = sim.carrier._direct_rate_detail("ТК1", asked)
     assert direct is not None and direct["rate_rub"] == 11_200
@@ -614,13 +614,13 @@ def test_rate_poll_asks_only_the_most_profitable_complement(engine: WorldEngine)
 
     assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-SHORT"]
     quote = sim.offers["ask"]
-    assert quote.state == "quoted" and quote.counter_rate_rub == quote_short == 7_485
+    assert quote.state == "quoted" and quote.counter_rate_rub == quote_short == 7_253
     assert quote.round_cargo_id == "C-SHORT"
     assert quote.counter_rate_rub != quote_long
     message = next(
         item.envelope for item in sim.bus.messages.values() if item.envelope and item.envelope.get("type") == "quote"
     )
-    assert message["rate_rub"] == 7_485 and message["via_round"] is True
+    assert message["rate_rub"] == 7_253 and message["via_round"] is True
     assert sim.deals == {}
     assert not any(
         item.envelope and item.envelope.get("type") in {"propose_deal", "deal_confirm"}
@@ -631,7 +631,7 @@ def test_rate_poll_asks_only_the_most_profitable_complement(engine: WorldEngine)
 def test_rate_poll_asks_the_next_complement_only_after_the_better_one_is_stale(engine: WorldEngine) -> None:
     """Лучший груз уже не предлагают. Сначала спрашивают его, и только после «не в силе» — следующий.
 
-    Вторая ставка круга — 6 901. Пока идут вопросы, сделок нет.
+    Вторая ставка круга — 6 851. Пока идут вопросы, сделок нет.
     """
     sim, asked, _quote_short, quote_long = _two_forwarder_complements(engine)
     sim.offers["short"].state = "released"
@@ -659,7 +659,7 @@ def test_rate_poll_asks_the_next_complement_only_after_the_better_one_is_stale(e
 
     assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-SHORT", "C-LONG"]
     quote = sim.offers["ask"]
-    assert quote.state == "quoted" and quote.counter_rate_rub == quote_long == 6_901
+    assert quote.state == "quoted" and quote.counter_rate_rub == quote_long == 6_851
     assert quote.round_cargo_id == "C-LONG"
     assert sim.deals == {}
     assert not any(

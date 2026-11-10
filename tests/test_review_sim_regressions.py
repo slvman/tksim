@@ -144,11 +144,13 @@ def test_pending_cost_still_tracks_live_settings(engine):
     cargo = _cargo(engine.clock.now, owner_company_id="ТК1", price_rub=12000)
     _book(sim, cargo)
     _change_company(engine, cost_rub_per_km=25)
-    assert sim.deal_money(cargo.cargo_id)[0]["profit_rub"] == -8500
+    km = engine.scenario.lane("msk", "kzn").km
+    assert km == 830
+    assert sim.deal_money(cargo.cargo_id)[0]["profit_rub"] == 12_000 - 25 * km
 
 
 def test_delivery_at_close_is_in_that_days_model_input(engine):
-    engine.scenario = replace(engine.scenario, speed_kmh=82)  # msk→kzn 820 км ровно 10 ч = 18:00 при мгновенной погрузке/выгрузке
+    engine.scenario = replace(engine.scenario, speed_kmh=83)  # msk→kzn 830 км ровно 10 ч = 18:00 при мгновенной погрузке/выгрузке
     sim = _sim(engine)
     sim.generator._streams.clear()
     cargo = _cargo(engine.clock.now, owner_company_id="ТК1", price_rub=12000)
@@ -202,7 +204,7 @@ def test_failed_memory_pair_is_reconsidered_after_company_change(engine, change)
     sim._own_and_shared()
     assert not _envelopes(sim, "round_ask")
     if change == "cost":
-        _change_company(engine, cost_rub_per_km=8000 / 820)
+        _change_company(engine, cost_rub_per_km=8000 / engine.scenario.lane("msk", "kzn").km)
     else:
         tuning = replace(sim._company("ТК1").tuning, round_trip_margin_pct=-20)
         _change_company(engine, tuning=tuning)

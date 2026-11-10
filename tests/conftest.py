@@ -36,9 +36,9 @@ def pytest_runtest_call(item: pytest.Item):
         signal.signal(signal.SIGALRM, previous)
 
 
-# Логические тесты держат цену груза около 10 000 ₽ на Москве—Казани (820 км).
+# Логические тесты держат цену груза около 10 000 ₽ на Москве—Казани (830 км в обе стороны).
 # Боевые 75/77/79 ₽/км туда не подставляются: иначе порог уезжает к ~68 000 ₽.
-LOGIC_RUB_PER_KM = 10_000 / 820
+LOGIC_RUB_PER_KM = 10_000 / 830
 
 
 def home_start(scenario: Scenario) -> Scenario:

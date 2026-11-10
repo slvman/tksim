@@ -17,7 +17,7 @@ from tksim.scenario import ScenarioError, load_scenario, scenario_path
 from tksim.sim.runner import WorldSim
 from tksim.world.engine import WorldEngine
 
-MSK_KZN_KM = 820
+MSK_KZN_KM = 830
 
 
 def test_committed_scenario_sets_carrier_rub_per_km() -> None:
