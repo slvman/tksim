@@ -96,6 +96,8 @@ class CarrierAgent:
         self.memory: dict[str, dict[str, RememberedOffer]] = {}
         self._pending: dict[str, _RoundInquiry] = {}
         self._rate_polls: dict[str, _RatePoll] = {}
+        # Предложение экспедитора, которое не спрашивает повторно: ждёт уже заданный вопрос по тому же грузу.
+        self._waiting_offers: list[str] = []
         # Ответ «груз в силе» по номеру запроса: (подтверждён, ставка). Пока запрос и ставка те же, второй круг не нужен.
         self._answered: dict[tuple[str, str], tuple[bool, float]] = {}
         # Ответ опроса ставки. В отличие от `_answered`, сам по себе сделку не открывает.
@@ -244,6 +246,8 @@ class CarrierAgent:
             elif kind == "release":
                 changed |= self._on_release(carrier_id, envelope)
             self.world.bus.ack(message.message_id)
+        if not any(item.carrier_id == carrier_id for item in self._pending.values()):
+            changed |= self._release_waiting_offers(carrier_id)
         return changed
 
     def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
@@ -1248,6 +1252,53 @@ class CarrierAgent:
     def _pair_waiting(self, carrier_id: str, cargo_id: str) -> bool:
         return any(item.carrier_id == carrier_id and item.new_cargo_id == cargo_id for item in self._pending.values())
 
+    def _remembered_ask_open(self, carrier_id: str, memory_cargo_id: str) -> bool:
+        """По этому запомненному грузу у этой ТК уже висит вопрос без ответа.
+
+        Ключ — груз, о котором спрашивают, а не новое плечо: иначе один проход
+        шлёт одинаковый ``round_ask`` на каждое подходящее плечо.
+        """
+        return any(
+            item.carrier_id == carrier_id and item.memory_cargo_id == memory_cargo_id
+            for item in self._pending.values()
+        )
+
+    def _defer_offer(self, offer_id: str | None) -> None:
+        if offer_id is None or offer_id in self._waiting_offers:
+            return
+        self._waiting_offers.append(offer_id)
+
+    def _release_waiting_offers(self, carrier_id: str) -> bool:
+        """Вопрос закрыт: отложенные предложения берут тот же ответ или идут одним рейсом."""
+        mine: list[Offer] = []
+        rest: list[str] = []
+        for offer_id in self._waiting_offers:
+            offer = self.world.offers.get(offer_id)
+            if offer is None or offer.state != "sent":
+                continue
+            if offer.carrier_id == carrier_id:
+                mine.append(offer)
+            else:
+                rest.append(offer_id)
+        self._waiting_offers = rest
+        changed = False
+        for offer in mine:
+            cargo = self.world.cargos.get(offer.cargo_id)
+            if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+                continue
+            if self._ask_memory_pair(
+                carrier_id,
+                cargo,
+                offer.rate_rub,
+                kind="carriage",
+                customer=offer.forwarder_id,
+                offer_id=offer.offer_id,
+            ):
+                changed = True
+                continue
+            changed |= self._finish_single(offer)
+        return changed
+
     def _invalidate_pair_cache(self, carrier_id: str) -> None:
         scenario = self.world.engine.scenario
         now = self.world.engine.clock.now
@@ -1282,10 +1333,12 @@ class CarrierAgent:
         customer: str,
         offer_id: str | None,
     ) -> bool:
-        """Пара по памяти. True — новое плечо ушло в круг или экспедитору ушёл вопрос.
+        """Пара по памяти. True — плечо в круге: вопрос ушёл, пара закрыта или ждёт уже заданный вопрос.
 
-        Уже подтверждённая ставка повторно не спрашивается: пара закрывается сразу,
-        а если пара не собралась, но ставка проходит порог одного рейса — сделка предлагается.
+        По одному запомненному грузу у этой ТК один вопрос. Пока ответ не пришёл,
+        следующее плечо тот же груз не переспрашивает. Уже подтверждённая ставка
+        повторно не спрашивается: пара закрывается сразу, а если пара не собралась,
+        но ставка проходит порог одного рейса — сделка предлагается.
         """
         confirmed = self._best_memory_pair(
             carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id, confirmed_only=True,
@@ -1296,7 +1349,12 @@ class CarrierAgent:
                 return True
         self._propose_confirmed_solos(carrier_id, except_cargo=cargo.cargo_id)
         inquiry = self._best_memory_pair(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id)
-        if inquiry is None or not self._send_round_ask(inquiry):
+        if inquiry is None:
+            return False
+        if self._remembered_ask_open(carrier_id, inquiry.memory_cargo_id):
+            self._defer_offer(offer_id)
+            return True
+        if not self._send_round_ask(inquiry):
             return False
         self._pending[inquiry.round_id] = inquiry
         return True
