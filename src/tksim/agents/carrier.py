@@ -57,6 +57,22 @@ class _RatePoll:
 
 
 @dataclass(frozen=True, slots=True)
+class _RateLeg:
+    """Одно плечо круга. ``known`` — свой груз, уже взятый рейс или подтверждённая ставка."""
+
+    key: tuple[object, ...]
+    known: bool
+    beats_direct: bool
+    partner_cargo_id: str
+    partner_offer_id: str | None
+
+
+def _rate_leg_rank(leg: _RateLeg) -> tuple[object, ...]:
+    """Ключ выгоды. При полном равенстве известное плечо раньше неподтверждённого."""
+    return (*leg.key, 0 if leg.known else 1)
+
+
+@dataclass(frozen=True, slots=True)
 class _RoundInquiry:
     round_id: str
     carrier_id: str
@@ -541,10 +557,10 @@ class CarrierAgent:
                 continue
             remembered = self.memory[carrier_id][cargo_id]
             held = self._known_rate(carrier_id, remembered.offer_id)
-            partner = self.world.cargos.get(cargo_id)
-            if held is None or partner is None:
+            stored = self.world.cargos.get(cargo_id)
+            if held is None or stored is None:
                 continue
-            partners.append((partner, held, remembered.offer_id))
+            partners.append((stored, held, remembered.offer_id))
             seen.add(cargo_id)
         best_key: tuple[object, ...] | None = None
         best: dict[str, Any] | None = None
@@ -766,7 +782,14 @@ class CarrierAgent:
         offer.round_partner_first = False
 
     def _defer_rate_polls(self, offer: Offer) -> bool:
-        """Переспросить чужие предложения, которые снижают ставку. Сделок здесь нет."""
+        """Спросить одно чужое плечо — самое выгодное. Следующее только если это уже не в силе.
+
+        Свой груз, уже взятый рейс и подтверждённая ставка не опрашиваются. Если лучшее
+        оставшееся плечо уже известно, вопросов нет. По одному оцениваемому запросу
+        одновременно в полёте один ``round_ask``, и сделок здесь нет.
+        """
+        if any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values()):
+            return True
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None:
             return False
@@ -774,30 +797,96 @@ class CarrierAgent:
         if direct is None:
             return False
         direct_rate = int(direct["rate_rub"])
-        for cargo_id in sorted(self.memory.get(offer.carrier_id, {})):
+        legs = self._ranked_rate_legs(offer.carrier_id, cargo, direct_rate)
+        if not any(leg.beats_direct for leg in legs):
+            return False
+        for index, leg in enumerate(legs):
+            if leg.known:
+                return False
+            later = legs[index + 1 :]
+            if not leg.beats_direct and not any(other.beats_direct for other in later):
+                return False
+            remembered = self.memory.get(offer.carrier_id, {}).get(leg.partner_cargo_id)
+            if remembered is None:
+                continue
+            if self._send_rate_poll(offer, remembered):
+                return True
+        return False
+
+    def _ranked_rate_legs(self, carrier_id: str, cargo: Cargo, direct_rate: int) -> list[_RateLeg]:
+        """Плечи круга по убыванию выгоды. Один груз — один раз, в своём лучшем варианте.
+
+        Неподтверждённое предложение входит по запомненной ставке. Известное плечо при том же
+        ключе стоит раньше.
+        """
+        found: dict[str, _RateLeg] = {}
+
+        def consider(
+            options: list[tuple[tuple[object, ...], dict[str, Any]]],
+            *,
+            known: bool,
+            cargo_id: str,
+            offer_id: str | None,
+        ) -> None:
+            if not options:
+                return
+            key = min(option[0] for option in options)
+            leg = _RateLeg(
+                key=key,
+                known=known,
+                beats_direct=any(int(option[1]["rate2"]) < direct_rate for option in options),
+                partner_cargo_id=cargo_id,
+                partner_offer_id=offer_id,
+            )
+            current = found.get(cargo_id)
+            if current is None or _rate_leg_rank(leg) < _rate_leg_rank(current):
+                found[cargo_id] = leg
+
+        for partner, rate in self._open_pair_rates(carrier_id, cargo):
+            consider(
+                self._round_options(carrier_id, cargo, partner, rate, None),
+                known=True,
+                cargo_id=partner.cargo_id,
+                offer_id=None,
+            )
+        for cargo_id in sorted(self.memory.get(carrier_id, {})):
             if cargo_id == cargo.cargo_id or cargo_id in self.world.deals:
                 continue
-            remembered = self.memory[offer.carrier_id][cargo_id]
+            remembered = self.memory[carrier_id][cargo_id]
             partner_offer = self.world.offers.get(remembered.offer_id)
-            partner = self.world.cargos.get(cargo_id)
-            if partner_offer is None or partner is None or partner.state not in {"new", "searching"}:
+            partner_cargo = self.world.cargos.get(cargo_id)
+            if partner_offer is None or partner_cargo is None or partner_cargo.state not in {"new", "searching"}:
                 continue
-            if self._known_rate(offer.carrier_id, remembered.offer_id) is not None:
+            held = self._known_rate(carrier_id, remembered.offer_id)
+            if held is not None:
+                consider(
+                    self._round_options(carrier_id, cargo, partner_cargo, held, remembered.offer_id),
+                    known=True,
+                    cargo_id=cargo_id,
+                    offer_id=remembered.offer_id,
+                )
                 continue
-            record = self._rate_answers.get((offer.carrier_id, remembered.offer_id))
+            record = self._rate_answers.get((carrier_id, remembered.offer_id))
             if (
                 record is not None
                 and not record[0]
                 and float(partner_offer.rate_rub) == float(remembered.rate_rub)
             ):
                 continue
-            options = self._round_options(
-                offer.carrier_id, cargo, partner, float(remembered.rate_rub), remembered.offer_id
+            consider(
+                self._round_options(
+                    carrier_id, cargo, partner_cargo, float(remembered.rate_rub), remembered.offer_id
+                ),
+                known=False,
+                cargo_id=cargo_id,
+                offer_id=remembered.offer_id,
             )
-            if not any(int(option[1]["rate2"]) < direct_rate for option in options):
-                continue
-            self._send_rate_poll(offer, remembered)
-        return any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values())
+        booked: dict[str, list[tuple[tuple[object, ...], dict[str, Any]]]] = {}
+        for option in self._booked_round_options(carrier_id, cargo):
+            booked.setdefault(str(option[1]["partner_cargo_id"]), []).append(option)
+        for cargo_id, options in booked.items():
+            consider(options, known=True, cargo_id=cargo_id, offer_id=None)
+        return sorted(found.values(), key=_rate_leg_rank)
 
     def _send_rate_poll(self, offer: Offer, remembered: RememberedOffer) -> bool:
         partner_offer = self.world.offers.get(remembered.offer_id)
@@ -842,7 +931,9 @@ class CarrierAgent:
         if partner.cargo_id in self.world.deals:
             truck_id = self.world.deals[partner.cargo_id].truck_id
             truck = self.world.engine.trucks.get(truck_id)
-            plan = None if truck is None else plan_trip(self.world.engine, truck, cargo)
+            if truck is None:
+                return None
+            plan = plan_trip(self.world.engine, truck, cargo)
             if plan is None or not self._round_pair(offer.carrier_id, cargo, offer.rate_rub, truck, plan):
                 return None
             return (plan, plan, True, 0.0)
@@ -1492,17 +1583,21 @@ class CarrierAgent:
         return True
 
     def _finish_rate_poll(self, poll: _RatePoll, envelope: dict[str, Any]) -> bool:
-        """Ответ на опрос ставки. Сделок нет: после всех ответов называется меньшая ставка."""
+        """Ответ на опрос ставки. В ``_rate_answers``, не в ``_answered``: сделок этот опрос не открывает.
+
+        Недействительное плечо выпадает. Дальше тот же проход: если теперь первое другое
+        неподтверждённое плечо — один следующий вопрос, иначе называется ставка.
+        """
         self._rate_polls.pop(poll.round_id, None)
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
         else:
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (False, 0.0)
-        if any(item.priced_offer_id == poll.priced_offer_id for item in self._rate_polls.values()):
-            return True
         offer = self.world.offers.get(poll.priced_offer_id)
         if offer is None or offer.carrier_id != poll.carrier_id:
+            return True
+        if self._defer_rate_polls(offer):
             return True
         return self._settle_priced(offer)
 
