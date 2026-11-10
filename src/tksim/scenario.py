@@ -10,6 +10,7 @@ from datetime import datetime, time
 from pathlib import Path
 from typing import Any, cast
 
+from tksim.algorithm import DEFAULT_ALGORITHM, Algorithm
 from tksim.cargo.ladder import (
     DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT,
     DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT,
@@ -113,6 +114,12 @@ class Company:
     fixed_cost_rub_per_month: int = 0
     fleet_size: int = 0
     tuning: CarrierTuning = field(default_factory=CarrierTuning)
+    # Схема ответа на ставку экспедитора и числа формулы маржи. None — встроенная схема.
+    algorithm: Algorithm | None = None
+
+    @property
+    def flow(self) -> Algorithm:
+        return DEFAULT_ALGORITHM if self.algorithm is None else self.algorithm
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +214,30 @@ class Scenario:
     @property
     def day_seconds(self) -> int:
         return day_length_seconds(self.day_start, self.day_end)
+
+
+def with_company_algorithm(
+    scenario: Scenario,
+    company_id: str,
+    algorithm: Algorithm | None,
+    *,
+    tuning: CarrierTuning | None = None,
+) -> Scenario:
+    """Новый сценарий: у одной ТК другая схема ответа. ``tuning`` заодно меняет её пять параметров порога."""
+    found = False
+    companies: list[Company] = []
+    for company in scenario.companies:
+        if company.company_id == company_id:
+            changed = replace(company, algorithm=algorithm)
+            if tuning is not None:
+                changed = replace(changed, tuning=tuning)
+            companies.append(changed)
+            found = True
+        else:
+            companies.append(company)
+    if not found:
+        raise KeyError(company_id)
+    return replace(scenario, companies=tuple(companies))
 
 
 def with_company_tuning(scenario: Scenario, company_id: str, tuning: CarrierTuning) -> Scenario:

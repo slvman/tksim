@@ -1,0 +1,867 @@
+"""Алгоритм ответа ТК на ставку экспедитора: блоки, связи и числа одной компании.
+
+Схема — три входа и цепочки блоков от каждого:
+
+- «Экспедитор назвал ставку» — пришёл опрос со ставкой;
+- «Окно ожидания закрылось» — вышел срок блока «Ждать окно»;
+- «Экспедитор предложил сделку» — пришло предложение сделки после «Готов»
+  (сюда же решение возвращается после паузы ради более выгодного диалога).
+
+Агент ТК (``tksim.agents.carrier``) идёт от входа по связям до блока-исхода. Проверка
+выбирает выход «да» или «нет», исход отвечает экспедитору или ставит ожидание.
+Встроенная схема повторяет порядок шагов, который раньше был зашит в коде.
+
+Здесь только модель: разбор, проверка и запись в JSON. Файл с вариантами компаний и
+правка живого прогона — в ``tksim.web.algorithm``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, fields
+from functools import lru_cache
+from typing import Any, cast
+
+VERSION = 1
+MAX_NODES = 120
+
+ARRIVAL = "arrival"
+WINDOW = "window"
+DEAL = "deal"
+STAGE_RU = {
+    ARRIVAL: "после ставки экспедитора",
+    WINDOW: "после окна ожидания",
+    DEAL: "после предложения сделки",
+}
+
+REASONS = ("no_truck", "late", "low_rate", "truck_busy")
+AUTO_REASON = "auto"
+REASON_CHOICES = (
+    (AUTO_REASON, "по ситуации"),
+    ("low_rate", "низкая ставка"),
+    ("no_truck", "нет машины"),
+    ("late", "не успеть к погрузке"),
+    ("truck_busy", "машина занята"),
+)
+
+# Поля, которые в прогоне живут в CarrierTuning: их по вечерам может менять дневной агент.
+TUNING_KEYS = (
+    "home_direction_margin",
+    "idle_margin_discount",
+    "chain_surcharge",
+    "round_trip_margin_pct",
+    "concession_step",
+)
+
+ParamValue = float | int | str | bool | None
+
+
+class AlgorithmError(ValueError):
+    """Схема не проходит проверку. Текст — для человека, на русском."""
+
+
+@dataclass(frozen=True, slots=True)
+class ParamSpec:
+    key: str
+    label: str
+    kind: str  # number | integer | choice | flag
+    default: ParamValue
+    unit: str = ""
+    hint: str = ""
+    # None в значении — «как в настройках компании»: число берётся из этого поля политики.
+    inherit: str | None = None
+    minimum: float | None = 0.0
+    positive: bool = False
+    choices: tuple[tuple[str, str], ...] = ()
+    group: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "kind": self.kind,
+            "default": self.default,
+            "unit": self.unit,
+            "hint": self.hint,
+            "inherit": self.inherit,
+            "minimum": self.minimum,
+            "positive": self.positive,
+            "choices": [{"value": value, "label": label} for value, label in self.choices],
+            "group": self.group,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class BlockType:
+    key: str
+    title: str
+    # entry — вход, check — проверка «да / нет», wait — ожидание, answer — ответ экспедитору.
+    group: str
+    hint: str
+    ports: tuple[tuple[str, str], ...] = ()
+    stages: tuple[str, ...] = (ARRIVAL, WINDOW, DEAL)
+    params: tuple[ParamSpec, ...] = ()
+    # Вход: стадия, которую он открывает.
+    opens: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "title": self.title,
+            "group": self.group,
+            "hint": self.hint,
+            "ports": [{"key": key, "label": label} for key, label in self.ports],
+            "stages": list(self.stages),
+            "params": [spec.to_dict() for spec in self.params],
+            "entry": self.opens is not None,
+        }
+
+
+_YES_NO = (("yes", "да"), ("no", "нет"))
+_NEXT = (("next", "далее"),)
+
+BLOCK_LIST: tuple[BlockType, ...] = (
+    BlockType(
+        "start",
+        "Экспедитор назвал ставку",
+        "entry",
+        "Вход: экспедитор прислал опрос со своей ставкой. Отсюда начинается решение.",
+        ports=_NEXT,
+        stages=(ARRIVAL,),
+        opens=ARRIVAL,
+    ),
+    BlockType(
+        "window_closed",
+        "Окно ожидания закрылось",
+        "entry",
+        "Вход: вышел срок блока «Ждать окно». ТК заново решает по каждому собранному опросу, "
+        "начиная с самой дорогой ставки.",
+        ports=_NEXT,
+        stages=(WINDOW,),
+        opens=WINDOW,
+    ),
+    BlockType(
+        "proposal",
+        "Экспедитор предложил сделку",
+        "entry",
+        "Вход: после «Готов» экспедитор предложил сделку. Сюда же решение возвращается, "
+        "когда кончилась пауза ради выгодного диалога или соперник определился.",
+        ports=_NEXT,
+        stages=(DEAL,),
+        opens=DEAL,
+    ),
+    BlockType(
+        "has_trucks",
+        "Есть машины в парке?",
+        "check",
+        "«Да», если у ТК есть хотя бы одна машина.",
+        ports=_YES_NO,
+    ),
+    BlockType(
+        "on_time",
+        "Успевает к погрузке?",
+        "check",
+        "«Да», если хотя бы одна машина встаёт под погрузку до снятия груза и не превышает "
+        "лимит незавершённых рейсов.",
+        ports=_YES_NO,
+    ),
+    BlockType(
+        "not_held",
+        "Машина свободна от своего груза?",
+        "check",
+        "«Да», если среди успевающих машин есть не удержанная под свой груз ТК в городе, "
+        "откуда она поедет.",
+        ports=_YES_NO,
+    ),
+    BlockType(
+        "covers_quote",
+        "Ставка не ниже «Готов от»?",
+        "check",
+        "«Готов от» — меньшая из прямой ставки ближайшей машины и ставки круга. «Нет» — "
+        "ставка экспедитора ниже или назвать ставку нечем: нет доступной машины.",
+        ports=_YES_NO,
+    ),
+    BlockType(
+        "covers_margin",
+        "Покрывает маржу + запас?",
+        "check",
+        "Ставка ≥ себестоимость рейса × (1 + маржа машины + запас). Считается по машине, "
+        "которую ТК назвала бы в ответе.",
+        ports=_YES_NO,
+        params=(
+            ParamSpec(
+                "extra",
+                "Запас к марже машины",
+                "number",
+                5.0,
+                unit="п.",
+                hint="Пункты поверх маржи машины. Меньше запас — чаще мгновенный ответ.",
+                minimum=None,
+            ),
+        ),
+    ),
+    BlockType(
+        "passes_threshold",
+        "Проходит порог или круг?",
+        "check",
+        "«Да», если ставка проходит маржу хотя бы одной доступной машины или собирает с её "
+        "другим рейсом круг. Для ставки круга — если круг ещё собирается.",
+        ports=_YES_NO,
+    ),
+    BlockType(
+        "round_named",
+        "Названа ставка круга?",
+        "check",
+        "«Да», если ставка экспедитора ниже прямой и держится только вместе со вторым плечом.",
+        ports=_YES_NO,
+    ),
+    BlockType(
+        "candidate_taken",
+        "Машину забрала другая сделка?",
+        "check",
+        "«Да», если машину, названную в «Готов», после этого забронировала другая сделка.",
+        ports=_YES_NO,
+        stages=(DEAL,),
+    ),
+    BlockType(
+        "rival_better",
+        "Есть диалог выгоднее?",
+        "check",
+        "«Да», если по каждой подходящей машине у ТК жив более выгодный диалог: соло или пара "
+        "«в круг». После паузы соперником считается только уже подтверждённая перевозка.",
+        ports=_YES_NO,
+        stages=(DEAL,),
+    ),
+    BlockType(
+        "close_round_leg",
+        "Второе плечо круга закрыто?",
+        "check",
+        "ТК заключает сделку по второму плечу круга. «Да» — сделка есть, «нет» — не вышло "
+        "или ставка круга не называлась.",
+        ports=_YES_NO,
+        stages=(DEAL,),
+    ),
+    BlockType(
+        "wait_window",
+        "Ждать окно",
+        "wait",
+        "ТК не отвечает сразу: ждёт случайный срок в этих пределах — вдруг придёт опрос дороже "
+        "или вариант «в круг». Окно одно на ТК; потом решение идёт от входа «Окно ожидания закрылось».",
+        stages=(ARRIVAL,),
+        params=(
+            ParamSpec(
+                "min",
+                "От",
+                "integer",
+                None,
+                unit="мин",
+                inherit="carrier_offer_window_min",
+            ),
+            ParamSpec(
+                "max",
+                "До",
+                "integer",
+                None,
+                unit="мин",
+                inherit="carrier_offer_window_max",
+            ),
+        ),
+    ),
+    BlockType(
+        "stall",
+        "Пауза ради выгодного",
+        "wait",
+        "ТК молчит не дольше этого срока. Решение повторяется от входа «Экспедитор предложил сделку», "
+        "как только соперник определился или срок вышел.",
+        stages=(DEAL,),
+        params=(
+            ParamSpec(
+                "max_min",
+                "Не дольше",
+                "integer",
+                None,
+                unit="мин",
+                inherit="carrier_stall_max_min",
+            ),
+        ),
+    ),
+    BlockType(
+        "ready",
+        "Ответить «Готов»",
+        "answer",
+        "ТК называет машину и время подачи. Машина не бронируется. Дальше ход экспедитора: "
+        "предложение сделки.",
+        stages=(ARRIVAL, WINDOW),
+    ),
+    BlockType(
+        "confirm",
+        "Подтвердить рейс",
+        "answer",
+        "ТК подтверждает перевозку, экспедитор бронирует машину.",
+        stages=(DEAL,),
+    ),
+    BlockType(
+        "decline",
+        "Отказ",
+        "answer",
+        "ТК отказывает и закрывает диалог. К «низкой ставке» прикладывается встречная «Готов от». "
+        "«По ситуации» — причина по фактам: нет машины, не успеть, машина занята или низкая ставка.",
+        params=(
+            ParamSpec(
+                "reason",
+                "Причина",
+                "choice",
+                AUTO_REASON,
+                choices=REASON_CHOICES,
+            ),
+        ),
+    ),
+)
+BLOCKS: dict[str, BlockType] = {block.key: block for block in BLOCK_LIST}
+ENTRY_TYPES = tuple(block.key for block in BLOCK_LIST if block.opens is not None)
+
+
+@dataclass(frozen=True, slots=True)
+class AlgoParams:
+    """Числа компании, общие для всех её решений: маржа машины, торг, свой груз.
+
+    Значения по умолчанию — прежние константы формулы.
+    """
+
+    home_direction_margin: float = 4.0
+    out_direction_margin: float = 12.0
+    pass_direction_margin: float = 10.0
+    idle_margin_discount: float = 1.0
+    idle_step_hours: float = 3.0
+    idle_discount_cap: float = 8.0
+    chain_surcharge: float = 3.0
+    chain_surcharge_cap: float = 9.0
+    margin_min: float = 0.0
+    margin_max: float = 30.0
+    concession_step: float = 0.0
+    round_trip_margin_pct: float = 5.0
+    hold_for_own_cargo: bool = True
+
+    def to_dict(self) -> dict[str, float | bool]:
+        return {spec.name: getattr(self, spec.name) for spec in fields(self)}
+
+    def tuning(self) -> dict[str, float]:
+        return {key: float(getattr(self, key)) for key in TUNING_KEYS}
+
+
+PARAM_SPECS: tuple[ParamSpec, ...] = (
+    ParamSpec(
+        "home_direction_margin",
+        "Рейс домой",
+        "number",
+        4.0,
+        unit="п.",
+        group="Маржа машины: направление",
+        hint="Груз едет в домашний город ТК.",
+        minimum=None,
+    ),
+    ParamSpec(
+        "out_direction_margin",
+        "Выезд из дома",
+        "number",
+        12.0,
+        unit="п.",
+        group="Маржа машины: направление",
+        hint="Погрузка в домашнем городе.",
+    ),
+    ParamSpec(
+        "pass_direction_margin",
+        "Плечо мимо дома",
+        "number",
+        10.0,
+        unit="п.",
+        group="Маржа машины: направление",
+        hint="Ни погрузка, ни выгрузка не в домашнем городе.",
+    ),
+    ParamSpec(
+        "idle_margin_discount",
+        "Скидка за простой",
+        "number",
+        1.0,
+        unit="п.",
+        group="Маржа машины: простой",
+        hint="Столько пунктов снимается за каждый шаг простоя.",
+        minimum=None,
+    ),
+    ParamSpec(
+        "idle_step_hours",
+        "Шаг простоя",
+        "number",
+        3.0,
+        unit="ч",
+        group="Маржа машины: простой",
+        hint="Рабочие часы простоя, за которые даётся одна скидка.",
+        positive=True,
+    ),
+    ParamSpec(
+        "idle_discount_cap",
+        "Потолок скидки",
+        "number",
+        8.0,
+        unit="п.",
+        group="Маржа машины: простой",
+        hint="Больше этого простой маржу не снижает.",
+    ),
+    ParamSpec(
+        "chain_surcharge",
+        "Надбавка за рейс не домой",
+        "number",
+        3.0,
+        unit="п.",
+        group="Маржа машины: цепочка",
+        hint="За каждый рейс вдали от дома в хвосте цепочки машины.",
+        minimum=None,
+    ),
+    ParamSpec(
+        "chain_surcharge_cap",
+        "Потолок надбавки",
+        "number",
+        9.0,
+        unit="п.",
+        group="Маржа машины: цепочка",
+    ),
+    ParamSpec(
+        "margin_min",
+        "Маржа не ниже",
+        "number",
+        0.0,
+        unit="п.",
+        group="Маржа машины: границы",
+        hint="Собранная маржа зажимается в эти границы до шага уступки.",
+    ),
+    ParamSpec(
+        "margin_max",
+        "Маржа не выше",
+        "number",
+        30.0,
+        unit="п.",
+        group="Маржа машины: границы",
+    ),
+    ParamSpec(
+        "concession_step",
+        "Шаг уступки",
+        "number",
+        0.0,
+        unit="п.",
+        group="Торг",
+        hint="Вычитается из маржи машины, когда ТК решает чужой запрос. Свой груз и общий лот его не используют.",
+        minimum=None,
+    ),
+    ParamSpec(
+        "round_trip_margin_pct",
+        "Порог круга",
+        "number",
+        5.0,
+        unit="%",
+        group="Торг",
+        hint="Пара рейсов одной машины берётся, если общая маржа пары строго выше.",
+        minimum=None,
+    ),
+    ParamSpec(
+        "hold_for_own_cargo",
+        "Держать машину под свой груз",
+        "flag",
+        True,
+        group="Свой груз",
+        hint="ТК не отдаёт машину, если в её городе ждёт свой груз ТК, а другой свободной машины там нет.",
+    ),
+)
+_PARAM_SPEC = {spec.key: spec for spec in PARAM_SPECS}
+
+
+@dataclass(frozen=True, slots=True)
+class Node:
+    node_id: str
+    type: str
+    x: float
+    y: float
+    title: str = ""
+    # Проверка: «да» вниз и «нет» вправо. flip меняет выходы местами — только для рисунка.
+    flip: bool = False
+    params: tuple[tuple[str, ParamValue], ...] = ()
+
+    @property
+    def block(self) -> BlockType:
+        return BLOCKS[self.type]
+
+    @property
+    def label(self) -> str:
+        return self.title or self.block.title
+
+    def param(self, key: str) -> ParamValue:
+        for name, value in self.params:
+            if name == key:
+                return value
+        raise KeyError(key)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.node_id,
+            "type": self.type,
+            "x": self.x,
+            "y": self.y,
+        }
+        if self.title:
+            payload["title"] = self.title
+        if self.flip:
+            payload["flip"] = True
+        if self.params:
+            payload["params"] = dict(self.params)
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class Edge:
+    source: str
+    port: str
+    target: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"from": self.source, "port": self.port, "to": self.target}
+
+
+@dataclass(frozen=True, slots=True)
+class Algorithm:
+    params: AlgoParams
+    nodes: tuple[Node, ...]
+    edges: tuple[Edge, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": VERSION,
+            "params": self.params.to_dict(),
+            "nodes": [node.to_dict() for node in self.nodes],
+            "edges": [edge.to_dict() for edge in self.edges],
+        }
+
+    def node(self, node_id: str) -> Node | None:
+        return _index(self)[0].get(node_id)
+
+    def entry(self, block_type: str) -> Node | None:
+        """Вход этого типа. В проверенной схеме он не больше чем один."""
+        return _index(self)[2].get(block_type)
+
+    def follow(self, node: Node, port: str) -> Node | None:
+        """Блок, в который ведёт выход ``port``; None — выход не подключён."""
+        nodes, links, _entries = _index(self)
+        target = links.get((node.node_id, port))
+        return None if target is None else nodes.get(target)
+
+
+@lru_cache(maxsize=64)
+def _index(algorithm: Algorithm) -> tuple[dict[str, Node], dict[tuple[str, str], str], dict[str, Node]]:
+    nodes = {node.node_id: node for node in algorithm.nodes}
+    links = {(edge.source, edge.port): edge.target for edge in algorithm.edges}
+    entries: dict[str, Node] = {}
+    for node in algorithm.nodes:
+        if node.block.opens is not None:
+            entries.setdefault(node.type, node)
+    return nodes, links, entries
+
+
+def parse_algorithm(payload: Any) -> Algorithm:
+    """Разобрать и проверить схему. Ошибка — ``AlgorithmError`` с понятным текстом."""
+    if not isinstance(payload, dict):
+        raise AlgorithmError("Ожидается объект JSON")
+    data = cast(dict[str, Any], payload)
+    unknown = sorted(set(data) - {"version", "params", "nodes", "edges"})
+    if unknown:
+        raise AlgorithmError(f"Неизвестное поле: {unknown[0]}")
+    params = _parse_params(data.get("params", {}))
+    nodes = _parse_nodes(data.get("nodes"))
+    edges = _parse_edges(data.get("edges", []), {node.node_id: node for node in nodes})
+    algorithm = Algorithm(params=params, nodes=nodes, edges=edges)
+    _check_flow(algorithm)
+    return algorithm
+
+
+def _parse_params(raw: Any) -> AlgoParams:
+    if not isinstance(raw, dict):
+        raise AlgorithmError("Параметры ТК: ожидается объект")
+    data = cast(dict[str, Any], raw)
+    unknown = sorted(set(data) - set(_PARAM_SPEC))
+    if unknown:
+        raise AlgorithmError(f"Параметры ТК: неизвестное поле «{unknown[0]}»")
+    values: dict[str, Any] = {}
+    for spec in PARAM_SPECS:
+        if spec.key not in data:
+            continue
+        value = _value(data[spec.key], spec, where="Параметры ТК")
+        if value is None:
+            raise AlgorithmError(f"Параметры ТК: «{spec.label}» — нужно значение")
+        values[spec.key] = value
+    params = AlgoParams(**values)
+    if params.margin_min > params.margin_max:
+        raise AlgorithmError("Параметры ТК: «Маржа не ниже» больше, чем «Маржа не выше»")
+    return params
+
+
+def _parse_nodes(raw: Any) -> tuple[Node, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise AlgorithmError("В схеме нет блоков")
+    if len(raw) > MAX_NODES:
+        raise AlgorithmError(f"Слишком много блоков: больше {MAX_NODES}")
+    nodes: list[Node] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise AlgorithmError("Блок: ожидается объект")
+        data = cast(dict[str, Any], item)
+        unknown = sorted(set(data) - {"id", "type", "x", "y", "title", "flip", "params"})
+        if unknown:
+            raise AlgorithmError(f"Блок: неизвестное поле «{unknown[0]}»")
+        node_id = data.get("id")
+        if not isinstance(node_id, str) or not node_id or len(node_id) > 40:
+            raise AlgorithmError("Блок: нужен короткий текстовый id")
+        if node_id in seen:
+            raise AlgorithmError(f"Два блока с одним id: {node_id}")
+        seen.add(node_id)
+        block = BLOCKS.get(str(data.get("type")))
+        if block is None:
+            raise AlgorithmError(f"Неизвестный тип блока: {data.get('type')}")
+        title = data.get("title", "")
+        if not isinstance(title, str) or len(title) > 80:
+            raise AlgorithmError(f"Блок «{block.title}»: подпись — текст не длиннее 80 знаков")
+        title = " ".join(title.split())
+        flip = data.get("flip", False)
+        if not isinstance(flip, bool):
+            raise AlgorithmError(f"Блок «{title or block.title}»: flip — да или нет")
+        nodes.append(
+            Node(
+                node_id=node_id,
+                type=block.key,
+                x=_coordinate(data.get("x"), title or block.title),
+                y=_coordinate(data.get("y"), title or block.title),
+                title="" if title == block.title else title,
+                flip=flip and len(block.ports) == 2,
+                params=_node_params(block, data.get("params", {}), title or block.title),
+            )
+        )
+    return tuple(nodes)
+
+
+def _node_params(block: BlockType, raw: Any, label: str) -> tuple[tuple[str, ParamValue], ...]:
+    if not isinstance(raw, dict):
+        raise AlgorithmError(f"Блок «{label}»: параметры — объект")
+    data = cast(dict[str, Any], raw)
+    known = {spec.key for spec in block.params}
+    unknown = sorted(set(data) - known)
+    if unknown:
+        raise AlgorithmError(f"Блок «{label}»: неизвестный параметр «{unknown[0]}»")
+    values = tuple(
+        (spec.key, _value(data.get(spec.key, spec.default), spec, where=f"Блок «{label}»"))
+        for spec in block.params
+    )
+    if block.key == "wait_window":
+        low, high = dict(values)["min"], dict(values)["max"]
+        if isinstance(low, int) and isinstance(high, int) and low > high:
+            raise AlgorithmError(f"Блок «{label}»: «от» больше «до»")
+    return values
+
+
+def _value(value: Any, spec: ParamSpec, *, where: str) -> ParamValue:
+    if spec.kind == "flag":
+        if not isinstance(value, bool):
+            raise AlgorithmError(f"{where}: «{spec.label}» — да или нет")
+        return value
+    if spec.kind == "choice":
+        allowed = {choice for choice, _label in spec.choices}
+        if not isinstance(value, str) or value not in allowed:
+            raise AlgorithmError(f"{where}: «{spec.label}» — нет такого варианта")
+        return value
+    if value is None:
+        if spec.inherit is None:
+            raise AlgorithmError(f"{where}: «{spec.label}» — нужно число")
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise AlgorithmError(f"{where}: «{spec.label}» — нужно число")
+    number = float(value)
+    if spec.kind == "integer":
+        if number != math.trunc(number):
+            raise AlgorithmError(f"{where}: «{spec.label}» — нужно целое число")
+        if spec.minimum is not None and number < spec.minimum:
+            raise AlgorithmError(f"{where}: «{spec.label}» — нужно целое число ≥ {spec.minimum:g}")
+        return int(number)
+    if spec.positive and number <= 0:
+        raise AlgorithmError(f"{where}: «{spec.label}» — нужно число больше 0")
+    if spec.minimum is not None and number < spec.minimum:
+        raise AlgorithmError(f"{where}: «{spec.label}» — нужно число ≥ {spec.minimum:g}")
+    return number
+
+
+def _coordinate(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise AlgorithmError(f"Блок «{label}»: нет места на схеме")
+    return float(round(max(-20_000.0, min(20_000.0, float(value)))))
+
+
+def _parse_edges(raw: Any, nodes: dict[str, Node]) -> tuple[Edge, ...]:
+    if not isinstance(raw, list):
+        raise AlgorithmError("Связи: ожидается список")
+    edges: list[Edge] = []
+    used: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise AlgorithmError("Связь: ожидается объект")
+        data = cast(dict[str, Any], item)
+        source = nodes.get(str(data.get("from")))
+        target = nodes.get(str(data.get("to")))
+        if source is None or target is None:
+            raise AlgorithmError("Связь ведёт к блоку, которого нет в схеме")
+        port = data.get("port")
+        labels = dict(source.block.ports)
+        if not isinstance(port, str) or port not in labels:
+            raise AlgorithmError(f"У блока «{source.label}» нет такого выхода")
+        if (source.node_id, port) in used:
+            raise AlgorithmError(f"Выход «{labels[port]}» блока «{source.label}» подключён дважды")
+        if target.block.opens is not None:
+            raise AlgorithmError(f"Во вход «{target.label}» связь вести нельзя: с него решение начинается")
+        used.add((source.node_id, port))
+        edges.append(Edge(source=source.node_id, port=port, target=target.node_id))
+    return tuple(edges)
+
+
+def _check_flow(algorithm: Algorithm) -> None:
+    entries: dict[str, Node] = {}
+    for node in algorithm.nodes:
+        if node.block.opens is None:
+            continue
+        if node.type in entries:
+            raise AlgorithmError(f"Вход «{node.block.title}» должен быть один")
+        entries[node.type] = node
+    if "start" not in entries:
+        raise AlgorithmError(f"В схеме нет входа «{BLOCKS['start'].title}»")
+    reached: set[str] = set()
+    for entry in entries.values():
+        stage = cast(str, entry.block.opens)
+        reached |= _walk(algorithm, entry, stage)
+    kinds = {cast(Node, algorithm.node(node_id)).type for node_id in reached}
+    if "wait_window" in kinds and "window_closed" not in entries:
+        raise AlgorithmError(
+            f"Есть блок «{BLOCKS['wait_window'].title}», но нет входа «{BLOCKS['window_closed'].title}»: "
+            "после окна решать будет нечем"
+        )
+    if "ready" in kinds and "proposal" not in entries:
+        raise AlgorithmError(
+            f"Есть блок «{BLOCKS['ready'].title}», но нет входа «{BLOCKS['proposal'].title}»: "
+            "на предложение сделки ответить будет нечем"
+        )
+
+
+def _walk(algorithm: Algorithm, entry: Node, stage: str) -> set[str]:
+    """Обойти цепочку от входа: стадии блоков, подключённые выходы, отсутствие колец."""
+    done: set[str] = set()
+    path: list[str] = []
+
+    def visit(node: Node) -> None:
+        if node.node_id in path:
+            start = path.index(node.node_id)
+            ring = " → ".join(f"«{cast(Node, algorithm.node(item)).label}»" for item in [*path[start:], node.node_id])
+            raise AlgorithmError(f"Блоки замкнуты в кольцо: {ring}. Решение не должно возвращаться назад")
+        if node.node_id in done:
+            return
+        if stage not in node.block.stages:
+            allowed = " или ".join(STAGE_RU[item] for item in node.block.stages)
+            raise AlgorithmError(
+                f"Блок «{node.label}» стоит {STAGE_RU[stage]}, а работает только {allowed}"
+            )
+        path.append(node.node_id)
+        for port, label in node.block.ports:
+            target = algorithm.follow(node, port)
+            if target is None:
+                raise AlgorithmError(f"У блока «{node.label}» не подключён выход «{label}»")
+            visit(target)
+        path.pop()
+        done.add(node.node_id)
+
+    visit(entry)
+    return done
+
+
+def _node(
+    node_id: str,
+    block: str,
+    x: int,
+    y: int,
+    *,
+    flip: bool = False,
+    **params: ParamValue,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"id": node_id, "type": block, "x": x, "y": y}
+    if flip:
+        payload["flip"] = True
+    if params:
+        payload["params"] = params
+    return payload
+
+
+def default_document() -> dict[str, Any]:
+    """Встроенная схема: тот же порядок шагов, что раньше был зашит в агенте ТК."""
+    nodes = [
+        # Экспедитор назвал ставку.
+        _node("start", "start", 40, 40),
+        _node("quote", "covers_quote", 40, 160),
+        _node("quote_no", "decline", 320, 160, reason=AUTO_REASON),
+        _node("instant", "covers_margin", 40, 280, extra=5.0),
+        _node("wait", "wait_window", 320, 280),
+        _node("ready", "ready", 40, 400),
+        # Окно ожидания закрылось.
+        _node("closed", "window_closed", 40, 560),
+        _node("passes", "passes_threshold", 40, 680),
+        _node("passes_no", "decline", 320, 680, reason=AUTO_REASON),
+        _node("ready_late", "ready", 40, 800),
+        # Экспедитор предложил сделку.
+        _node("proposal", "proposal", 660, 40),
+        _node("round", "round_named", 660, 160, flip=True),
+        _node("leg", "close_round_leg", 940, 160, flip=True),
+        _node("leg_yes", "confirm", 1220, 160),
+        _node("leg_no", "decline", 940, 280, reason="low_rate"),
+        _node("recheck", "passes_threshold", 660, 400),
+        _node("recheck_no", "decline", 940, 400, reason=AUTO_REASON),
+        _node("rival", "rival_better", 660, 520, flip=True),
+        _node("stall", "stall", 940, 520),
+        _node("confirm", "confirm", 660, 640),
+    ]
+    links = [
+        ("start", "next", "quote"),
+        ("quote", "yes", "instant"),
+        ("quote", "no", "quote_no"),
+        ("instant", "yes", "ready"),
+        ("instant", "no", "wait"),
+        ("closed", "next", "passes"),
+        ("passes", "yes", "ready_late"),
+        ("passes", "no", "passes_no"),
+        ("proposal", "next", "round"),
+        ("round", "yes", "leg"),
+        ("round", "no", "recheck"),
+        ("leg", "yes", "leg_yes"),
+        ("leg", "no", "leg_no"),
+        ("recheck", "yes", "rival"),
+        ("recheck", "no", "recheck_no"),
+        ("rival", "yes", "stall"),
+        ("rival", "no", "confirm"),
+    ]
+    return {
+        "version": VERSION,
+        "params": AlgoParams().to_dict(),
+        "nodes": nodes,
+        "edges": [{"from": source, "port": port, "to": target} for source, port, target in links],
+    }
+
+
+DEFAULT_ALGORITHM = parse_algorithm(default_document())
+
+
+def catalog() -> dict[str, Any]:
+    """Палитра для редактора: типы блоков, их выходы и числа, параметры ТК, причины отказа."""
+    return {
+        "blocks": [block.to_dict() for block in BLOCK_LIST],
+        "params": [spec.to_dict() for spec in PARAM_SPECS],
+        "stages": STAGE_RU,
+        "tuning_keys": list(TUNING_KEYS),
+    }

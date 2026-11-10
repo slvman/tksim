@@ -15,8 +15,20 @@ from tksim.agents.daily import DailyParameterAgent, OpenAIParameterClient
 from tksim.labels import label, truck_title
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
-from tksim.scenario import load_scenario
+from tksim.scenario import Scenario, load_scenario
 from tksim.sim.runner import Deal, WorldSim, _money, _when
+from tksim.web.algorithm import (
+    AlgorithmStore,
+    algorithm_payload,
+    apply_algorithm,
+    load_algorithm_overlay,
+    load_store,
+    parse_document,
+    write_store,
+)
+from tksim.web.algorithm import (
+    algorithm_path as default_algorithm_path,
+)
 from tksim.web.company import build_company
 from tksim.web.company_settings import (
     apply_company_patch,
@@ -69,6 +81,7 @@ class LiveSession:
         pulse: DialogPulse | None = None,
         settings_path: Path | None = None,
         company_settings_path: Path | None = None,
+        algorithm_path: Path | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.seed = seed
@@ -76,6 +89,7 @@ class LiveSession:
         self.company_settings_path = (
             Path(company_settings_path) if company_settings_path is not None else default_company_settings_path()
         )
+        self.algorithm_path = Path(algorithm_path) if algorithm_path is not None else default_algorithm_path()
         self._lock = threading.Lock()
         self._world = threading.Lock()
         self._hold_box: _Hold | None = None
@@ -92,6 +106,7 @@ class LiveSession:
         self.system = load_system_settings(scenario, self.settings_path)
         scenario = apply_system_settings(scenario, self.system)
         scenario = load_company_overlay(scenario, self.company_settings_path)
+        scenario = load_algorithm_overlay(scenario, self.algorithm_path)
         self.pulse.window = timedelta(seconds=self.system.sim_hour_seconds)
         self.pulse.day_start = scenario.day_start
         self.pulse.day_end = scenario.day_end
@@ -381,6 +396,67 @@ class LiveSession:
             assert body is not None
             body["fleet_pending"] = [truck_id for truck_id in pending if truck_id.startswith(f"{company_id}-")]
             return body
+
+    def is_carrier(self, company_id: str) -> bool:
+        with self._lock:
+            return any(
+                item.company_id == company_id and item.kind == "carrier" for item in self.engine.scenario.companies
+            )
+
+    def carrier_ids(self) -> list[str]:
+        with self._lock:
+            return [item.company_id for item in self.engine.scenario.companies if item.kind == "carrier"]
+
+    def algorithm(self, company_id: str) -> dict[str, Any]:
+        """Схема ответа ТК на ставку экспедитора, вариант по умолчанию и палитра блоков."""
+        with self._lock:
+            return algorithm_payload(self.engine.scenario, load_store(self.algorithm_path), company_id)
+
+    def update_algorithm(self, company_id: str, payload: Any) -> dict[str, Any]:
+        """Сохранить свой вариант ТК и применить его к живому прогону."""
+        with self._exclusive():
+            algorithm = parse_document(payload)
+            store = load_store(self.algorithm_path)
+            self._use_scenario(apply_algorithm(self.engine.scenario, company_id, algorithm))
+            store.companies[company_id] = algorithm
+            write_store(self.algorithm_path, store)
+            return algorithm_payload(self.engine.scenario, store, company_id)
+
+    def follow_default_algorithm(self, company_id: str) -> dict[str, Any]:
+        """Снять свой вариант ТК: дальше она идёт по варианту по умолчанию."""
+        with self._exclusive():
+            store = load_store(self.algorithm_path)
+            self._use_scenario(apply_algorithm(self.engine.scenario, company_id, store.shared()))
+            store.companies.pop(company_id, None)
+            write_store(self.algorithm_path, store)
+            return algorithm_payload(self.engine.scenario, store, company_id)
+
+    def save_default_algorithm(self, payload: Any, company_id: str | None = None) -> dict[str, Any]:
+        """Записать вариант по умолчанию. Его получают все ТК без своего варианта и ТК ``company_id``."""
+        with self._exclusive():
+            algorithm = parse_document(payload)
+            store = load_store(self.algorithm_path)
+            store.default = algorithm
+            if company_id is not None:
+                store.companies.pop(company_id, None)
+            self._apply_default(store)
+            write_store(self.algorithm_path, store)
+            carriers = [item.company_id for item in self.engine.scenario.companies if item.kind == "carrier"]
+            body = algorithm_payload(self.engine.scenario, store, company_id or carriers[0])
+            body["applied_to"] = [item for item in carriers if item not in store.companies]
+            body["kept_own"] = [item for item in carriers if item in store.companies]
+            return body
+
+    def _apply_default(self, store: AlgorithmStore) -> None:
+        scenario = self.engine.scenario
+        for company in scenario.companies:
+            if company.kind == "carrier" and company.company_id not in store.companies:
+                scenario = apply_algorithm(scenario, company.company_id, store.shared())
+        self._use_scenario(scenario)
+
+    def _use_scenario(self, scenario: Scenario) -> None:
+        self.engine.scenario = scenario
+        self.sim.generator.scenario = scenario
 
     def _company_settings_payload(self, company_id: str) -> dict[str, Any] | None:
         try:

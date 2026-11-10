@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tksim · алгоритм ТК</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/app.css?v=553a">
+  <link rel="stylesheet" href="/static/settings.css?v=s1">
+  <link rel="stylesheet" href="/static/algorithm.css?v=a1">
+</head>
+<body class="algo-page">
+  <header class="top">
+    <a class="brand" href="/">tksim</a>
+    <a class="nav-link" href="/margin">Маржа</a>
+    <a class="nav-link" href="/algorithm" aria-current="page">Алгоритм ТК</a>
+    <a class="nav-link" href="/settings">Настройки</a>
+    <a class="nav-link" href="/settings/companies">Компании</a>
+  </header>
+
+  <div class="algo-bar">
+    <nav class="algo-tabs" id="algo-tabs" aria-label="Транспортные компании"></nav>
+    <span class="set-chip" id="algo-variant" hidden></span>
+    <p class="algo-lead">Как ТК отвечает, когда экспедитор назвал ставку. Сохранённая схема действует на следующие решения текущего прогона.</p>
+    <div class="algo-bar-actions">
+      <label class="algo-copy">Скопировать с
+        <select id="algo-copy" aria-label="Скопировать схему и параметры"></select>
+      </label>
+      <button type="button" class="btn-ghost" id="algo-follow" title="Снять свой вариант: ТК пойдёт по варианту по умолчанию">Применить вариант по умолчанию</button>
+      <button type="button" class="btn-ghost" id="algo-share" title="Записать эту схему и параметры как вариант по умолчанию для всех ТК">Сохранить как вариант по умолчанию</button>
+    </div>
+    <div class="algo-confirm" id="algo-confirm" role="alertdialog" aria-live="polite" hidden>
+      <p id="algo-confirm-text"></p>
+      <button type="button" class="btn-primary" id="algo-confirm-yes">Да</button>
+      <button type="button" class="btn-ghost" id="algo-confirm-no">Отмена</button>
+    </div>
+  </div>
+
+  <div class="algo-shell">
+    <aside class="algo-palette" aria-label="Блоки">
+      <h2>Блоки</h2>
+      <p class="algo-note">Нажмите или перетащите на схему.</p>
+      <div id="algo-palette"></div>
+    </aside>
+
+    <main class="algo-stage" id="algo-stage" tabindex="0" aria-label="Схема алгоритма">
+      <div class="algo-world" id="algo-world">
+        <svg class="algo-edges" id="algo-edges" aria-hidden="true">
+          <defs>
+            <marker id="algo-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1L9 5L1 9z"></path>
+            </marker>
+            <marker id="algo-arrow-on" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1L9 5L1 9z"></path>
+            </marker>
+          </defs>
+          <g id="algo-edge-list"></g>
+          <path id="algo-ghost" class="algo-edge-ghost" hidden></path>
+        </svg>
+        <div id="algo-nodes"></div>
+      </div>
+      <div class="algo-zoom" role="group" aria-label="Масштаб">
+        <button type="button" data-zoom="out" title="Мельче">−</button>
+        <output id="algo-zoom-value">100 %</output>
+        <button type="button" data-zoom="in" title="Крупнее">+</button>
+        <button type="button" data-zoom="fit" title="Показать всю схему">Вся схема</button>
+        <button type="button" data-zoom="undo" title="Отменить действие (Ctrl+Z)">↶</button>
+        <button type="button" data-zoom="redo" title="Вернуть действие (Ctrl+Shift+Z)">↷</button>
+      </div>
+      <p class="algo-help" id="algo-help">Тяните блок, чтобы переставить. Тяните от точки выхода к другому блоку, чтобы связать. Delete удаляет выбранный блок или связь.</p>
+      <ul class="algo-issues" id="algo-issues" aria-live="polite"></ul>
+    </main>
+
+    <aside class="algo-inspector" aria-label="Свойства">
+      <section id="algo-node-panel">
+        <h2>Блок</h2>
+        <div id="algo-node-form"></div>
+      </section>
+      <section>
+        <h2>Параметры ТК</h2>
+        <p class="algo-note">Общие числа этой ТК. Маржу машины используют все её решения: ответ на ставку, запрос цены, свой груз и общий лот.</p>
+        <div id="algo-params"></div>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="algo-save" id="algo-save">
+    <div class="set-bar-info">
+      <span class="set-bar-state" id="algo-state">Изменений нет</span>
+      <span class="set-bar-custom" id="algo-state-note"></span>
+    </div>
+    <p id="algo-message" class="settings-msg" role="status" aria-live="polite"></p>
+    <div class="set-bar-actions">
+      <button type="button" class="btn-ghost" id="algo-revert" title="Вернуть сохранённую схему">Отменить</button>
+      <button type="button" class="btn-primary" id="algo-submit" title="Ctrl+S">Сохранить</button>
+    </div>
+  </footer>
+  <script src="/static/algorithm.js?v=a1"></script>
+</body>
+</html>

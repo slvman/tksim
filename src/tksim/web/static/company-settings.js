@@ -201,6 +201,11 @@ function show(data) {
   open.hidden = false;
   fillCities(data.cities || [], data.home);
   applyKind(data.kind);
+  if (data.kind === "carrier") {
+    for (const link of document.querySelectorAll("a[data-algorithm-link]")) {
+      link.href = `/company/${encodeURIComponent(data.id)}/algorithm`;
+    }
+  }
   if (!navBuilt) {
     page.buildNav(data.id, data.companies || []);
     navBuilt = true;

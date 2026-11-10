@@ -188,6 +188,8 @@ body.settings-page { overflow: hidden; }
 .field-text { min-width: 0; }
 .field-label { display: block; color: var(--text); }
 .field-hint { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.field-hint a { color: var(--link); }
+.field-hint a:hover { color: var(--link-hover); }
 .field-hint code,
 .set-more code { font-size: 11.5px; color: var(--text); }
 .field-tag {
