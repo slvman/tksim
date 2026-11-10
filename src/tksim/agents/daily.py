@@ -619,6 +619,8 @@ def build_prompt(
             del data[key][:count]
             data["omitted"][key] = data["omitted"].get(key, 0) + count
             payload = json.dumps(data, ensure_ascii=False, sort_keys=True)
+    # Константы формулы — числа схемы этой компании: на странице алгоритма их можно менять.
+    formula = sim._company(company_id).flow.params
     return (
         "Ты настраиваешь только пять параметров компании ТК1, чтобы максимизировать её прибыль: "
         "выручка минус себестоимость гружёного пробега минус себестоимость порожнего пробега "
@@ -632,14 +634,17 @@ def build_prompt(
         "Ограничений min/max нет. reasoning объясняет всю логику целиком.\n"
         "Числа:\n"
         "- home_direction_margin — маржа направления домой, пункты;\n"
-        "- idle_margin_discount — скидка маржи за простой, пункты за каждые 3 часа;\n"
+        f"- idle_margin_discount — скидка маржи за простой, пункты за каждые {formula.idle_step_hours:g} часа;\n"
         "- chain_surcharge — надбавка за каждый рейс не домой в хвосте цепочки, пункты;\n"
         "- round_trip_margin_pct — порог общей маржи пары «в круг», проценты, сравнение строгое;\n"
         "- concession_step — шаг уступки в торге, пункты маржи, которые ТК снимает со своего порога при чужом запросе.\n"
-        "Формула маржи машины, пункты: направление − скидка простоя + надбавка цепочки, затем зажим в 0…30. "
-        "Направление: домой = home_direction_margin, выезд из дома = 12, мимо дома = 10. "
-        "Скидка простоя = min(8, часы простоя / 3 × idle_margin_discount). "
-        "Надбавка цепочки = min(9, рейсы не домой × chain_surcharge). "
+        "Формула маржи машины, пункты: направление − скидка простоя + надбавка цепочки, "
+        f"затем зажим в {formula.margin_min:g}…{formula.margin_max:g}. "
+        f"Направление: домой = home_direction_margin, выезд из дома = {formula.out_direction_margin:g}, "
+        f"мимо дома = {formula.pass_direction_margin:g}. "
+        f"Скидка простоя = min({formula.idle_discount_cap:g}, "
+        f"часы простоя / {formula.idle_step_hours:g} × idle_margin_discount). "
+        f"Надбавка цепочки = min({formula.chain_surcharge_cap:g}, рейсы не домой × chain_surcharge). "
         "Чужой запрос и встречная ставка берут эту маржу минус concession_step; шаг уступки не зажимается. "
         "Свой груз и общий лот шаг уступки не используют. "
         "Пара «в круг» проходит, если общая маржа строго больше round_trip_margin_pct. "

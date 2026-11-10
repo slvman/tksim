@@ -1,0 +1,1294 @@
+/* Редактор алгоритма ТК: схема ответа на ставку экспедитора.
+ *
+ * Документ — { params, nodes, edges }, как его отдаёт и принимает /api/companies/<id>/algorithm.
+ * Правила проверки повторяют src/tksim/algorithm.py: сервер проверяет ещё раз при сохранении.
+ * Блок на холсте — 220×72. Выход «вниз» ведёт в верх следующего блока, выход «вправо» — в его левый край.
+ */
+(() => {
+  "use strict";
+
+  const NODE_W = 220;
+  const NODE_H = 72;
+  const GRID = 20;
+  const ZOOM_MIN = 0.3;
+  const ZOOM_MAX = 1.6;
+  const GROUP_RU = { entry: "вход", check: "проверка", wait: "ожидание", answer: "ответ" };
+  const PALETTE_GROUPS = [
+    ["check", "Проверки"],
+    ["wait", "Ожидание"],
+    ["answer", "Ответы"],
+    ["entry", "Входы"],
+  ];
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  const $ = (selector) => document.querySelector(selector);
+  const stage = $("#algo-stage");
+  const world = $("#algo-world");
+  const nodeLayer = $("#algo-nodes");
+  const edgeLayer = $("#algo-edge-list");
+  const ghost = $("#algo-ghost");
+  const help = $("#algo-help");
+  const HELP_TEXT = help.textContent;
+
+  const state = {
+    companyId: "",
+    data: null,
+    blocks: {},
+    doc: null,
+    saved: "",
+    selection: null,
+    view: { x: 40, y: 40, k: 1 },
+    undo: [],
+    redo: [],
+    drag: null,
+    pan: null,
+    link: null,
+    typing: false,
+    report: { errors: [], warnings: [], bad: new Set(), idle: new Set() },
+    confirm: null,
+  };
+
+  /* ---------- Мелочи ---------- */
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function num(value) {
+    return Number(value).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+  }
+
+  function snap(value) {
+    return Math.round(value / GRID) * GRID;
+  }
+
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function block(node) {
+    return state.blocks[node.type];
+  }
+
+  function nodeById(id) {
+    return state.doc.nodes.find((node) => node.id === id) || null;
+  }
+
+  function label(node) {
+    return node.title || block(node).title;
+  }
+
+  function setMessage(text, tone = "") {
+    const message = $("#algo-message");
+    message.textContent = text || "";
+    message.className = `settings-msg${tone ? ` is-${tone}` : ""}`;
+  }
+
+  /* ---------- Документ ---------- */
+
+  /** Полный рабочий вид: у каждого блока все параметры, у ТК все числа. */
+  function normalize(source) {
+    const doc = clone(source);
+    const params = {};
+    for (const spec of state.data.catalog.params) {
+      params[spec.key] = doc.params && doc.params[spec.key] !== undefined ? doc.params[spec.key] : spec.default;
+    }
+    const nodes = (doc.nodes || []).map((node) => {
+      const type = state.blocks[node.type];
+      const values = {};
+      for (const spec of type.params) {
+        values[spec.key] = node.params && node.params[spec.key] !== undefined ? node.params[spec.key] : spec.default;
+      }
+      return {
+        id: node.id,
+        type: node.type,
+        x: node.x,
+        y: node.y,
+        title: node.title || "",
+        flip: Boolean(node.flip),
+        params: values,
+      };
+    });
+    const edges = (doc.edges || []).map((edge) => ({ from: edge.from, port: edge.port, to: edge.to }));
+    return { params, nodes, edges };
+  }
+
+  /** То, что уходит на сервер. Порядок полей постоянный: строка годится для сравнения «изменено / нет». */
+  function serialize(doc) {
+    return {
+      version: 1,
+      params: Object.fromEntries(state.data.catalog.params.map((spec) => [spec.key, doc.params[spec.key]])),
+      nodes: doc.nodes.map((node) => {
+        const out = { id: node.id, type: node.type, x: node.x, y: node.y };
+        const title = node.title.trim();
+        if (title && title !== block(node).title) out.title = title;
+        if (node.flip && block(node).ports.length === 2) out.flip = true;
+        if (block(node).params.length) {
+          out.params = Object.fromEntries(block(node).params.map((spec) => [spec.key, node.params[spec.key]]));
+        }
+        return out;
+      }),
+      edges: doc.edges.map((edge) => ({ from: edge.from, port: edge.port, to: edge.to })),
+    };
+  }
+
+  function isDirty() {
+    return JSON.stringify(serialize(state.doc)) !== state.saved;
+  }
+
+  function remember() {
+    state.undo.push(JSON.stringify(state.doc));
+    if (state.undo.length > 100) state.undo.shift();
+    state.redo = [];
+  }
+
+  /** Одна правка схемы: запомнить прежнее состояние, изменить, перерисовать. */
+  function mutate(change, options = {}) {
+    remember();
+    change();
+    refresh(options);
+  }
+
+  function travel(from, to) {
+    if (!from.length) return;
+    to.push(JSON.stringify(state.doc));
+    state.doc = JSON.parse(from.pop());
+    if (state.selection && state.selection.kind === "node" && !nodeById(state.selection.id)) state.selection = null;
+    if (state.selection && state.selection.kind === "edge" && !findEdge(state.selection.from, state.selection.port)) {
+      state.selection = null;
+    }
+    refresh();
+  }
+
+  function findEdge(from, port) {
+    return state.doc.edges.find((edge) => edge.from === from && edge.port === port) || null;
+  }
+
+  function newId() {
+    let id;
+    do {
+      id = `n${Math.random().toString(36).slice(2, 8)}`;
+    } while (nodeById(id));
+    return id;
+  }
+
+  /* ---------- Проверка схемы (как в src/tksim/algorithm.py) ---------- */
+
+  function numberProblem(value, spec) {
+    if (spec.kind === "flag" || spec.kind === "choice") return null;
+    if (value === null) return spec.inherit ? null : "нужно число";
+    if (typeof value !== "number" || !Number.isFinite(value)) return "нужно число";
+    if (spec.kind === "integer" && !Number.isInteger(value)) return "нужно целое число";
+    if (spec.positive && value <= 0) return "нужно число больше 0";
+    if (spec.minimum !== null && value < spec.minimum) return `нужно число ≥ ${num(spec.minimum)}`;
+    return null;
+  }
+
+  function analyze(doc) {
+    const errors = [];
+    const warnings = [];
+    const bad = new Set();
+    const fail = (text, node) => {
+      errors.push({ text, node: node ? node.id : null });
+      if (node) bad.add(node.id);
+    };
+    const stages = state.data.catalog.stages;
+    const byId = new Map(doc.nodes.map((node) => [node.id, node]));
+    const links = new Map(doc.edges.map((edge) => [`${edge.from}\n${edge.port}`, edge.to]));
+
+    for (const spec of state.data.catalog.params) {
+      const problem = numberProblem(doc.params[spec.key], spec);
+      if (problem) fail(`Параметры ТК: «${spec.label}» — ${problem}`);
+    }
+    if (
+      typeof doc.params.margin_min === "number" &&
+      typeof doc.params.margin_max === "number" &&
+      doc.params.margin_min > doc.params.margin_max
+    ) {
+      fail("Параметры ТК: «Маржа не ниже» больше, чем «Маржа не выше»");
+    }
+    for (const node of doc.nodes) {
+      for (const spec of block(node).params) {
+        const problem = numberProblem(node.params[spec.key], spec);
+        if (problem) fail(`Блок «${label(node)}»: «${spec.label}» — ${problem}`, node);
+      }
+      if (node.type === "wait_window") {
+        const { min, max } = node.params;
+        if (typeof min === "number" && typeof max === "number" && min > max) {
+          fail(`Блок «${label(node)}»: «от» больше «до»`, node);
+        }
+      }
+    }
+
+    const entries = new Map();
+    for (const node of doc.nodes) {
+      if (!block(node).entry) continue;
+      if (entries.has(node.type)) fail(`Вход «${block(node).title}» должен быть один`, node);
+      else entries.set(node.type, node);
+    }
+    if (!entries.has("start")) fail(`В схеме нет входа «${state.blocks.start.title}»`);
+
+    const reached = new Set();
+    for (const entry of entries.values()) {
+      const stageKey = block(entry).stages[0];
+      const done = new Set();
+      const path = [];
+      const visit = (node) => {
+        if (path.includes(node.id)) {
+          const ring = [...path.slice(path.indexOf(node.id)), node.id].map((id) => `«${label(byId.get(id))}»`);
+          fail(`Блоки замкнуты в кольцо: ${ring.join(" → ")}. Решение не должно возвращаться назад`, node);
+          return;
+        }
+        if (done.has(node.id)) return;
+        done.add(node.id);
+        reached.add(node.id);
+        if (!block(node).stages.includes(stageKey)) {
+          const allowed = block(node).stages.map((key) => stages[key]).join(" или ");
+          fail(`Блок «${label(node)}» стоит ${stages[stageKey]}, а работает только ${allowed}`, node);
+          return;
+        }
+        path.push(node.id);
+        for (const port of block(node).ports) {
+          const target = byId.get(links.get(`${node.id}\n${port.key}`));
+          if (!target) fail(`У блока «${label(node)}» не подключён выход «${port.label}»`, node);
+          else visit(target);
+        }
+        path.pop();
+      };
+      visit(entry);
+    }
+    const kinds = new Set([...reached].map((id) => byId.get(id).type));
+    if (kinds.has("wait_window") && !entries.has("window_closed")) {
+      fail(
+        `Есть блок «${state.blocks.wait_window.title}», но нет входа «${state.blocks.window_closed.title}»: после окна решать будет нечем`,
+      );
+    }
+    if (kinds.has("ready") && !entries.has("proposal")) {
+      fail(
+        `Есть блок «${state.blocks.ready.title}», но нет входа «${state.blocks.proposal.title}»: на предложение сделки ответить будет нечем`,
+      );
+    }
+    const idle = new Set(doc.nodes.filter((node) => !reached.has(node.id)).map((node) => node.id));
+    if (idle.size) {
+      const first = doc.nodes.find((node) => idle.has(node.id));
+      warnings.push({
+        text:
+          idle.size === 1
+            ? `Блок «${label(first)}» ни с чем не связан и в решении не участвует`
+            : `Не участвуют в решении: ${idle.size} блоков без входящей связи`,
+        node: first.id,
+      });
+    }
+    return { errors, warnings, bad, idle };
+  }
+
+  /* ---------- Геометрия ---------- */
+
+  function portSide(node, port) {
+    if (port === "next") return "down";
+    return (port === "yes") !== node.flip ? "down" : "right";
+  }
+
+  function outAnchor(node, port) {
+    return portSide(node, port) === "down"
+      ? { x: node.x + NODE_W / 2, y: node.y + NODE_H, side: "down" }
+      : { x: node.x + NODE_W, y: node.y + NODE_H / 2, side: "right" };
+  }
+
+  /** Вход блока: сверху, если связь приходит сверху вниз, иначе слева. */
+  function inAnchor(from, target) {
+    const top = { x: target.x + NODE_W / 2, y: target.y, side: "top" };
+    const left = { x: target.x, y: target.y + NODE_H / 2, side: "left" };
+    if (from.side === "down") return target.y >= from.y + 8 ? top : left;
+    return target.x >= from.x + 8 ? left : top;
+  }
+
+  function curve(from, to) {
+    const reach = (distance) => Math.max(36, Math.min(140, Math.abs(distance) * 0.5));
+    const c1 =
+      from.side === "down"
+        ? { x: from.x, y: from.y + reach(to.y - from.y) }
+        : { x: from.x + reach(to.x - from.x), y: from.y };
+    let c2;
+    if (to.side === "top") c2 = { x: to.x, y: to.y - reach(to.y - from.y) };
+    else if (to.side === "left") c2 = { x: to.x - reach(to.x - from.x), y: to.y };
+    else c2 = { x: to.x, y: to.y };
+    return `M${from.x} ${from.y} C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${to.x} ${to.y}`;
+  }
+
+  function toWorld(event) {
+    const box = stage.getBoundingClientRect();
+    return {
+      x: (event.clientX - box.left - state.view.x) / state.view.k,
+      y: (event.clientY - box.top - state.view.y) / state.view.k,
+    };
+  }
+
+  function applyView() {
+    const { x, y, k } = state.view;
+    world.style.transform = `translate(${x}px, ${y}px) scale(${k})`;
+    stage.style.backgroundPosition = `${x}px ${y}px`;
+    stage.style.backgroundSize = `${GRID * k}px ${GRID * k}px`;
+    $("#algo-zoom-value").textContent = `${Math.round(k * 100)} %`;
+  }
+
+  function zoomAt(factor, point) {
+    const box = stage.getBoundingClientRect();
+    const at = point || { x: box.width / 2, y: box.height / 2 };
+    const k = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, state.view.k * factor));
+    const ratio = k / state.view.k;
+    state.view = { x: at.x - (at.x - state.view.x) * ratio, y: at.y - (at.y - state.view.y) * ratio, k };
+    applyView();
+  }
+
+  function fitView() {
+    const nodes = state.doc.nodes;
+    const box = stage.getBoundingClientRect();
+    if (!nodes.length || !box.width) return;
+    const left = Math.min(...nodes.map((node) => node.x));
+    const top = Math.min(...nodes.map((node) => node.y));
+    const right = Math.max(...nodes.map((node) => node.x + NODE_W));
+    const bottom = Math.max(...nodes.map((node) => node.y + NODE_H));
+    const pad = 44;
+    const k = Math.max(
+      ZOOM_MIN,
+      Math.min(1, (box.width - pad * 2) / (right - left), (box.height - pad * 2 - 30) / (bottom - top)),
+    );
+    state.view = {
+      k,
+      x: (box.width - (right - left) * k) / 2 - left * k,
+      y: Math.max(pad, (box.height - (bottom - top) * k) / 2) - top * k,
+    };
+    applyView();
+  }
+
+  /* ---------- Рисунок ---------- */
+
+  function subtitle(node) {
+    const policy = state.data.policy;
+    const params = node.params;
+    if (node.type === "covers_margin") return `запас ${typeof params.extra === "number" ? num(params.extra) : "?"} п.`;
+    if (node.type === "wait_window") {
+      const low = params.min === null ? policy.carrier_offer_window_min : params.min;
+      const high = params.max === null ? policy.carrier_offer_window_max : params.max;
+      const own = params.min === null && params.max === null ? " · как у компании" : "";
+      return `от ${low} до ${high} мин${own}`;
+    }
+    if (node.type === "stall") {
+      const limit = params.max_min === null ? policy.carrier_stall_max_min : params.max_min;
+      return `не дольше ${limit} мин${params.max_min === null ? " · как у компании" : ""}`;
+    }
+    if (node.type === "decline") {
+      const spec = block(node).params[0];
+      const choice = spec.choices.find((item) => item.value === params.reason);
+      return choice ? choice.label : "";
+    }
+    return node.title ? block(node).title : "";
+  }
+
+  function drawNodes() {
+    nodeLayer.replaceChildren(
+      ...state.doc.nodes.map((node) => {
+        const type = block(node);
+        const box = el("div", "algo-node");
+        box.dataset.id = node.id;
+        box.dataset.group = type.group;
+        box.dataset.type = node.type;
+        box.style.left = `${node.x}px`;
+        box.style.top = `${node.y}px`;
+        box.title = type.hint;
+        if (state.selection && state.selection.kind === "node" && state.selection.id === node.id) {
+          box.classList.add("is-selected");
+        }
+        if (state.report.bad.has(node.id)) box.classList.add("is-error");
+        if (state.report.idle.has(node.id)) box.classList.add("is-idle");
+        box.append(
+          el("div", "algo-node-kind", GROUP_RU[type.group]),
+          el("div", "algo-node-title", label(node)),
+          el("div", "algo-node-sub", subtitle(node)),
+        );
+        for (const port of type.ports) {
+          const dot = el("span", "algo-port", port.key === "next" ? "↓" : port.label);
+          dot.dataset.port = port.key;
+          dot.dataset.side = portSide(node, port.key);
+          dot.setAttribute("role", "button");
+          dot.title = `Выход «${port.label}»: тяните к блоку, чтобы связать`;
+          if (!findEdge(node.id, port.key)) dot.classList.add("is-free");
+          if (state.link && state.link.from === node.id && state.link.port === port.key) dot.classList.add("is-armed");
+          box.append(dot);
+        }
+        return box;
+      }),
+    );
+  }
+
+  function drawEdges() {
+    const groups = [];
+    for (const edge of state.doc.edges) {
+      const source = nodeById(edge.from);
+      const target = nodeById(edge.to);
+      if (!source || !target) continue;
+      const from = outAnchor(source, edge.port);
+      const path = curve(from, inAnchor(from, target));
+      const group = document.createElementNS(SVG_NS, "g");
+      group.setAttribute("class", "algo-edge-group");
+      group.dataset.from = edge.from;
+      group.dataset.port = edge.port;
+      const selected =
+        state.selection &&
+        state.selection.kind === "edge" &&
+        state.selection.from === edge.from &&
+        state.selection.port === edge.port;
+      if (selected) group.classList.add("is-selected");
+      if (state.report.idle.has(edge.from)) group.classList.add("is-dim");
+      const line = document.createElementNS(SVG_NS, "path");
+      line.setAttribute("class", "algo-edge");
+      line.setAttribute("d", path);
+      line.setAttribute("marker-end", `url(#${selected ? "algo-arrow-on" : "algo-arrow"})`);
+      const hit = document.createElementNS(SVG_NS, "path");
+      hit.setAttribute("class", "algo-edge-hit");
+      hit.setAttribute("d", path);
+      group.append(line, hit);
+      groups.push(group);
+    }
+    edgeLayer.replaceChildren(...groups);
+  }
+
+  function drawIssues() {
+    const list = $("#algo-issues");
+    const rows = [
+      ...state.report.errors.map((issue) => ({ ...issue, warn: false })),
+      ...state.report.warnings.map((issue) => ({ ...issue, warn: true })),
+    ];
+    list.replaceChildren(
+      ...rows.slice(0, 8).map((issue) => {
+        const item = el("li");
+        const button = el("button", issue.warn ? "is-warn" : "", issue.text);
+        button.type = "button";
+        if (issue.node) button.addEventListener("click", () => focusNode(issue.node));
+        else button.disabled = true;
+        item.append(button);
+        return item;
+      }),
+    );
+  }
+
+  function drawState() {
+    const dirty = isDirty();
+    const errors = state.report.errors.length;
+    const bar = $("#algo-save");
+    bar.classList.toggle("is-dirty", dirty);
+    $("#algo-state").textContent = dirty ? "Есть несохранённые изменения" : "Изменений нет";
+    $("#algo-state-note").textContent = errors
+      ? `Ошибок в схеме: ${errors} — сохранить нельзя`
+      : state.data.own
+        ? `У ${state.data.name} свой вариант`
+        : `${state.data.name} идёт по варианту по умолчанию`;
+    $("#algo-submit").disabled = !dirty || errors > 0;
+    $("#algo-revert").disabled = !dirty;
+    $("#algo-share").disabled = errors > 0;
+    $("#algo-follow").disabled = !state.data.own;
+    $("#algo-follow").title = state.data.own
+      ? "Снять свой вариант: ТК пойдёт по варианту по умолчанию"
+      : "ТК уже идёт по варианту по умолчанию";
+    for (const button of document.querySelectorAll(".algo-zoom [data-zoom]")) {
+      if (button.dataset.zoom === "undo") button.disabled = !state.undo.length;
+      if (button.dataset.zoom === "redo") button.disabled = !state.redo.length;
+    }
+    for (const chip of document.querySelectorAll(".algo-chip")) {
+      const type = state.blocks[chip.dataset.type];
+      chip.disabled = type.entry && state.doc.nodes.some((node) => node.type === type.key);
+    }
+  }
+
+  function refresh(options = {}) {
+    state.report = analyze(state.doc);
+    drawNodes();
+    drawEdges();
+    drawIssues();
+    drawState();
+    if (options.inspector !== false) drawInspector();
+    if (options.params !== false) drawParams();
+  }
+
+  function focusNode(id) {
+    const node = nodeById(id);
+    if (!node) return;
+    state.selection = { kind: "node", id };
+    const box = stage.getBoundingClientRect();
+    const k = state.view.k;
+    const cx = node.x + NODE_W / 2;
+    const cy = node.y + NODE_H / 2;
+    const visible =
+      cx * k + state.view.x > 60 &&
+      cx * k + state.view.x < box.width - 60 &&
+      cy * k + state.view.y > 60 &&
+      cy * k + state.view.y < box.height - 60;
+    if (!visible) {
+      state.view = { k, x: box.width / 2 - cx * k, y: box.height / 2 - cy * k };
+      applyView();
+    }
+    refresh({ params: false });
+  }
+
+  /* ---------- Палитра и вкладки ---------- */
+
+  function drawPalette() {
+    const holder = $("#algo-palette");
+    holder.replaceChildren();
+    for (const [group, title] of PALETTE_GROUPS) {
+      holder.append(el("p", "algo-group-label", title));
+      for (const type of state.data.catalog.blocks.filter((item) => item.group === group)) {
+        const chip = el("button", "algo-chip", type.title);
+        chip.type = "button";
+        chip.draggable = true;
+        chip.dataset.type = type.key;
+        chip.dataset.group = type.group;
+        chip.title = type.hint;
+        chip.addEventListener("click", () => addBlock(type.key));
+        chip.addEventListener("dragstart", (event) => {
+          event.dataTransfer.setData("text/x-algo-block", type.key);
+          event.dataTransfer.effectAllowed = "copy";
+        });
+        holder.append(chip);
+      }
+    }
+  }
+
+  function drawTabs() {
+    const tabs = $("#algo-tabs");
+    tabs.replaceChildren(
+      ...state.data.carriers.map((carrier) => {
+        const link = el("a");
+        link.href = `/company/${encodeURIComponent(carrier.id)}/algorithm`;
+        if (carrier.id === state.companyId) {
+          link.className = "is-current";
+          link.setAttribute("aria-current", "page");
+        }
+        const swatch = el("span", "sw");
+        swatch.style.background = carrier.color;
+        link.append(swatch, el("span", "", carrier.name), el("small", "", carrier.own ? "свой" : "по умолчанию"));
+        return link;
+      }),
+    );
+    const chip = $("#algo-variant");
+    chip.hidden = false;
+    chip.textContent = state.data.own ? "свой вариант" : "вариант по умолчанию";
+    chip.classList.toggle("is-warn", state.data.own);
+    const copy = $("#algo-copy");
+    copy.replaceChildren(new Option("…", ""));
+    for (const carrier of state.data.carriers) {
+      if (carrier.id !== state.companyId) copy.append(new Option(carrier.name, `carrier:${carrier.id}`));
+    }
+    copy.append(new Option("варианта по умолчанию", "default"), new Option("встроенной схемы", "builtin"));
+    document.title = `tksim · алгоритм ${state.data.name}`;
+  }
+
+  function addBlock(type, at) {
+    const kind = state.blocks[type];
+    if (kind.entry && state.doc.nodes.some((node) => node.type === type)) return;
+    const box = stage.getBoundingClientRect();
+    let x = at ? at.x - NODE_W / 2 : (box.width / 2 - state.view.x) / state.view.k - NODE_W / 2;
+    let y = at ? at.y - NODE_H / 2 : (box.height / 2 - state.view.y) / state.view.k - NODE_H / 2;
+    x = snap(x);
+    y = snap(y);
+    const taken = () =>
+      state.doc.nodes.some((node) => Math.abs(node.x - x) < NODE_W && Math.abs(node.y - y) < NODE_H);
+    while (taken()) {
+      x += GRID * 2;
+      y += GRID * 2;
+    }
+    const id = newId();
+    mutate(() => {
+      state.doc.nodes.push({
+        id,
+        type,
+        x,
+        y,
+        title: "",
+        flip: false,
+        params: Object.fromEntries(kind.params.map((spec) => [spec.key, spec.default])),
+      });
+      state.selection = { kind: "node", id };
+    });
+    setMessage("");
+  }
+
+  function removeSelection() {
+    const selection = state.selection;
+    if (!selection) return;
+    if (selection.kind === "edge") {
+      mutate(() => {
+        state.doc.edges = state.doc.edges.filter(
+          (edge) => !(edge.from === selection.from && edge.port === selection.port),
+        );
+        state.selection = null;
+      });
+      return;
+    }
+    const node = nodeById(selection.id);
+    if (!node || node.type === "start") return;
+    mutate(() => {
+      state.doc.nodes = state.doc.nodes.filter((item) => item.id !== node.id);
+      state.doc.edges = state.doc.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id);
+      state.selection = null;
+    });
+  }
+
+  function connect(from, port, to) {
+    const source = nodeById(from);
+    const target = nodeById(to);
+    if (!source || !target || source === target) return false;
+    if (block(target).entry) {
+      setMessage(`Во вход «${label(target)}» связь вести нельзя: с него решение начинается`, "err");
+      return false;
+    }
+    const current = findEdge(from, port);
+    if (current && current.to === to) return true;
+    mutate(() => {
+      state.doc.edges = state.doc.edges.filter((edge) => !(edge.from === from && edge.port === port));
+      state.doc.edges.push({ from, port, to });
+      state.selection = { kind: "edge", from, port };
+    });
+    setMessage("");
+    return true;
+  }
+
+  /* ---------- Свойства блока ---------- */
+
+  function numberField(spec, value, onChange, inherited) {
+    const field = el("div", "algo-field");
+    const row = el("div", "algo-row");
+    const id = `f-${spec.key}-${Math.random().toString(36).slice(2, 7)}`;
+    const caption = el("label", "", spec.label);
+    caption.htmlFor = id;
+    const wrap = el("span", "unit-input");
+    const input = el("input");
+    input.id = id;
+    input.type = "number";
+    input.step = spec.kind === "integer" ? "1" : "any";
+    if (spec.minimum !== null) input.min = String(spec.minimum);
+    wrap.append(input);
+    if (spec.unit) wrap.append(el("i", "", spec.unit));
+    row.append(caption, wrap);
+    field.append(row);
+    const read = () => {
+      if (input.value.trim() === "") return NaN;
+      return Number(input.value);
+    };
+    const check = (next) => field.classList.toggle("is-invalid", Boolean(numberProblem(next, spec)));
+    input.addEventListener("input", () => {
+      const next = read();
+      check(next);
+      onChange(next);
+    });
+    if (spec.inherit) {
+      const toggle = el("label", "algo-check");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = value === null;
+      toggle.append(box, el("span", "", `как в настройках компании: ${num(inherited)} ${spec.unit}`));
+      const sync = () => {
+        input.disabled = box.checked;
+        wrap.classList.toggle("is-off", box.checked);
+        if (box.checked) {
+          input.value = String(inherited);
+          field.classList.remove("is-invalid");
+        }
+      };
+      box.addEventListener("change", () => {
+        sync();
+        onChange(box.checked ? null : Number(input.value));
+      });
+      input.value = String(value === null ? inherited : value);
+      sync();
+      field.append(toggle);
+    } else {
+      input.value = typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+      check(value);
+    }
+    if (spec.hint) field.append(el("p", "algo-hint", spec.hint));
+    return field;
+  }
+
+  /** Правка из поля ввода: одна запись в истории на всё время, пока курсор в поле. */
+  function typed(change) {
+    if (!state.typing) {
+      remember();
+      state.typing = true;
+    }
+    change();
+    refresh({ inspector: false, params: false });
+  }
+
+  function drawInspector() {
+    const holder = $("#algo-node-form");
+    holder.replaceChildren();
+    const selection = state.selection;
+    if (!selection) {
+      holder.append(el("p", "algo-empty", "Выберите блок или связь на схеме."));
+      return;
+    }
+    if (selection.kind === "edge") {
+      const edge = findEdge(selection.from, selection.port);
+      const source = edge && nodeById(edge.from);
+      const target = edge && nodeById(edge.to);
+      if (!edge || !source || !target) return;
+      const port = block(source).ports.find((item) => item.key === edge.port);
+      holder.append(
+        el("p", "algo-hint is-head", `Связь: «${label(source)}» — выход «${port.label}» → «${label(target)}».`),
+      );
+      const remove = el("button", "btn-ghost algo-danger", "Удалить связь");
+      remove.type = "button";
+      remove.addEventListener("click", removeSelection);
+      const actions = el("div", "algo-actions");
+      actions.append(remove);
+      holder.append(actions);
+      return;
+    }
+    const node = nodeById(selection.id);
+    if (!node) return;
+    const type = block(node);
+
+    const head = el("p", "algo-hint is-head");
+    head.append(el("b", "", `${GROUP_RU[type.group]} · `), type.hint);
+    holder.append(head);
+
+    const titleField = el("div", "algo-field");
+    const titleLabel = el("label", "", "Подпись");
+    const title = el("input");
+    title.type = "text";
+    title.maxLength = 80;
+    title.id = "algo-title";
+    title.placeholder = type.title;
+    title.value = node.title;
+    titleLabel.htmlFor = title.id;
+    title.addEventListener("input", () => typed(() => (node.title = title.value)));
+    titleField.append(titleLabel, title);
+    holder.append(titleField);
+
+    for (const spec of type.params) {
+      if (spec.kind === "choice") {
+        const field = el("div", "algo-field");
+        const caption = el("label", "", spec.label);
+        const select = el("select");
+        select.id = `algo-${spec.key}`;
+        caption.htmlFor = select.id;
+        for (const choice of spec.choices) select.append(new Option(choice.label, choice.value));
+        select.value = node.params[spec.key];
+        select.addEventListener("change", () =>
+          mutate(() => (node.params[spec.key] = select.value), { inspector: false, params: false }),
+        );
+        field.append(caption, select);
+        holder.append(field);
+        continue;
+      }
+      holder.append(
+        numberField(
+          spec,
+          node.params[spec.key],
+          (value) => typed(() => (node.params[spec.key] = value)),
+          spec.inherit ? state.data.policy[spec.inherit] : null,
+        ),
+      );
+    }
+
+    if (type.ports.length) {
+      holder.append(el("p", "algo-group-label", "Выходы"));
+      const list = el("ul", "algo-links");
+      for (const port of type.ports) {
+        const edge = findEdge(node.id, port.key);
+        const target = edge && nodeById(edge.to);
+        const row = el("li");
+        row.append(el("b", "", port.key === "next" ? "далее" : port.label));
+        const where = el("span", target ? "" : "is-free", target ? label(target) : "не подключён");
+        row.append(where);
+        if (edge) {
+          const cut = el("button", "btn-ghost", "×");
+          cut.type = "button";
+          cut.title = "Убрать связь";
+          cut.addEventListener("click", () =>
+            mutate(() => {
+              state.doc.edges = state.doc.edges.filter((item) => item !== edge);
+            }),
+          );
+          row.append(cut);
+        }
+        list.append(row);
+      }
+      holder.append(list);
+    }
+
+    const actions = el("div", "algo-actions");
+    if (type.ports.length === 2) {
+      const flip = el("button", "btn-ghost", node.flip ? "«Да» вправо, «нет» вниз" : "«Да» вниз, «нет» вправо");
+      flip.type = "button";
+      flip.title = "Поменять выходы местами на рисунке. На решение не влияет";
+      flip.addEventListener("click", () => mutate(() => (node.flip = !node.flip)));
+      actions.append(flip);
+    }
+    const remove = el("button", "btn-ghost algo-danger", "Удалить блок");
+    remove.type = "button";
+    remove.disabled = node.type === "start";
+    if (remove.disabled) remove.title = "С этого входа начинается решение: без него схема не работает";
+    remove.addEventListener("click", removeSelection);
+    actions.append(remove);
+    holder.append(actions);
+  }
+
+  /* ---------- Параметры ТК ---------- */
+
+  function drawParams() {
+    const holder = $("#algo-params");
+    holder.replaceChildren();
+    const live = state.data.live_tuning || {};
+    let group = "";
+    for (const spec of state.data.catalog.params) {
+      if (spec.group !== group) {
+        group = spec.group;
+        holder.append(el("p", "algo-group-label", group));
+      }
+      if (spec.kind === "flag") {
+        const field = el("div", "algo-field");
+        const row = el("label", "algo-flag");
+        const box = el("input");
+        box.type = "checkbox";
+        box.checked = Boolean(state.doc.params[spec.key]);
+        box.addEventListener("change", () =>
+          mutate(() => (state.doc.params[spec.key] = box.checked), { inspector: false, params: false }),
+        );
+        row.append(box, el("span", "", spec.label));
+        field.append(row);
+        if (spec.hint) field.append(el("p", "algo-hint", spec.hint));
+        holder.append(field);
+        continue;
+      }
+      const field = numberField(spec, state.doc.params[spec.key], (value) =>
+        typed(() => (state.doc.params[spec.key] = value)),
+      );
+      const now = live[spec.key];
+      if (typeof now === "number" && now !== state.doc.params[spec.key]) {
+        const note = el("p", "algo-hint");
+        note.append("В прогоне сейчас ", el("b", "", num(now)), ": это число меняет дневной агент.");
+        field.append(note);
+      }
+      holder.append(field);
+    }
+  }
+
+  /* ---------- Мышь на холсте ---------- */
+
+  function nodeUnder(event) {
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const box = hit && hit.closest ? hit.closest(".algo-node") : null;
+    return box ? nodeById(box.dataset.id) : null;
+  }
+
+  function markTarget(node) {
+    for (const box of nodeLayer.querySelectorAll(".algo-node.is-target")) box.classList.remove("is-target");
+    if (!node) return;
+    const box = nodeLayer.querySelector(`.algo-node[data-id="${CSS.escape(node.id)}"]`);
+    if (box) box.classList.add("is-target");
+  }
+
+  function stopLink() {
+    state.link = null;
+    ghost.hidden = true;
+    stage.classList.remove("is-linking");
+    help.textContent = HELP_TEXT;
+    help.classList.remove("is-on");
+    markTarget(null);
+  }
+
+  function armLink(from, port) {
+    state.link = { from, port, armed: true };
+    stage.classList.add("is-linking");
+    help.textContent = "Нажмите блок, в который ведёт выход. Esc — отмена.";
+    help.classList.add("is-on");
+    drawNodes();
+  }
+
+  stage.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const target = event.target;
+    if (target.closest(".algo-zoom") || target.closest(".algo-issues")) return;
+    stage.focus({ preventScroll: true });
+    state.typing = false;
+    const port = target.closest(".algo-port");
+    const box = target.closest(".algo-node");
+    if (state.link && state.link.armed) {
+      const { from, port: armed } = state.link;
+      stopLink();
+      if (box && !port) {
+        connect(from, armed, box.dataset.id);
+        refresh();
+        event.preventDefault();
+        return;
+      }
+      refresh({ params: false });
+      if (!port) return;
+    }
+    if (port && box) {
+      state.link = { from: box.dataset.id, port: port.dataset.port, armed: false, moved: false, x: event.clientX, y: event.clientY };
+      stage.setPointerCapture(event.pointerId);
+      stage.classList.add("is-linking");
+      event.preventDefault();
+      return;
+    }
+    if (box) {
+      const node = nodeById(box.dataset.id);
+      const at = toWorld(event);
+      state.selection = { kind: "node", id: node.id };
+      state.drag = { id: node.id, dx: at.x - node.x, dy: at.y - node.y, moved: false, x: event.clientX, y: event.clientY };
+      stage.setPointerCapture(event.pointerId);
+      refresh({ params: false });
+      event.preventDefault();
+      return;
+    }
+    const edge = target.closest(".algo-edge-group");
+    if (edge) {
+      state.selection = { kind: "edge", from: edge.dataset.from, port: edge.dataset.port };
+      refresh({ params: false });
+      return;
+    }
+    if (state.selection) {
+      state.selection = null;
+      refresh({ params: false });
+    }
+    state.pan = { x: event.clientX, y: event.clientY, viewX: state.view.x, viewY: state.view.y };
+    stage.setPointerCapture(event.pointerId);
+    stage.classList.add("is-panning");
+  });
+
+  stage.addEventListener("pointermove", (event) => {
+    if (state.drag) {
+      const drag = state.drag;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 4) return;
+      const node = nodeById(drag.id);
+      if (!node) return;
+      if (!drag.moved) {
+        remember();
+        drag.moved = true;
+      }
+      const at = toWorld(event);
+      node.x = snap(at.x - drag.dx);
+      node.y = snap(at.y - drag.dy);
+      const box = nodeLayer.querySelector(`.algo-node[data-id="${CSS.escape(node.id)}"]`);
+      if (box) {
+        box.style.left = `${node.x}px`;
+        box.style.top = `${node.y}px`;
+      }
+      drawEdges();
+      return;
+    }
+    if (state.link && !state.link.armed) {
+      const link = state.link;
+      if (!link.moved && Math.hypot(event.clientX - link.x, event.clientY - link.y) < 4) return;
+      link.moved = true;
+      const source = nodeById(link.from);
+      if (!source) return;
+      const from = outAnchor(source, link.port);
+      const at = toWorld(event);
+      const over = nodeUnder(event);
+      const valid = over && over.id !== source.id && !block(over).entry ? over : null;
+      const to = valid ? inAnchor(from, valid) : { x: at.x, y: at.y, side: "free" };
+      ghost.setAttribute("d", curve(from, to));
+      ghost.hidden = false;
+      markTarget(valid);
+      return;
+    }
+    if (state.pan) {
+      state.view.x = state.pan.viewX + event.clientX - state.pan.x;
+      state.view.y = state.pan.viewY + event.clientY - state.pan.y;
+      applyView();
+    }
+  });
+
+  function release(event) {
+    if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
+    if (state.drag) {
+      const moved = state.drag.moved;
+      state.drag = null;
+      if (moved) refresh();
+      return;
+    }
+    if (state.link && !state.link.armed) {
+      const link = state.link;
+      if (!link.moved) {
+        armLink(link.from, link.port);
+        return;
+      }
+      const over = event.type === "pointerup" ? nodeUnder(event) : null;
+      stopLink();
+      if (over) connect(link.from, link.port, over.id);
+      refresh();
+      return;
+    }
+    if (state.pan) {
+      state.pan = null;
+      stage.classList.remove("is-panning");
+    }
+  }
+  stage.addEventListener("pointerup", release);
+  stage.addEventListener("pointercancel", release);
+
+  stage.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      const box = stage.getBoundingClientRect();
+      zoomAt(event.deltaY < 0 ? 1.1 : 1 / 1.1, { x: event.clientX - box.left, y: event.clientY - box.top });
+    },
+    { passive: false },
+  );
+
+  stage.addEventListener("dragover", (event) => {
+    if ([...event.dataTransfer.types].includes("text/x-algo-block")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
+  });
+  stage.addEventListener("drop", (event) => {
+    const type = event.dataTransfer.getData("text/x-algo-block");
+    if (!type || !state.blocks[type]) return;
+    event.preventDefault();
+    addBlock(type, toWorld(event));
+  });
+
+  document.querySelector(".algo-zoom").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-zoom]");
+    if (!button) return;
+    const action = button.dataset.zoom;
+    if (action === "in") zoomAt(1.2);
+    else if (action === "out") zoomAt(1 / 1.2);
+    else if (action === "fit") fitView();
+    else if (action === "undo") travel(state.undo, state.redo);
+    else if (action === "redo") travel(state.redo, state.undo);
+  });
+
+  document.addEventListener("focusin", () => {
+    state.typing = false;
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const field = event.target instanceof HTMLElement && event.target.matches("input, select, textarea");
+    const command = event.ctrlKey || event.metaKey;
+    if (command && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      save();
+      return;
+    }
+    if (event.key === "Escape") {
+      if (state.confirm) closeConfirm();
+      else if (state.link) {
+        stopLink();
+        refresh({ params: false });
+      }
+      return;
+    }
+    if (field) return;
+    if (command && event.key.toLowerCase() === "z") {
+      event.preventDefault();
+      if (event.shiftKey) travel(state.redo, state.undo);
+      else travel(state.undo, state.redo);
+      return;
+    }
+    if (command && event.key.toLowerCase() === "y") {
+      event.preventDefault();
+      travel(state.redo, state.undo);
+      return;
+    }
+    if (event.key === "Delete" || event.key === "Backspace") {
+      if (state.selection) {
+        event.preventDefault();
+        removeSelection();
+      }
+      return;
+    }
+    const step = { ArrowLeft: [-GRID, 0], ArrowRight: [GRID, 0], ArrowUp: [0, -GRID], ArrowDown: [0, GRID] }[event.key];
+    if (step && state.selection && state.selection.kind === "node") {
+      const node = nodeById(state.selection.id);
+      if (!node) return;
+      event.preventDefault();
+      mutate(
+        () => {
+          node.x += step[0];
+          node.y += step[1];
+        },
+        { inspector: false, params: false },
+      );
+    }
+  });
+
+  /* ---------- Варианты: сохранить, по умолчанию, копия ---------- */
+
+  function closeConfirm() {
+    state.confirm = null;
+    $("#algo-confirm").hidden = true;
+  }
+
+  function ask(text, action) {
+    state.confirm = action;
+    $("#algo-confirm-text").textContent = text;
+    $("#algo-confirm").hidden = false;
+    $("#algo-confirm-yes").focus();
+  }
+  $("#algo-confirm-no").addEventListener("click", closeConfirm);
+  $("#algo-confirm-yes").addEventListener("click", () => {
+    const action = state.confirm;
+    closeConfirm();
+    if (action) action();
+  });
+
+  async function send(method, url, body) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (_error) {
+      setMessage("Сервер недоступен", "err");
+      return null;
+    }
+    if (!response.ok) {
+      let detail = "Не удалось выполнить запрос";
+      try {
+        const payload = await response.json();
+        if (typeof payload.detail === "string") detail = payload.detail;
+      } catch (_error) {
+        /* ответ без JSON — остаётся общий текст */
+      }
+      setMessage(detail, "err");
+      return null;
+    }
+    return response.json();
+  }
+
+  function show(data, options = {}) {
+    state.data = data;
+    state.companyId = data.id;
+    state.blocks = Object.fromEntries(data.catalog.blocks.map((item) => [item.key, item]));
+    state.doc = normalize(data.algorithm);
+    state.saved = JSON.stringify(serialize(state.doc));
+    state.undo = [];
+    state.redo = [];
+    state.selection = null;
+    state.typing = false;
+    stopLink();
+    drawTabs();
+    drawPalette();
+    if (!options.keepView) fitView();
+    refresh();
+  }
+
+  async function save() {
+    if (!state.data || $("#algo-submit").disabled) return;
+    const url = `/api/companies/${encodeURIComponent(state.companyId)}/algorithm`;
+    const data = await send("POST", url, serialize(state.doc));
+    if (!data) return;
+    show(data, { keepView: true });
+    setMessage(`Сохранено. ${data.name} отвечает по этой схеме со следующего решения.`, "ok");
+  }
+
+  function names(ids) {
+    return ids.map((id) => (state.data.carriers.find((carrier) => carrier.id === id) || { name: id }).name).join(", ");
+  }
+
+  $("#algo-submit").addEventListener("click", save);
+  $("#algo-revert").addEventListener("click", () => {
+    if (!isDirty()) return;
+    mutate(() => {
+      state.doc = normalize(state.data.algorithm);
+      state.selection = null;
+    });
+    setMessage("Возвращена сохранённая схема.", "info");
+  });
+
+  $("#algo-follow").addEventListener("click", () => {
+    ask(
+      `Снять свой вариант ${state.data.name}? Она пойдёт по варианту по умолчанию, несохранённые правки пропадут.`,
+      async () => {
+        const data = await send("DELETE", `/api/companies/${encodeURIComponent(state.companyId)}/algorithm`);
+        if (!data) return;
+        show(data);
+        setMessage(`${data.name} идёт по варианту по умолчанию.`, "ok");
+      },
+    );
+  });
+
+  $("#algo-share").addEventListener("click", () => {
+    if (state.report.errors.length) return;
+    const others = state.data.carriers.filter((carrier) => carrier.id !== state.companyId);
+    const follow = [state.companyId, ...others.filter((carrier) => !carrier.own).map((carrier) => carrier.id)];
+    const keep = others.filter((carrier) => carrier.own).map((carrier) => carrier.id);
+    let text = `Записать эту схему и параметры как вариант по умолчанию? По нему пойдут: ${names(follow)}.`;
+    if (keep.length) text += ` Свой вариант останется у: ${names(keep)}.`;
+    ask(text, async () => {
+      const url = `/api/algorithm/default?company=${encodeURIComponent(state.companyId)}`;
+      const data = await send("POST", url, serialize(state.doc));
+      if (!data) return;
+      show(data, { keepView: true });
+      setMessage(`Вариант по умолчанию сохранён. По нему идут: ${names(data.applied_to)}.`, "ok");
+    });
+  });
+
+  $("#algo-copy").addEventListener("change", async (event) => {
+    const choice = event.target.value;
+    event.target.value = "";
+    if (!choice) return;
+    let source;
+    let from;
+    if (choice === "default") {
+      source = state.data.default;
+      from = "Вариант по умолчанию";
+    } else if (choice === "builtin") {
+      source = state.data.builtin;
+      from = "Встроенная схема";
+    } else {
+      const id = choice.slice("carrier:".length);
+      const data = await send("GET", `/api/companies/${encodeURIComponent(id)}/algorithm`);
+      if (!data) return;
+      source = data.algorithm;
+      from = `Схема и параметры ${data.name}`;
+    }
+    mutate(() => {
+      state.doc = normalize(source);
+      state.selection = null;
+    });
+    fitView();
+    setMessage(
+      isDirty()
+        ? `${from}: скопировано. Сохраните, чтобы применить к ${state.data.name}.`
+        : `${from}: совпадает с текущей схемой ${state.data.name}.`,
+      "info",
+    );
+  });
+
+  window.addEventListener("beforeunload", (event) => {
+    if (state.doc && isDirty()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+  window.addEventListener("resize", applyView);
+
+  /* ---------- Старт ---------- */
+
+  async function start() {
+    const match = location.pathname.match(/^\/company\/(.+)\/algorithm\/?$/);
+    if (!match) {
+      location.replace("/algorithm");
+      return;
+    }
+    const data = await send("GET", `/api/companies/${encodeURIComponent(decodeURIComponent(match[1]))}/algorithm`);
+    if (data) show(data);
+  }
+
+  applyView();
+  start();
+})();

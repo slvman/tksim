@@ -13,9 +13,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -38,6 +39,7 @@ def create_app(
     autostart: bool = True,
     settings_path: Path | None = None,
     company_settings_path: Path | None = None,
+    algorithm_path: Path | None = None,
 ) -> FastAPI:
     path = db_path or Path(tempfile.gettempdir()) / "tksim-live.sqlite"
     session = LiveSession(
@@ -45,6 +47,7 @@ def create_app(
         seed=seed,
         settings_path=settings_path,
         company_settings_path=company_settings_path,
+        algorithm_path=algorithm_path,
     )
 
     @asynccontextmanager
@@ -76,6 +79,7 @@ def create_app(
             or path.startswith("/company/")
             or path.startswith("/settings")
             or path == "/margin"
+            or path == "/algorithm"
         ):
             response.headers["Cache-Control"] = "no-cache"
         return response
@@ -97,6 +101,19 @@ def create_app(
     @app.get("/margin")
     def margin_page() -> FileResponse:
         return FileResponse(STATIC / "margin.html")
+
+    @app.get("/algorithm")
+    def algorithm_index() -> RedirectResponse:
+        carriers = session.carrier_ids()
+        if not carriers:
+            raise HTTPException(status_code=404, detail="carrier not found")
+        return RedirectResponse(f"/company/{quote(carriers[0])}/algorithm", status_code=307)
+
+    @app.get("/company/{company_id}/algorithm")
+    def algorithm_page(company_id: str) -> FileResponse:
+        if not session.is_carrier(company_id):
+            raise HTTPException(status_code=404, detail="carrier not found")
+        return FileResponse(STATIC / "algorithm.html")
 
     @app.get("/company/{company_id}/settings")
     def company_settings_page(company_id: str) -> FileResponse:
@@ -187,6 +204,51 @@ def create_app(
             return await asyncio.to_thread(session.update_company, company_id, payload)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="company not found") from exc
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    async def _json(request: Request) -> Any:
+        try:
+            return await request.json()
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
+
+    def _carrier(company_id: str) -> None:
+        if not session.is_carrier(company_id):
+            raise HTTPException(status_code=404, detail="carrier not found")
+
+    @app.get("/api/companies/{company_id}/algorithm")
+    def read_algorithm(company_id: str) -> dict[str, Any]:
+        _carrier(company_id)
+        try:
+            return session.algorithm(company_id)
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/companies/{company_id}/algorithm")
+    async def write_algorithm(company_id: str, request: Request) -> dict[str, Any]:
+        _carrier(company_id)
+        payload = await _json(request)
+        try:
+            return await asyncio.to_thread(session.update_algorithm, company_id, payload)
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/companies/{company_id}/algorithm")
+    async def follow_default_algorithm(company_id: str) -> dict[str, Any]:
+        _carrier(company_id)
+        try:
+            return await asyncio.to_thread(session.follow_default_algorithm, company_id)
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/algorithm/default")
+    async def write_default_algorithm(request: Request, company: str | None = None) -> dict[str, Any]:
+        if company is not None:
+            _carrier(company)
+        payload = await _json(request)
+        try:
+            return await asyncio.to_thread(session.save_default_algorithm, payload, company)
         except SettingsError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

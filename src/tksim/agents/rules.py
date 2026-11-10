@@ -68,27 +68,47 @@ def cost_rub(average_rub: float, factor: float) -> int:
     return rubles(average_rub * factor)
 
 
-def direction_margin(origin: str, dest: str, home: str, *, home_margin: float = 4.0) -> float:
-    """Направление относительно дома ТК: домой — параметр (по умолчанию 4), выезд из дома 12, плечо мимо дома 10."""
+def direction_margin(
+    origin: str,
+    dest: str,
+    home: str,
+    *,
+    home_margin: float = 4.0,
+    out_margin: float = 12.0,
+    pass_margin: float = 10.0,
+) -> float:
+    """Направление относительно дома ТК: домой — параметр (по умолчанию 4), выезд из дома 12, плечо мимо дома 10.
+
+    Выезд и плечо мимо дома — числа схемы компании (``tksim.algorithm.AlgoParams``).
+    """
     if dest == home and origin != home:
         return home_margin
     if origin == home:
-        return 12.0
-    return 10.0
+        return out_margin
+    return pass_margin
 
 
-def idle_relief(hours: float, *, per_three_hours: float = 1.0) -> float:
-    """Пункты за каждые 3 часа простоя, не больше 8. ``per_three_hours`` по умолчанию 1."""
+def idle_relief(
+    hours: float,
+    *,
+    per_three_hours: float = 1.0,
+    step_hours: float = 3.0,
+    cap: float = 8.0,
+) -> float:
+    """Пункты за каждые 3 часа простоя, не больше 8. ``per_three_hours`` по умолчанию 1.
+
+    Шаг часов и потолок — числа схемы компании; по умолчанию прежние 3 и 8.
+    """
     if hours < 0:
         hours = 0.0
-    return min(8.0, hours / 3.0 * per_three_hours)
+    return min(cap, hours / step_hours * per_three_hours)
 
 
-def chain_margin(away_trips: int, *, per_trip: float = 3.0) -> float:
+def chain_margin(away_trips: int, *, per_trip: float = 3.0, cap: float = 9.0) -> float:
     """Пункты за рейс не домой в хвосте цепочки, не больше 9. ``per_trip`` по умолчанию 3."""
     if away_trips < 0:
         raise ValueError("away trips must be >= 0")
-    return min(9.0, away_trips * per_trip)
+    return min(cap, away_trips * per_trip)
 
 
 def away_tail(destinations: Sequence[str], home: str) -> int:
@@ -108,18 +128,24 @@ def carrier_margin(
     away_trips: int,
     idle_discount: float = 1.0,
     chain_surcharge: float = 3.0,
+    idle_step_hours: float = 3.0,
+    idle_cap: float = 8.0,
+    chain_cap: float = 9.0,
+    margin_min: float = 0.0,
+    margin_max: float = 30.0,
 ) -> float:
     """Маржа в процентных пунктах поверх себестоимости, зажатая в [0, 30].
 
     Скидка простоя и надбавка цепочки — параметры компании. По умолчанию это прежние 1 и 3.
+    Шаг простоя, потолки и границы зажима — числа схемы компании; по умолчанию прежние константы.
     Шаг уступки сюда не входит: его вычитают позже и не зажимают.
     """
     raw = (
         direction
-        - idle_relief(idle_hours, per_three_hours=idle_discount)
-        + chain_margin(away_trips, per_trip=chain_surcharge)
+        - idle_relief(idle_hours, per_three_hours=idle_discount, step_hours=idle_step_hours, cap=idle_cap)
+        + chain_margin(away_trips, per_trip=chain_surcharge, cap=chain_cap)
     )
-    return min(30.0, max(0.0, raw))
+    return min(margin_max, max(margin_min, raw))
 
 
 def passes_margin(rate: float, cost: float, margin: float) -> bool:
