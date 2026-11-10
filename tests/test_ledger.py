@@ -161,20 +161,22 @@ def test_delivery_recognizes_profit_and_stores_sqlite(scenario: Scenario, tmp_pa
         vat_basis="without_vat",
         created_at=now,
     )
-    assert sim.expected_profit("ТК1") == 15_000 - 7_122
+    carrier = next(company for company in scenario.companies if company.company_id == "ТК1")
+    cost = rubles(carrier.cost_rub_per_km * scenario.lane("msk", "vrn").km)
+    assert sim.expected_profit("ТК1") == 15_000 - cost
     assert sim.earned_profit("ТК1") == -20_000
     cargo.state = "delivered"
     sim._recognize_profit(cargo)
     sim._recognize_profit(cargo)  # идемпотентно
-    assert sim.earned_profit("ТК1") == 15_000 - 7_122 - 20_000
+    assert sim.earned_profit("ТК1") == 15_000 - cost - 20_000
     assert sim.expected_profit("ТК1") == 0
     stored = engine.store.ledger(engine.run_id, company_id="ТК1")
     deal = next(row for row in stored if row["cost_kind"] == "run_cost")
     fixed = next(row for row in stored if row["cost_kind"] == "fixed_day")
     assert len(stored) == 2
-    assert deal["profit_rub"] == 15_000 - 7_122
+    assert deal["profit_rub"] == 15_000 - cost
     assert deal["revenue_rub"] == 15_000
-    assert deal["cost_rub"] == 7_122
+    assert deal["cost_rub"] == cost
     assert fixed["profit_rub"] == -20_000
     assert fixed["revenue_rub"] == 0
     assert fixed["cost_rub"] == 20_000

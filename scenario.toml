@@ -1,7 +1,7 @@
 # Сценарий мира tksim.
 # Время симуляции — МСК, смещение +03:00, включая Самару.
 # timezone городов и ati_id компаний пустые (зарезервировано под фазу 4): часы и симуляция от них не зависят.
-# Километры — дуга большого круга × 1,25, кроме двух пар с ручной правкой.
+# Километры — направленные дорожные для грузовика по ATI.SU (trace.ati.su), проверено 2026-11-10; туда и обратно могут различаться.
 # Себестоимость рейса — cost_rub_per_km той ТК, которая везёт, умноженный на километры плеча сценария.
 # Порожний подгон — те же ₽/км × empty_cost_factor.
 # У экспедиторов поля нет. ТК1 — 75 ₽/км, ТК2 — 77 ₽/км, ТК3 — 79 ₽/км.
@@ -231,230 +231,455 @@ home = "kzn"
 cost_rub_per_km = 79
 fixed_cost_rub_per_month = 600000
 
-# Матрица симметричная: в файле каждое направление один раз, загрузчик зеркалит.
-# source = scenario. Две пары поправлены вручную и помечены комментарием (msk–kzn, msk–krd).
+# Каждое направление — отдельная строка: from — откуда, to — куда.
+# Обратное загрузчик не копирует. Числа ATI.SU не усредняются.
 
+# Москва
 
 [[lane]]
 from = "msk"
 to = "nnov"
-km = 497
+km = 435
 source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "kzn"
-km = 820
-source = "scenario" # ручная правка, формула давала 897
+km = 830
+source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "sam"
-km = 1067
+km = 1089
 source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "vrn"
-km = 584
+km = 514
 source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "rnd"
-km = 1198
+km = 1075
 source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "krd"
-km = 1350
-source = "scenario" # ручная правка, формула давала 1495
+km = 1345
+source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "vlg"
-km = 1141
+km = 968
 source = "scenario"
 
 [[lane]]
 from = "msk"
 to = "yar"
-km = 312
+km = 267
 source = "scenario"
 
+# Нижний Новгород
 
-
-
-
-
-
-
+[[lane]]
+from = "nnov"
+to = "msk"
+km = 424
+source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "kzn"
-km = 408
+km = 439
 source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "sam"
-km = 658
+km = 696
 source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "vrn"
-km = 755
+km = 732
 source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "rnd"
-km = 1314
+km = 1294
 source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "krd"
-km = 1628
+km = 1564
 source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "vlg"
-km = 1060
+km = 989
 source = "scenario"
 
 [[lane]]
 from = "nnov"
 to = "yar"
-km = 356
+km = 376
+source = "scenario"
+
+# Казань
+
+[[lane]]
+from = "kzn"
+to = "msk"
+km = 830
+source = "scenario"
+
+[[lane]]
+from = "kzn"
+to = "nnov"
+km = 439
 source = "scenario"
 
 [[lane]]
 from = "kzn"
 to = "sam"
-km = 370
+km = 362
 source = "scenario"
 
 [[lane]]
 from = "kzn"
 to = "vrn"
-km = 996
+km = 1083
 source = "scenario"
 
 [[lane]]
 from = "kzn"
 to = "rnd"
-km = 1439
+km = 1537
 source = "scenario"
 
 [[lane]]
 from = "kzn"
 to = "krd"
-km = 1740
+km = 1804
 source = "scenario"
 
 [[lane]]
 from = "kzn"
 to = "vlg"
-km = 1059
+km = 1042
 source = "scenario"
 
 [[lane]]
 from = "kzn"
 to = "yar"
-km = 748
+km = 773
+source = "scenario"
+
+# Самара
+
+[[lane]]
+from = "sam"
+to = "msk"
+km = 1089
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "nnov"
+km = 700
+source = "scenario"
+
+[[lane]]
+from = "sam"
+to = "kzn"
+km = 362
 source = "scenario"
 
 [[lane]]
 from = "sam"
 to = "vrn"
-km = 947
+km = 944
 source = "scenario"
 
 [[lane]]
 from = "sam"
 to = "rnd"
-km = 1239
+km = 1274
 source = "scenario"
 
 [[lane]]
 from = "sam"
 to = "krd"
-km = 1517
+km = 1544
 source = "scenario"
 
 [[lane]]
 from = "sam"
 to = "vlg"
-km = 792
+km = 807
 source = "scenario"
 
 [[lane]]
 from = "sam"
 to = "yar"
-km = 1013
+km = 1074
+source = "scenario"
+
+# Воронеж
+
+[[lane]]
+from = "vrn"
+to = "msk"
+km = 516
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "nnov"
+km = 732
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "kzn"
+km = 1083
+source = "scenario"
+
+[[lane]]
+from = "vrn"
+to = "sam"
+km = 944
 source = "scenario"
 
 [[lane]]
 from = "vrn"
 to = "rnd"
-km = 617
+km = 566
 source = "scenario"
 
 [[lane]]
 from = "vrn"
 to = "krd"
-km = 921
+km = 836
 source = "scenario"
 
 [[lane]]
 from = "vrn"
 to = "vlg"
-km = 626
+km = 576
 source = "scenario"
 
 [[lane]]
 from = "vrn"
 to = "yar"
-km = 831
+km = 780
+source = "scenario"
+
+# Ростов-на-Дону
+
+[[lane]]
+from = "rnd"
+to = "msk"
+km = 1077
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "nnov"
+km = 1294
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "kzn"
+km = 1537
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "sam"
+km = 1275
+source = "scenario"
+
+[[lane]]
+from = "rnd"
+to = "vrn"
+km = 567
 source = "scenario"
 
 [[lane]]
 from = "rnd"
 to = "krd"
-km = 314
+km = 274
 source = "scenario"
 
 [[lane]]
 from = "rnd"
 to = "vlg"
-km = 492
+km = 474
 source = "scenario"
 
 [[lane]]
 from = "rnd"
 to = "yar"
-km = 1444
+km = 1341
+source = "scenario"
+
+# Краснодар
+
+[[lane]]
+from = "krd"
+to = "msk"
+km = 1345
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "nnov"
+km = 1564
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "kzn"
+km = 1807
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "sam"
+km = 1544
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "vrn"
+km = 836
+source = "scenario"
+
+[[lane]]
+from = "krd"
+to = "rnd"
+km = 276
 source = "scenario"
 
 [[lane]]
 from = "krd"
 to = "vlg"
-km = 733
+km = 709
 source = "scenario"
 
 [[lane]]
 from = "krd"
 to = "yar"
-km = 1752
+km = 1612
+source = "scenario"
+
+# Волгоград
+
+[[lane]]
+from = "vlg"
+to = "msk"
+km = 968
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "nnov"
+km = 989
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "kzn"
+km = 1042
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "sam"
+km = 807
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "vrn"
+km = 577
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "rnd"
+km = 473
+source = "scenario"
+
+[[lane]]
+from = "vlg"
+to = "krd"
+km = 709
 source = "scenario"
 
 [[lane]]
 from = "vlg"
 to = "yar"
-km = 1297
+km = 1234
+source = "scenario"
+
+# Ярославль
+
+[[lane]]
+from = "yar"
+to = "msk"
+km = 268
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "nnov"
+km = 375
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "kzn"
+km = 773
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "sam"
+km = 1074
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "vrn"
+km = 780
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "rnd"
+km = 1341
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "krd"
+km = 1611
+source = "scenario"
+
+[[lane]]
+from = "yar"
+to = "vlg"
+km = 1234
 source = "scenario"

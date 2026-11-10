@@ -153,8 +153,8 @@ def test_between_leg_stays_on_the_next_cargo_and_shows_in_money_and_round(engine
 
     between_km = sim._empty_km("krd", "msk")
     approach_km = sim._empty_km("krd", "rnd")
-    assert between_km == 1350
-    assert approach_km == 314
+    assert between_km == 1345
+    assert approach_km == 276
     assert sim.plans["C-NEXT"].deadhead_km == between_km
     assert sim.plans["C-OUT"].deadhead_km == approach_km
     assert sim.plans["C-NEXT"].origin_city == "krd"
