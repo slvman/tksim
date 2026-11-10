@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
-from tksim.agents.rules import offer_rate
+from tksim.agents.rules import minimum_combined_rate, minimum_rate, offer_rate
 from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -178,3 +178,491 @@ def test_shared_lot_visible_to_a_carrier_still_gets_a_forwarder_ask(engine: Worl
     assert asks
     assert all(offer.forwarder_id == "Эксп2" for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id)
     engine.audit()
+
+
+def _own(now, **overrides):
+    fields = dict(
+        cargo_id="C-OWN",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        price_rub=10_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_000, ceiling_rub=10_000),
+    )
+    fields.update(overrides)
+    price = float(fields["price_rub"])
+    fields["ladder"] = Ladder(average_rub=10_000, step_pct=0, start_rub=price, ceiling_rub=price)
+    return _cargo(now, **fields)
+
+
+def _ask(sim: WorldSim, cargo, offer_id: str = "ask") -> None:
+    sim.add_cargo(cargo)
+    dialog = sim.bus.start(
+        forwarder_id="Эксп1",
+        carrier_id="ТК1",
+        cargo_id=cargo.cargo_id,
+        title=cargo.cargo_id,
+    )
+    assert dialog is not None
+    assert sim._on_ask_price(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "ask_price",
+            "offer_id": offer_id,
+            "cargo_id": cargo.cargo_id,
+            "forwarder_id": "Эксп1",
+            "round": 1,
+        },
+        dialog.conversation_id,
+    )
+
+
+def test_direction_quote_names_the_round_when_it_is_lower(engine: WorldEngine) -> None:
+    """Свой груз уже есть. Круг дешевле порога себестоимости — в ответе круг.
+
+    Казань → Москва от машины в Москве: порожний подгон, обычный порог 18 720 ₽.
+    Свой рейс Москва → Казань за 7 001 ₽ идёт первым и ниже своей себестоимости,
+    запрос — обратное плечо. Минимум круга 14 000 ₽.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(asked)
+    cost_quote = sim._min_rate("ТК1", asked)
+    assert cost_quote == 18_720
+    own = _own(
+        now,
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=7_001.0,
+    )
+    sim.add_cargo(own)
+    round_quote = minimum_combined_rate(7_001, 10_000, 10_000)
+    assert round_quote == 14_000
+    assert round_quote < cost_quote
+
+    _ask(sim, asked)
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == round_quote
+    message = next(
+        item.envelope
+        for item in sim.bus.messages.values()
+        if item.envelope and item.envelope.get("type") == "quote"
+    )
+    assert message["rate_rub"] == round_quote and message["via_round"] is True
+    assert _human(next(item.text for item in sim.bus.messages.values() if item.envelope and item.envelope.get("type") == "quote")) == (
+        "Готов от 14\u00a0000 ₽."
+    )
+
+
+def test_direction_quote_names_the_cost_when_it_is_lower(engine: WorldEngine) -> None:
+    """Круг есть, но он дороже порога себестоимости — в ответе порог.
+
+    Машины в Казани, груз домой в Москву: порожний 0, маржа направления домой 4 %, порог 10 400 ₽.
+    Обратный свой груз по себестоимости даёт минимум круга 11 001 ₽.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    kzn = engine.scenario.city("kzn")
+    for truck in engine.trucks.values():
+        if truck.company_id == "ТК1":
+            truck.city = kzn.sim_code
+            truck.city_id = kzn.city_id
+    now = engine.clock.now
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(asked)
+    trip = sim._trip_cost(asked, "ТК1", 0)
+    assert trip == 10_000
+    cost_quote = minimum_rate(trip, 4)
+    assert cost_quote == 10_400
+    assert sim._min_rate("ТК1", asked) == cost_quote
+    own = _own(now, origin="msk", dest="kzn", origin_city_id=3611, dest_city_id=80, price_rub=10_000.0)
+    sim.add_cargo(own)
+    round_quote = minimum_combined_rate(10_000, 10_000, 10_000)
+    assert round_quote == 11_001
+    assert cost_quote < round_quote
+
+    _ask(sim, asked)
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == cost_quote
+    message = next(
+        item.envelope
+        for item in sim.bus.messages.values()
+        if item.envelope and item.envelope.get("type") == "quote"
+    )
+    assert message["rate_rub"] == cost_quote and message["via_round"] is False
+    assert message["min_rate_rub"] == cost_quote
+
+
+def test_round_rate_books_the_complement_only_when_the_forwarder_proposes(engine: WorldEngine) -> None:
+    """Ставка круга названа. Сделок нет, пока экспедитор не предложит сделку.
+
+    Тогда сначала бронируется свой груз, и только после этого ТК подтверждает эту перевозку.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    own = _own(
+        now,
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=7_001.0,
+    )
+    sim.add_cargo(own)
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(asked)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=asked.cargo_id, title=asked.cargo_id)
+    assert dialog is not None
+    assert sim._on_offer(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": "out",
+            "cargo_id": asked.cargo_id,
+            "forwarder_id": "Эксп1",
+            "rate_rub": 14_000,
+            "round": 1,
+        },
+        dialog.conversation_id,
+    )
+    offer = sim.offers["out"]
+    assert offer.state == "ready" and offer.reason is None
+    assert offer.round_cargo_id == "C-OWN" and offer.round_offer_id is None
+    assert sim.deals == {}
+    assert not any(item.envelope and item.envelope.get("type") == "round_ask" for item in sim.bus.messages.values())
+
+    offer.state = "proposed"
+    assert sim.carrier._on_propose("ТК1", {"offer_id": "out"})
+    assert set(sim.deals) == {"C-OWN", "C-ASK"}
+    assert sim.deals["C-OWN"].kind == "own_fleet"
+    assert sim.deals["C-ASK"].kind == "carriage" and sim.deals["C-ASK"].offer_id == "out"
+    assert sim.deals["C-OWN"].truck_id == sim.deals["C-ASK"].truck_id
+    assert sim.deals["C-OWN"].pair_cargo_id == "C-ASK"
+    assert offer.state == "agreed"
+    assert sim.forwarder._on_deal_confirm("Эксп1", {"offer_id": "out", "truck_id": offer.truck_id})
+    assert offer.state == "confirmed"
+
+
+def test_round_rate_is_refused_when_the_complement_is_gone(engine: WorldEngine) -> None:
+    """Второе плечо уже нельзя взять — отказ, и эта сделка тоже не заключается."""
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    own = _own(
+        now,
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=7_001.0,
+    )
+    sim.add_cargo(own)
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(asked)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=asked.cargo_id, title=asked.cargo_id)
+    assert dialog is not None
+    sim._on_offer(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": "out",
+            "cargo_id": asked.cargo_id,
+            "forwarder_id": "Эксп1",
+            "rate_rub": 14_000,
+            "round": 1,
+        },
+        dialog.conversation_id,
+    )
+    own.state = "expired"
+    offer = sim.offers["out"]
+    offer.state = "proposed"
+    assert sim.carrier._on_propose("ТК1", {"offer_id": "out"})
+    assert offer.state == "declined" and offer.reason == "low_rate"
+    assert sim.deals == {}
+
+
+def test_direction_quote_polls_the_other_offer_and_does_not_book(engine: WorldEngine) -> None:
+    """Чужое предложение переспрашивается без сделки. В ответе меньшая ставка круга."""
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    back = _cargo(
+        now,
+        cargo_id="C-BACK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(back)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=back.cargo_id, title=back.cargo_id)
+    assert dialog is not None
+    sim._on_offer(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": "back",
+            "cargo_id": back.cargo_id,
+            "forwarder_id": "Эксп1",
+            "rate_rub": 14_000,
+            "round": 1,
+        },
+        dialog.conversation_id,
+    )
+    assert sim.offers["back"].state == "declined"
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    _ask(sim, asked)
+    assert sim.offers["ask"].state == "sent"
+    assert sim.deals == {}
+    assert any(item.envelope and item.envelope.get("type") == "round_ask" for item in sim.bus.messages.values())
+    assert not any(item.envelope and item.envelope.get("type") == "quote" for item in sim.bus.messages.values())
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == 7_001
+    assert quote.round_cargo_id == "C-BACK"
+    message = next(
+        item.envelope for item in sim.bus.messages.values() if item.envelope and item.envelope.get("type") == "quote"
+    )
+    assert message["rate_rub"] == 7_001 and message["via_round"] is True
+    assert sim.deals == {}
+
+
+def test_direction_quote_picks_the_leg_with_the_higher_profit_per_km(engine: WorldEngine) -> None:
+    """Из двух обратных плеч берётся большая прибыль на км, даже если другая даёт меньшую ставку."""
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(asked)
+    short = _own(now, cargo_id="C-SHORT", origin="kzn", dest="nnov", origin_city_id=80, dest_city_id=135, price_rub=1)
+    long = _own(now, cargo_id="C-LONG", origin="kzn", dest="msk", origin_city_id=80, dest_city_id=3611, price_rub=1)
+    sim.add_cargo(short)
+    sim.add_cargo(long)
+    short_km = engine.scenario.lane("kzn", "nnov").km
+    long_km = engine.scenario.lane("kzn", "msk").km
+    cost_short = sim._trip_cost(short, "ТК1", 0)
+    cost_long = sim._trip_cost(long, "ТК1", 0)
+    offer_cost = sim._trip_cost(asked, "ТК1", 0)
+    assert cost_short is not None and cost_long is not None and offer_cost == 10_000
+    short.price_rub = float(cost_short + 8 * short_km)
+    long.price_rub = float(cost_long + 5 * long_km)
+    rate_short = minimum_combined_rate(short.price_rub, offer_cost, cost_short)
+    rate_long = minimum_combined_rate(long.price_rub, offer_cost, cost_long)
+    assert (short.price_rub - cost_short) / short_km > (long.price_rub - cost_long) / long_km
+    assert rate_long < rate_short
+
+    _ask(sim, asked)
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == rate_short
+    assert quote.round_cargo_id == "C-SHORT"
+    assert quote.counter_rate_rub != rate_long
+
+
+def _round_asks(sim: WorldSim) -> list[dict]:
+    return [
+        item.envelope
+        for item in sim.bus.messages.values()
+        if item.envelope and item.envelope.get("type") == "round_ask"
+    ]
+
+
+def _offer_remembered(sim: WorldSim, cargo, offer_id: str, rate: float) -> None:
+    dialog = sim.bus.start(
+        forwarder_id="Эксп1",
+        carrier_id="ТК1",
+        cargo_id=cargo.cargo_id,
+        title=cargo.cargo_id,
+    )
+    assert dialog is not None
+    assert sim._on_offer(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": offer_id,
+            "cargo_id": cargo.cargo_id,
+            "forwarder_id": "Эксп1",
+            "rate_rub": rate,
+            "round": 1,
+        },
+        dialog.conversation_id,
+    )
+
+
+def _two_forwarder_complements(engine: WorldEngine) -> tuple[WorldSim, object, int, int]:
+    """Казань → Нижний за 8 ₽/км (ставка круга 7 485) и Казань → Москва за 5 ₽/км (6 901).
+
+    Запрос — Москва → Казань, прямая ставка 11 200. Первое плечо выгоднее на километр.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    short = _cargo(
+        now,
+        cargo_id="C-SHORT",
+        origin="kzn",
+        dest="nnov",
+        origin_city_id=80,
+        dest_city_id=135,
+        price_rub=1,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=1, ceiling_rub=1),
+    )
+    long = _cargo(
+        now,
+        cargo_id="C-LONG",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=1,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=1, ceiling_rub=1),
+    )
+    sim.add_cargo(short)
+    sim.add_cargo(long)
+    short_km = engine.scenario.lane("kzn", "nnov").km
+    long_km = engine.scenario.lane("kzn", "msk").km
+    cost_short = sim._trip_cost(short, "ТК1", 0)
+    cost_long = sim._trip_cost(long, "ТК1", 0)
+    assert cost_short is not None and cost_long is not None
+    rate_short = float(cost_short + 8 * short_km)
+    rate_long = float(cost_long + 5 * long_km)
+    assert (rate_short - cost_short) / short_km > (rate_long - cost_long) / long_km
+    _offer_remembered(sim, short, "short", rate_short)
+    _offer_remembered(sim, long, "long", rate_long)
+    assert sim.offers["short"].state == "declined" and sim.offers["long"].state == "declined"
+    assert _round_asks(sim) == [] and sim.deals == {}
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    offer_cost = sim._trip_cost(asked, "ТК1", 0)
+    assert offer_cost == 10_000
+    quote_short = minimum_combined_rate(rate_short, offer_cost, cost_short)
+    quote_long = minimum_combined_rate(rate_long, offer_cost, cost_long)
+    assert quote_short == 7_485 and quote_long == 6_901 and quote_long < quote_short
+    return sim, asked, quote_short, quote_long
+
+
+def test_rate_poll_asks_only_the_most_profitable_complement(engine: WorldEngine) -> None:
+    """Два чужих плеча. Пока лучшее в силе, спрашивается только оно, и в ставке 7 485, не 6 901."""
+    sim, asked, quote_short, quote_long = _two_forwarder_complements(engine)
+    direct = sim.carrier._direct_rate_detail("ТК1", asked)
+    assert direct is not None and direct["rate_rub"] == 11_200
+    _ask(sim, asked)
+
+    asks = _round_asks(sim)
+    assert [item["cargo_id"] for item in asks] == ["C-SHORT"]
+    assert asks[0]["with_cargo_id"] == "C-ASK"
+    assert sim.offers["ask"].state == "sent" and sim.deals == {}
+    assert not any(item.envelope and item.envelope.get("type") == "quote" for item in sim.bus.messages.values())
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-SHORT"]
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == quote_short == 7_485
+    assert quote.round_cargo_id == "C-SHORT"
+    assert quote.counter_rate_rub != quote_long
+    message = next(
+        item.envelope for item in sim.bus.messages.values() if item.envelope and item.envelope.get("type") == "quote"
+    )
+    assert message["rate_rub"] == 7_485 and message["via_round"] is True
+    assert sim.deals == {}
+    assert not any(
+        item.envelope and item.envelope.get("type") in {"propose_deal", "deal_confirm"}
+        for item in sim.bus.messages.values()
+    )
+
+
+def test_rate_poll_asks_the_next_complement_only_after_the_better_one_is_stale(engine: WorldEngine) -> None:
+    """Лучший груз уже не предлагают. Сначала спрашивают его, и только после «не в силе» — следующий.
+
+    Вторая ставка круга — 6 901. Пока идут вопросы, сделок нет.
+    """
+    sim, asked, _quote_short, quote_long = _two_forwarder_complements(engine)
+    sim.offers["short"].state = "released"
+    _ask(sim, asked)
+
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-SHORT"]
+    assert sim.offers["ask"].state == "sent" and sim.deals == {}
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-SHORT", "C-LONG"]
+    answers = [
+        item.envelope
+        for item in sim.bus.messages.values()
+        if item.envelope and item.envelope.get("type") == "round_answer"
+    ]
+    assert len(answers) == 1 and answers[0]["valid"] is False and answers[0]["cargo_id"] == "C-SHORT"
+    assert sim.offers["ask"].state == "sent"
+    assert not any(item.envelope and item.envelope.get("type") == "quote" for item in sim.bus.messages.values())
+    assert sim.deals == {}
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-SHORT", "C-LONG"]
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == quote_long == 6_901
+    assert quote.round_cargo_id == "C-LONG"
+    assert sim.deals == {}
+    assert not any(
+        item.envelope and item.envelope.get("type") in {"propose_deal", "deal_confirm"}
+        for item in sim.bus.messages.values()
+    )
