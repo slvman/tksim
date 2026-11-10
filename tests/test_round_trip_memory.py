@@ -603,3 +603,64 @@ def test_offer_short_of_the_own_round_is_still_refused_without_a_same_tick_ask(e
     decline = _envelopes(sim, "decline")
     assert len(decline) == 1 and decline[0]["via_round"] is True and decline[0]["min_rate_rub"] == 14_000
     assert _envelopes(sim, "round_ask") == []
+
+
+def test_eight_legs_ask_the_remembered_cargo_once(engine: WorldEngine) -> None:
+    """Пять своих и три общих плеча на один запомненный груз — один вопрос и один ответ.
+
+    В одном проходе ``_own_and_shared`` спрашивает первое подходящее своё плечо.
+    Остальные ждут этот ответ и не шлют тот же ``round_ask``. После ответа пара
+    закрывается этим плечом, ставка не выдумывается.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now, cargo_id="C-0721"), "O-C-0721", "ТК1", CLEARS)
+    own_ids = ("C-0625", "C-0646", "C-0674", "C-0687", "C-0718")
+    shared_ids = ("C-0711", "C-0722", "C-0739")
+    for cargo_id in own_ids:
+        sim.add_cargo(
+            _flat(
+                now,
+                cargo_id=cargo_id,
+                owner_company_id="ТК1",
+                visibility=("ТК1",),
+                price_rub=CLEARS,
+            )
+        )
+    for cargo_id in shared_ids:
+        sim.add_cargo(
+            _flat(
+                now,
+                cargo_id=cargo_id,
+                owner_company_id=None,
+                visibility=("ТК1", "ТК2", "ТК3"),
+                shared=True,
+                channel="shared",
+                price_rub=CLEARS,
+            )
+        )
+
+    assert sim._own_and_shared()
+
+    asks = _envelopes(sim, "round_ask")
+    assert len(asks) == 1
+    assert asks[0]["cargo_id"] == "C-0721"
+    assert asks[0]["with_cargo_id"] == "C-0625"
+    assert asks[0]["offer_id"] == "O-C-0721"
+    assert sim.deals == {}
+
+    _answer(sim)
+
+    answers = _envelopes(sim, "round_answer")
+    assert len(answers) == 1
+    assert answers[0]["valid"] is True and answers[0]["rate_rub"] == CLEARS
+    assert answers[0]["cargo_id"] == "C-0721"
+    assert set(sim.deals) == {"C-0625", "C-0721"}
+    assert sim.deals["C-0625"].truck_id == sim.deals["C-0721"].truck_id
+    assert sim.deals["C-0625"].pair_cargo_id == "C-0721"
+    assert sim.deals["C-0721"].carrier_rate_rub == CLEARS
+
+    sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert len(_envelopes(sim, "round_answer")) == 1
+    assert set(sim.deals) == {"C-0625", "C-0721"}
