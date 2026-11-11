@@ -1,4 +1,4 @@
-"""План рейса: порожний подгон, мгновенная погрузка, путь по рабочим часам, мгновенная выгрузка."""
+"""План рейса: порожний подгон, стоянка на погрузке, путь по рабочим часам, стоянка на выгрузке."""
 
 from __future__ import annotations
 
@@ -48,13 +48,15 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
     arrive_pickup = arrive_at(scenario, free_at, location, cargo.origin)
     if arrive_pickup > deadline:
         return None
-    # Погрузка и выгрузка мгновенны: целиком в любой момент рабочего дня до 18:00, без окна.
+    # Одна длительность — стоянка на погрузке и отдельно такая же на выгрузке.
+    # Полный рейс добавляет её дважды. Ноль часов оставляет стоянку мгновенной. Окна нет:
+    # встать под погрузку можно в любой момент рабочего дня до снятия груза.
     load_start = max(arrive_pickup, engine.clock.now)
     if load_start > deadline:
         return None
-    load_end = load_start
+    load_end = _dwell_end(scenario, load_start)
     arrive_dest = arrive_at(scenario, load_end, cargo.origin, cargo.dest)
-    unload_end = arrive_dest
+    unload_end = _dwell_end(scenario, arrive_dest)
     if location == cargo.origin:
         depart_at = load_start
     else:
@@ -77,9 +79,22 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
     )
 
 
+def _dwell_end(scenario, start: datetime) -> datetime:
+    """Конец стоянки: load_unload_hours рабочих часов. Ноль секунд оставляет момент."""
+    return add_work(
+        start,
+        scenario.load_unload_hours * 3600,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
+    )
+
+
 def _free_slot(engine: WorldEngine, truck: TruckRuntime) -> tuple[str, datetime] | None:
     now = engine.clock.now
-    if sum(1 for binding in truck.bindings if binding.end > now) >= engine.scenario.find_company(truck.company_id).policy.max_open_trips:
+    if (
+        sum(1 for binding in truck.bindings if binding.end > now)
+        >= engine.scenario.find_company(truck.company_id).policy.max_open_trips
+    ):
         return None
     if not truck.bindings:
         return truck.city, now

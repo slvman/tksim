@@ -434,8 +434,10 @@ function cardDealText(card) {
 
 function cardTripText(trip) {
   const km = `${money(trip.loaded_km)} км${trip.deadhead_km ? ` + ${money(trip.deadhead_km)} км порожний` : ""}`;
-  // Погрузка и выгрузка мгновенны: прибытие и есть выгрузка.
-  return [trip.truck_id, km, `выезд ${when(trip.depart_at)}`, `прибытие ${when(trip.arrive_dest)}`].join(" · ");
+  const bits = [trip.truck_id, km, `выезд ${when(trip.depart_at)}`, `прибытие ${when(trip.arrive_dest)}`];
+  // Конец рейса — конец стоянки на выгрузке, не момент приезда.
+  if (trip.unload_end && trip.unload_end !== trip.arrive_dest) bits.push(`выгрузка до ${when(trip.unload_end)}`);
+  return bits.join(" · ");
 }
 
 /** Сделка ведёт на карточку груза, рейс — на карточку рейса. id рейса = cargo_id. */

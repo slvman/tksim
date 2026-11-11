@@ -152,7 +152,7 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
     if missing:
         raise SettingsError(f"Нет поля «{missing[0]}»")
     if kind != "carrier" and ("cost_rub_per_km" in data or "fleet_size" in data):
-        raise SettingsError("У экспедитора нет себестоимости километра и парка")
+        raise SettingsError("У экспедитора нет себестоимости гружёного рейса и парка")
     home = data["home"]
     if not isinstance(home, str) or home not in cities:
         raise SettingsError("Домашний город: нет такого города в сценарии")
@@ -191,7 +191,9 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         carrier_stall_floor_real_s=_int(
             data["carrier_stall_floor_real_s"], "Пол паузы ради выгодного", minimum=0
         ),
-        cost_rub_per_km=None if kind != "carrier" else _float(data["cost_rub_per_km"], "Себестоимость, ₽/км", positive=True),
+        cost_rub_per_km=None
+        if kind != "carrier"
+        else _float(data["cost_rub_per_km"], "Себестоимость гружёного рейса, ₽/км", positive=True),
         fleet_size=None if kind != "carrier" else _int(data["fleet_size"], "Машин в парке", minimum=1),
     )
 
@@ -206,9 +208,9 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
     except KeyError as exc:
         raise SettingsError("Нет такой компании") from exc
     if current.kind == "carrier" and (patch.cost_rub_per_km is None or patch.fleet_size is None):
-        raise SettingsError("У ТК нужны себестоимость километра и число машин")
+        raise SettingsError("У ТК нужны себестоимость гружёного рейса и число машин")
     if current.kind != "carrier" and (patch.cost_rub_per_km is not None or patch.fleet_size is not None):
-        raise SettingsError("У экспедитора нет себестоимости километра и парка")
+        raise SettingsError("У экспедитора нет себестоимости гружёного рейса и парка")
     city = scenario.city(patch.home)
     companies = []
     for company in scenario.companies:

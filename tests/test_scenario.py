@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from tksim.scenario import Scenario, load_scenario
 
 # Дорожные километры ATI.SU (trace.ati.su), проверено 2026-11-10. Ключ — (откуда, куда).
@@ -165,7 +167,9 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert scenario.speed_kmh == 70
     assert not hasattr(scenario, "load_hours")
     assert not hasattr(scenario, "unload_hours")
-    assert scenario.empty_cost_factor == 0.8
+    assert scenario.load_unload_hours == 2
+    # Фикстура тестов логики держит порожний как 0,80 от логической ₽/км, уже абсолютом.
+    assert scenario.empty_cost_rub_per_km == pytest.approx(0.8 * 10_000 / 830)
     assert scenario.flags.subcontract is False
     assert scenario.flags.reposition_empty is False
     policy = scenario.policy

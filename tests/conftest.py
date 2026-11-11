@@ -40,15 +40,25 @@ def pytest_runtest_call(item: pytest.Item):
 # Логические тесты держат цену груза около 10 000 ₽ на Москве—Казани (830 км в обе стороны).
 # Боевые 75/77/79 ₽/км туда не подставляются: иначе порог уезжает к ~68 000 ₽.
 LOGIC_RUB_PER_KM = 10_000 / 830
+# Прежняя доля 0,80 от этой ₽/км, уже абсолютными рублями: экономика тестов не прыгает на боевые 60.
+LOGIC_EMPTY_RUB_PER_KM = 0.8 * LOGIC_RUB_PER_KM
 
 
 def home_start(scenario: Scenario) -> Scenario:
-    """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽."""
+    """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽.
+
+    Порожний километр — те же 80 % логической ставки, но уже абсолютными ₽/км.
+    """
     companies = tuple(
         replace(company, cost_rub_per_km=LOGIC_RUB_PER_KM) if company.kind == "carrier" else company
         for company in scenario.companies
     )
-    return replace(scenario, policy=replace(scenario.policy, start_trucks="home"), companies=companies)
+    return replace(
+        scenario,
+        policy=replace(scenario.policy, start_trucks="home"),
+        companies=companies,
+        empty_cost_rub_per_km=LOGIC_EMPTY_RUB_PER_KM,
+    )
 
 
 @pytest.fixture(scope="session")

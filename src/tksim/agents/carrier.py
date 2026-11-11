@@ -1545,7 +1545,8 @@ class CarrierAgent:
             scenario.policy,
             scenario.day_start,
             scenario.day_end,
-            scenario.empty_cost_factor,
+            scenario.empty_cost_rub_per_km,
+            scenario.load_unload_hours,
             now.date(),
             fleet,
         )

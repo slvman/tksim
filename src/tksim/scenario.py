@@ -186,7 +186,10 @@ class Scenario:
     day_end: time
     dialog_cutoff_min: int
     speed_kmh: int
-    empty_cost_factor: float
+    # Рабочие часы стоянки на погрузке и отдельно столько же на выгрузке. 0 — мгновенно.
+    load_unload_hours: float
+    # Абсолютные ₽/км порожнего пробега, одна ставка на все ТК.
+    empty_cost_rub_per_km: float
 
     def city(self, sim_code: str) -> City:
         for city in self.cities:
@@ -291,7 +294,10 @@ def load_scenario(path: Path | None = None) -> Scenario:
         day_end=day_end,
         dialog_cutoff_min=dialog_cutoff_min,
         speed_kmh=_speed_kmh(raw),
-        empty_cost_factor=_non_negative_float(raw["movement"]["empty_cost_factor"], "movement.empty_cost_factor"),
+        load_unload_hours=_non_negative_float(raw["movement"]["load_unload_hours"], "movement.load_unload_hours"),
+        empty_cost_rub_per_km=_non_negative_float(
+            raw["movement"]["empty_cost_rub_per_km"], "movement.empty_cost_rub_per_km"
+        ),
     )
 
 

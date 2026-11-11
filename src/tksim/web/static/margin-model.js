@@ -123,9 +123,9 @@
     return rubles(costPerKm * km);
   }
 
-  function emptyCost(costPerKm, factor, deadheadKm) {
+  function emptyCost(rubPerKm, deadheadKm) {
     if (deadheadKm <= 0) return 0;
-    return rubles(costPerKm * factor * deadheadKm);
+    return rubles(rubPerKm * deadheadKm);
   }
 
   /* --- время: рабочие часы с момента появления груза --- */
@@ -182,7 +182,7 @@
 
   /* Один груз, одна ТК, одна машина. Время — рабочие часы с появления груза.
    *
-   * input: avg, km, deadheadKm, costPerKm, emptyFactor, origin, dest, home, tuning,
+   * input: avg, km, deadheadKm, costPerKm, emptyRubPerKm, origin, dest, home, tuning,
    *   idle0, awayTrips, stepPct, ladderStepHours, channel ("forwarder" | "own"),
    *   policy {margin_pct, margin_floor_pct, margin_cut_after_min, margin_cut_points, next_round_hours},
    *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, speedKmh,
@@ -193,16 +193,16 @@
    * Груз снимается в момент horizon: _refresh ставит expired при now >= expire_at раньше,
    * чем агенты бронируют, поэтому сделка возможна только строго до этого момента.
    *
-   * Окна погрузки нет: погрузка и выгрузка мгновенны, а погрузить груз можно до снятия
-   * (expire_days рабочих суток от появления). Машина успевает, если порожний подгон с момента
-   * сделки доезжает к этому сроку (planner.plan_trip).
+   * Окна погрузки нет: погрузить груз можно до снятия (expire_days рабочих суток от появления).
+   * Стоянка load_unload_hours идёт после приезда и в срок снятия не входит: машина успевает,
+   * если порожний подгон с момента сделки доезжает к этому сроку (planner.plan_trip).
    */
   function simulate(input) {
     const clock = makeClock(input);
     const dayHours = clock.dayHours;
     const horizon = input.expireDays * dayHours;
     const loaded = loadedCost(input.costPerKm, input.km);
-    const empty = emptyCost(input.costPerKm, input.emptyFactor, input.deadheadKm);
+    const empty = emptyCost(input.emptyRubPerKm, input.deadheadKm);
     const cost = loaded + empty;
     const speed = Number(input.speedKmh);
     const kmh = Number.isFinite(speed) && speed > 0 ? speed : 70;

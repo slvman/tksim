@@ -291,7 +291,7 @@ function tripStageBar(trips) {
     const tip = `<b>${name}</b>: ${count} (${pctText((100 * count) / (total || 1))})`;
     return `<i style="flex:${count} 0 0;background:${fill}" data-tip="${esc(tip)}"></i>`;
   }).join("");
-  // Погрузка и выгрузка мгновенны: «ждёт погрузки», «погрузка», «выгрузка» в легенде — только если такие рейсы есть.
+  // «ждёт погрузки», «погрузка», «выгрузка» в легенде — только если такие рейсы есть.
   const always = new Set(["not_departed", "deadhead", "loaded", "delivered"]);
   const legend = TRIP_STAGE_BAR.filter(([key]) => always.has(key) || stages[key])
     .map(([key, name, fill]) => `<span class="${stages[key] ? "" : "is-zero"}"><i class="sw" style="background:${fill}"></i>${name} <b>${stages[key] || 0}</b></span>`)

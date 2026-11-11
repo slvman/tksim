@@ -65,11 +65,12 @@ function summarizeDay() {
 
 function summarizeMove() {
   const speed = numberAt(form, "movement.speed_kmh");
-  const empty = numberAt(form, "movement.empty_cost_factor");
+  const dwell = numberAt(form, "movement.load_unload_hours");
+  const empty = numberAt(form, "movement.empty_cost_rub_per_km");
   setSum("#sum-move", [
     speed != null && speed > 0 ? ["", `${number(speed, 0)} км/ч`, " в рабочие часы"] : null,
-    "погрузка и выгрузка мгновенны",
-    empty != null ? ["порожний км — ", `${number(empty * 100, 1)} %`, " ₽/км ТК"] : null,
+    dwell != null ? ["погрузка и выгрузка по ", `${number(dwell)} ч`] : null,
+    empty != null ? ["порожний ", `${number(empty)} ₽/км`] : null,
   ]);
 }
 

@@ -50,7 +50,7 @@ def test_settings_wait_does_not_block_health_or_snapshots(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "1e309"])
 @pytest.mark.parametrize(
-    "field", ["cost_rub_per_km", "margin_pct", "cancel_rating_penalty", "empty_cost_factor", "carrier_per_day"]
+    "field", ["cost_rub_per_km", "margin_pct", "cancel_rating_penalty", "empty_cost_rub_per_km", "carrier_per_day"]
 )
 def test_nonfinite_json_rejected_without_mutating_file_or_world(tmp_path, field, bad):
     app = _app(tmp_path)
@@ -62,7 +62,7 @@ def test_nonfinite_json_rejected_without_mutating_file_or_world(tmp_path, field,
         setting_file = tmp_path / ("companies.json" if company else "system.json")
         before = setting_file.read_bytes()
         scenario = app.state.session.engine.scenario
-        target = body if company else body["movement" if field == "empty_cost_factor" else "cargo"]
+        target = body if company else body["movement" if field == "empty_cost_rub_per_km" else "cargo"]
         target[field] = "BAD_NUMBER"
         raw = json.dumps(body).replace('"BAD_NUMBER"', bad)
         response = client.post(path, content=raw, headers={"content-type": "application/json"})
@@ -75,7 +75,7 @@ def test_nonfinite_json_rejected_without_mutating_file_or_world(tmp_path, field,
 
 @pytest.mark.parametrize("bad", ["nan", "inf", "-inf"])
 @pytest.mark.parametrize(
-    "setting", ["cost_rub_per_km = 75", "empty_cost_factor = 0.80", "carrier_per_day = 2.0", "margin_pct = 15"]
+    "setting", ["cost_rub_per_km = 75", "empty_cost_rub_per_km = 60", "carrier_per_day = 2.0", "margin_pct = 15"]
 )
 def test_nonfinite_scenario_is_rejected(tmp_path, setting, bad):
     source = scenario_path().read_text()
