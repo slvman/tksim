@@ -86,6 +86,53 @@ def test_fixed_reference_absent_when_costs_differ(scenario: Scenario, tmp_path: 
     assert stats["fixed_ref_rub"] is None
 
 
+@pytest.mark.parametrize("before,after", [(600_000, 0), (600_000, 900_000), (0, 600_000)])
+def test_fixed_reference_preserves_posted_days(engine: WorldEngine, before: int, after: int) -> None:
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(replace(company, fixed_cost_rub_per_month=before) for company in engine.scenario.companies),
+    )
+    sim = _sim(engine)
+    start = engine.clock.start.astimezone(MSK)
+    opening = -daily_fixed_rub(before, start.year, start.month)
+    assert build_stats(sim, engine.clock.now)["fixed_ref_rub"] == [opening]
+
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(replace(company, fixed_cost_rub_per_month=after) for company in engine.scenario.companies),
+    )
+    assert build_stats(sim, engine.clock.now)["fixed_ref_rub"] == [opening]
+    engine.advance_to(start + timedelta(days=1))
+    today = engine.clock.now.astimezone(MSK)
+    stats = build_stats(sim, engine.clock.now)
+    expected = [opening, opening - daily_fixed_rub(after, today.year, today.month)]
+    assert stats["fixed_ref_rub"] == expected
+    # Без сделок линия совпадает с прибылью каждой компании, включая дни без проводок.
+    assert all(row["cum_rub"] == expected for row in stats["companies"])
+
+
+def test_fixed_reference_absent_when_histories_differ_despite_equal_totals(engine: WorldEngine) -> None:
+    companies = engine.scenario.companies
+    engine.scenario = replace(
+        engine.scenario,
+        companies=(replace(companies[0], fixed_cost_rub_per_month=300_000), *companies[1:]),
+    )
+    sim = _sim(engine)
+    engine.scenario = replace(
+        engine.scenario,
+        companies=(replace(companies[0], fixed_cost_rub_per_month=900_000), *companies[1:]),
+    )
+    engine.advance_to(engine.clock.start + timedelta(days=1))
+    sim.earned_profit(companies[0].company_id)
+    engine.scenario = replace(engine.scenario, companies=companies)
+
+    stats = build_stats(sim, engine.clock.now)
+    assert {row["fixed_rub"] for row in stats["companies"]} == {40_000}
+    assert stats["companies"][0]["cum_rub"] == [-10_000, -40_000]
+    assert stats["companies"][1]["cum_rub"] == [-20_000, -40_000]
+    assert stats["fixed_ref_rub"] is None
+
+
 def test_offer_outcomes_count_every_offer(ran: WorldSim) -> None:
     stats = build_stats(ran, ran.engine.clock.now)
     for forwarder, outcomes in stats["offers"].items():

@@ -12,7 +12,6 @@ from typing import Any
 
 from tksim.bus.local import Conversation
 from tksim.cargo.ladder import raise_ceiling_rub, unclaimed_max_raise_pct
-from tksim.ledger import daily_fixed_rub
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import Offer
@@ -37,7 +36,7 @@ def build_stats(sim: WorldSim, now: datetime) -> dict[str, Any]:
         "days": [day.isoformat() for day in days],
         "cargos": _cargo_series(sim, index, len(days)),
         "companies": _company_series(sim, index, len(days)),
-        "fixed_ref_rub": _fixed_reference(sim, days),
+        "fixed_ref_rub": _fixed_reference(sim, index, len(days)),
         "offers": _offer_outcomes(sim),
         "ratings": _ratings(sim),
         "ladder": _ladder(sim),
@@ -117,16 +116,23 @@ def _company_series(sim: WorldSim, index: dict[date, int], size: int) -> list[di
     return rows
 
 
-def _fixed_reference(sim: WorldSim, days: list[date]) -> list[int] | None:
-    """Итог компании без сделок: только постоянные расходы. Если у компаний они разные, линии нет."""
-    monthly = {company.fixed_cost_rub_per_month for company in sim.engine.scenario.companies}
-    if len(monthly) != 1:
+def _fixed_reference(sim: WorldSim, index: dict[date, int], size: int) -> list[int] | None:
+    """Только списанные постоянные расходы. Общая линия есть лишь при одинаковой истории компаний."""
+    # _company_series уже начислил расходы за сегодня; настройки не меняют прошлые проводки.
+    daily = {company.company_id: [0] * size for company in sim.engine.scenario.companies}
+    for entry in sim.ledger:
+        if not entry.recognized or entry.cost_kind != "fixed_day" or entry.company_id not in daily:
+            continue
+        slot = _slot(index, entry.sim_at)
+        if slot is not None:
+            daily[entry.company_id][slot] -= entry.cost_rub
+    common = next(iter(daily.values()), None)
+    if common is None or any(series != common for series in daily.values()):
         return None
-    amount = monthly.pop()
     line = []
     running = 0
-    for day in days:
-        running -= daily_fixed_rub(amount, day.year, day.month)
+    for value in common:
+        running += value
         line.append(running)
     return line
 
