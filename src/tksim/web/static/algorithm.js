@@ -1,4 +1,4 @@
-/* Редактор алгоритма ТК: схема ответа на ставку экспедитора.
+/* Редактор алгоритма ТК: схема ответа экспедитору — на запрос ставки, на названную ставку и на предложение сделки.
  *
  * Документ — { params, nodes, edges }, как его отдаёт и принимает /api/companies/<id>/algorithm.
  * Правила проверки повторяют src/tksim/algorithm.py: сервер проверяет ещё раз при сохранении.
@@ -29,6 +29,15 @@
   const ghost = $("#algo-ghost");
   const help = $("#algo-help");
   const HELP_TEXT = help.textContent;
+  const PARAMS_OPEN_KEY = "tksim.algo.paramsOpen";
+
+  function storedParamsOpen() {
+    try {
+      return localStorage.getItem(PARAMS_OPEN_KEY) === "1";
+    } catch (error) {
+      return false;
+    }
+  }
 
   const state = {
     companyId: "",
@@ -37,6 +46,7 @@
     doc: null,
     saved: "",
     selection: null,
+    paramsOpen: storedParamsOpen(),
     view: { x: 40, y: 40, k: 1 },
     undo: [],
     redo: [],
@@ -119,7 +129,7 @@
   /** То, что уходит на сервер. Порядок полей постоянный: строка годится для сравнения «изменено / нет». */
   function serialize(doc) {
     return {
-      version: 1,
+      version: 2,
       params: Object.fromEntries(state.data.catalog.params.map((spec) => [spec.key, doc.params[spec.key]])),
       nodes: doc.nodes.map((node) => {
         const out = { id: node.id, type: node.type, x: node.x, y: node.y };
@@ -738,14 +748,32 @@
     refresh({ inspector: false, params: false });
   }
 
+  /* Правая колонка занимает место, только пока выбран блок или связь либо открыты параметры ТК. */
+  function layoutInspector() {
+    $("#algo-node-panel").hidden = !state.selection;
+    $("#algo-params-panel").hidden = !state.paramsOpen;
+    $("#algo-shell").classList.toggle("has-inspector", Boolean(state.selection) || state.paramsOpen);
+    const toggle = $("#algo-params-toggle");
+    toggle.setAttribute("aria-expanded", String(state.paramsOpen));
+    toggle.classList.toggle("is-on", state.paramsOpen);
+  }
+
+  function setParamsOpen(open) {
+    state.paramsOpen = open;
+    try {
+      localStorage.setItem(PARAMS_OPEN_KEY, open ? "1" : "0");
+    } catch (error) {
+      /* Без хранилища панель просто откроется закрытой в следующий раз. */
+    }
+    layoutInspector();
+  }
+
   function drawInspector() {
     const holder = $("#algo-node-form");
     holder.replaceChildren();
+    layoutInspector();
     const selection = state.selection;
-    if (!selection) {
-      holder.append(el("p", "algo-empty", "Выберите блок или связь на схеме."));
-      return;
-    }
+    if (!selection) return;
     if (selection.kind === "edge") {
       const edge = findEdge(selection.from, selection.port);
       const source = edge && nodeById(edge.from);
@@ -867,7 +895,18 @@
   function drawParams() {
     const holder = $("#algo-params");
     holder.replaceChildren();
-    const live = state.data.live_tuning || {};
+    if (state.data.daily_agent) {
+      const note = el("p", "algo-hint is-head");
+      const link = el("a", "", "журнал решений");
+      link.href = `/company/${encodeURIComponent(state.companyId)}`;
+      note.append(
+        el("b", "", "Дневной агент. "),
+        "По вечерам он меняет числа этой схемы — параметры ТК и числа блоков — и записывает их сюда же: ",
+        link,
+        ".",
+      );
+      holder.append(note);
+    }
     let group = "";
     for (const spec of state.data.catalog.params) {
       if (spec.group !== group) {
@@ -889,16 +928,9 @@
         holder.append(field);
         continue;
       }
-      const field = numberField(spec, state.doc.params[spec.key], (value) =>
-        typed(() => (state.doc.params[spec.key] = value)),
+      holder.append(
+        numberField(spec, state.doc.params[spec.key], (value) => typed(() => (state.doc.params[spec.key] = value))),
       );
-      const now = live[spec.key];
-      if (typeof now === "number" && now !== state.doc.params[spec.key]) {
-        const note = el("p", "algo-hint");
-        note.append("В прогоне сейчас ", el("b", "", num(now)), ": это число меняет дневной агент.");
-        field.append(note);
-      }
-      holder.append(field);
     }
   }
 
@@ -1166,7 +1198,8 @@
     if (action) action();
   });
 
-  async function send(method, url, body) {
+  /** Ответ сервера: { status, data } при успехе, { status, detail } при отказе, status 0 — сервер недоступен. */
+  async function request(method, url, body) {
     let response;
     try {
       response = await fetch(url, {
@@ -1175,8 +1208,7 @@
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (_error) {
-      setMessage("Сервер недоступен", "err");
-      return null;
+      return { status: 0, detail: "Сервер недоступен" };
     }
     if (!response.ok) {
       let detail = "Не удалось выполнить запрос";
@@ -1186,10 +1218,82 @@
       } catch (_error) {
         /* ответ без JSON — остаётся общий текст */
       }
-      setMessage(detail, "err");
+      return { status: response.status, detail };
+    }
+    return { status: response.status, data: await response.json() };
+  }
+
+  async function send(method, url, body) {
+    const answer = await request(method, url, body);
+    if (answer.data === undefined) {
+      setMessage(answer.detail, "err");
       return null;
     }
-    return response.json();
+    return answer.data;
+  }
+
+  /* ---------- Схему изменили на сервере: дневной агент или другая вкладка ---------- */
+
+  /** Числа, которые изменились на сервере и не тронуты в редакторе, подставляются в рабочую схему. */
+  function adoptNumbers(base, theirs) {
+    let taken = 0;
+    for (const spec of state.data.catalog.params) {
+      const key = spec.key;
+      if (state.doc.params[key] === base.params[key] && theirs.params[key] !== base.params[key]) {
+        state.doc.params[key] = theirs.params[key];
+        taken += 1;
+      }
+    }
+    const before = new Map(base.nodes.map((node) => [node.id, node]));
+    const after = new Map(theirs.nodes.map((node) => [node.id, node]));
+    for (const node of state.doc.nodes) {
+      const was = before.get(node.id);
+      const now = after.get(node.id);
+      if (!was || !now || was.type !== node.type || now.type !== node.type) continue;
+      for (const spec of block(node).params) {
+        if (node.params[spec.key] === was.params[spec.key] && now.params[spec.key] !== was.params[spec.key]) {
+          node.params[spec.key] = now.params[spec.key];
+          taken += 1;
+        }
+      }
+    }
+    return taken;
+  }
+
+  /** Новая схема с сервера. Без своих правок редактор просто показывает её; с правками — вливает её числа. */
+  function absorb(data) {
+    const who = data.daily_agent ? "дневной агент" : "другая вкладка";
+    if (!isDirty()) {
+      const selection = state.selection;
+      show(data, { keepView: true });
+      if (selection && selection.kind === "node" && nodeById(selection.id)) {
+        state.selection = selection;
+        refresh({ params: false });
+      }
+      setMessage(`Схему ${data.name} изменил ${who}: на странице её новые числа.`, "info");
+      return;
+    }
+    const base = normalize(state.data.algorithm);
+    state.data = data;
+    const theirs = normalize(data.algorithm);
+    remember();
+    const taken = adoptNumbers(base, theirs);
+    state.saved = JSON.stringify(serialize(theirs));
+    drawTabs();
+    refresh();
+    setMessage(
+      taken
+        ? `Схему ${data.name} изменил ${who}. Его новые числа (${taken}) подставлены в вашу правку — проверьте и сохраните.`
+        : `Схему ${data.name} изменил ${who}. «Сохранить» запишет вашу версию поверх, «Отменить» покажет новую.`,
+      "info",
+    );
+  }
+
+  async function checkServer() {
+    if (!state.data || document.hidden || state.drag || state.link || state.pan || state.confirm || state.typing) return;
+    const answer = await request("GET", `/api/companies/${encodeURIComponent(state.companyId)}/algorithm`);
+    if (!answer.data || !state.data || answer.data.id !== state.companyId) return;
+    if (answer.data.revision !== state.data.revision) absorb(answer.data);
   }
 
   function show(data, options = {}) {
@@ -1211,11 +1315,22 @@
 
   async function save() {
     if (!state.data || $("#algo-submit").disabled) return;
-    const url = `/api/companies/${encodeURIComponent(state.companyId)}/algorithm`;
-    const data = await send("POST", url, serialize(state.doc));
-    if (!data) return;
-    show(data, { keepView: true });
-    setMessage(`Сохранено. ${data.name} отвечает по этой схеме со следующего решения.`, "ok");
+    const company = encodeURIComponent(state.companyId);
+    const base = encodeURIComponent(state.data.revision || "");
+    const answer = await request("POST", `/api/companies/${company}/algorithm?base=${base}`, serialize(state.doc));
+    if (answer.status === 409) {
+      // Пока схему правили, её числа записал дневной агент: забираем их и просим сохранить ещё раз.
+      const fresh = await request("GET", `/api/companies/${company}/algorithm`);
+      if (fresh.data) absorb(fresh.data);
+      else setMessage(answer.detail, "err");
+      return;
+    }
+    if (!answer.data) {
+      setMessage(answer.detail, "err");
+      return;
+    }
+    show(answer.data, { keepView: true });
+    setMessage(`Сохранено. ${answer.data.name} отвечает по этой схеме со следующего решения.`, "ok");
   }
 
   function names(ids) {
@@ -1299,6 +1414,11 @@
     }
   });
   window.addEventListener("resize", applyView);
+  // Дневной агент пишет числа в ту же схему: открытая страница подхватывает их сама.
+  window.setInterval(checkServer, 10000);
+  window.addEventListener("focus", checkServer);
+  $("#algo-params-toggle").addEventListener("click", () => setParamsOpen(!state.paramsOpen));
+  $("#algo-params-close").addEventListener("click", () => setParamsOpen(false));
 
   /* ---------- Старт ---------- */
 
@@ -1312,6 +1432,7 @@
     if (data) show(data);
   }
 
+  layoutInspector();
   applyView();
   start();
 })();

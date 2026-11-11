@@ -3,26 +3,38 @@
 Файл ``carrier_algorithms.json`` лежит рядом со сценарием и в git не входит. В нём вариант
 «по умолчанию» (если его сохраняли) и свои варианты тех ТК, которые правили. ТК без своего
 варианта идёт по варианту по умолчанию, а когда и его нет — по встроенной схеме из
-``tksim.algorithm``.
+``tksim.algorithm``. Вариант, сохранённый до входа «Экспедитор запросил ставку», при чтении
+получает его встроенную цепочку.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
 from tksim.algorithm import (
     DEFAULT_ALGORITHM,
-    TUNING_KEYS,
     Algorithm,
     AlgorithmError,
     catalog,
     parse_algorithm,
+    upgrade_document,
 )
-from tksim.scenario import CarrierTuning, Company, Scenario, with_company_algorithm
+from tksim.scenario import Company, Scenario, with_company_algorithm
 from tksim.web.settings import SettingsError
+
+
+class AlgorithmConflict(SettingsError):
+    """Схему успели изменить, пока её правили в редакторе: дневной агент или другая вкладка."""
+
+
+def revision(algorithm: Algorithm) -> str:
+    """Отметка версии схемы: редактор шлёт её при сохранении, чтобы не затереть чужую правку."""
+    text = json.dumps(algorithm.to_dict(), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass
@@ -69,9 +81,9 @@ def load_store(path: Path) -> AlgorithmStore:
     store = AlgorithmStore()
     try:
         if data.get("default") is not None:
-            store.default = parse_algorithm(data["default"])
+            store.default = parse_algorithm(upgrade_document(data["default"]))
         for company_id, payload in companies.items():
-            store.companies[str(company_id)] = parse_algorithm(payload)
+            store.companies[str(company_id)] = parse_algorithm(upgrade_document(payload))
     except AlgorithmError as exc:
         raise SettingsError(f"Файл алгоритмов ТК повреждён: {exc}") from exc
     return store
@@ -100,44 +112,30 @@ def _carrier(scenario: Scenario, company_id: str) -> Company:
 
 
 def load_algorithm_overlay(scenario: Scenario, path: Path) -> Scenario:
-    """Старт и сброс прогона: каждая ТК получает свою схему и стартовые пять чисел порога из неё."""
+    """Старт и сброс прогона: каждая ТК получает свою схему; пять чисел порога в прогоне — из неё же."""
     store = load_store(path)
     for company_id in store.companies:
         _carrier(scenario, company_id)
     for company in scenario.companies:
-        if company.kind != "carrier":
-            continue
-        algorithm = store.effective(company.company_id)
-        scenario = with_company_algorithm(
-            scenario,
-            company.company_id,
-            None if algorithm is DEFAULT_ALGORITHM else algorithm,
-            tuning=CarrierTuning(**algorithm.params.tuning()),
-        )
+        if company.kind == "carrier":
+            scenario = with_company_algorithm(scenario, company.company_id, store.effective(company.company_id))
     return scenario
 
 
 def apply_algorithm(scenario: Scenario, company_id: str, algorithm: Algorithm) -> Scenario:
-    """Живой прогон: новая схема действует на следующие решения этой ТК.
-
-    Пять чисел порога в прогоне может менять дневной агент. Поэтому в прогон уходят
-    только те из них, которые эта правка действительно изменила; остальные остаются
-    такими, какими их оставил агент. Со сброса прогона стартуют числа схемы.
-    """
-    company = _carrier(scenario, company_id)
-    before = company.flow.params.tuning()
-    after = algorithm.params.tuning()
-    changed = {key: after[key] for key in TUNING_KEYS if after[key] != before[key]}
-    tuning = replace(company.tuning, **changed) if changed else None
-    return with_company_algorithm(
-        scenario,
-        company_id,
-        None if algorithm is DEFAULT_ALGORITHM else algorithm,
-        tuning=tuning,
-    )
+    """Живой прогон: новая схема и её числа действуют на следующие решения этой ТК."""
+    _carrier(scenario, company_id)
+    return with_company_algorithm(scenario, company_id, algorithm)
 
 
-def algorithm_payload(scenario: Scenario, store: AlgorithmStore, company_id: str) -> dict[str, Any]:
+def algorithm_payload(
+    scenario: Scenario,
+    store: AlgorithmStore,
+    company_id: str,
+    *,
+    daily_agent: str | None = None,
+) -> dict[str, Any]:
+    """Схема ТК для редактора. ``daily_agent`` — компания, числа схемы которой меняет дневной агент."""
     company = _carrier(scenario, company_id)
     policy = company.policy
     return {
@@ -145,12 +143,12 @@ def algorithm_payload(scenario: Scenario, store: AlgorithmStore, company_id: str
         "name": company.name,
         "color": company.color,
         "own": company_id in store.companies,
+        "daily_agent": company_id == daily_agent,
+        "revision": revision(store.effective(company_id)),
         "algorithm": store.effective(company_id).to_dict(),
         "default": store.shared().to_dict(),
         "default_saved": store.default is not None,
         "builtin": DEFAULT_ALGORITHM.to_dict(),
-        # Что сейчас в прогоне: у ТК с дневным агентом эти пять чисел могут отличаться от схемы.
-        "live_tuning": company.tuning.as_dict(),
         "policy": {
             "carrier_offer_window_min": policy.carrier_offer_window_min,
             "carrier_offer_window_max": policy.carrier_offer_window_max,

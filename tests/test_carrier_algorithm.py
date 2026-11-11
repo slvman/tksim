@@ -11,16 +11,20 @@ from typing import Any
 
 import pytest
 
+from test_ask_price import _sim as _ask_sim
 from test_booking_flow import _fill, _negotiation, _ready_offer, _sim, _texts
 from test_phase1_sim import _cargo, _offer
 from tksim.agents.rules import INSTANT_MARGIN_EXTRA, minimum_rate
 from tksim.algorithm import (
+    ASK,
     DEFAULT_ALGORITHM,
+    VERSION,
     AlgoParams,
     Algorithm,
     AlgorithmError,
     default_document,
     parse_algorithm,
+    upgrade_document,
 )
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import CarrierTuning, with_company_algorithm
@@ -74,7 +78,7 @@ def test_builtin_scheme_is_valid_and_keeps_the_old_numbers() -> None:
     assert wait.type == stall.type == "wait"
     assert wait.param("mode") == "window" and stall.param("mode") == "rival"
     assert AlgoParams().tuning() == CarrierTuning().as_dict()
-    for entry in ("start", "proposal"):
+    for entry in ("price_request", "start", "proposal"):
         assert DEFAULT_ALGORITHM.entry(entry) is not None
     # Входа «Окно ожидания закрылось» нет: продолжение стоит за выходом самого ожидания.
     assert DEFAULT_ALGORITHM.entry("window_closed") is None
@@ -553,3 +557,93 @@ def test_confirm_right_after_the_proposal_still_picks_a_truck(engine: WorldEngin
     sim._forwarders()
     assert cargo.cargo_id in sim.deals
     engine.audit()
+
+
+# --- Вход «Экспедитор запросил ставку» ---
+
+
+def _without_ask(document: dict[str, Any]) -> dict[str, Any]:
+    """Схема, какой её сохраняли до входа «Экспедитор запросил ставку»."""
+    gone = {node["id"] for node in document["nodes"] if node["id"].startswith("ask")}
+    document["nodes"] = [node for node in document["nodes"] if node["id"] not in gone]
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] not in gone]
+    return document
+
+
+def _asked(engine: WorldEngine, document: dict[str, Any] | None = None):
+    """Запрос цены Москва → Казань у ТК1: по встроенной схеме она называет 11 200 ₽."""
+    sim, _cargo_asked = _ask_sim(engine, price=12_500)
+    if document is not None:
+        _use(engine, "ТК1", document)
+    sim._settle()
+    return sim.offers["O-C-ASK-1-1"]
+
+
+def test_builtin_scheme_draws_the_price_request_chain() -> None:
+    entry = DEFAULT_ALGORITHM.entry("price_request")
+    assert entry is not None and entry.block.opens == ASK
+    chain = [entry]
+    for port in ("next", "yes", "yes", "no"):
+        step = DEFAULT_ALGORITHM.follow(chain[-1], port)
+        assert step is not None
+        chain.append(step)
+    assert [node.type for node in chain] == ["price_request", "on_time", "not_held", "poll_round_leg", "quote"]
+    waiting = DEFAULT_ALGORITHM.follow(chain[3], "yes")
+    assert waiting is not None and waiting.type == "await_leg"
+    for check in chain[1:3]:
+        refusal = DEFAULT_ALGORITHM.follow(check, "no")
+        assert refusal is not None and refusal.type == "decline" and refusal.param("reason") == "auto"
+
+
+def test_price_request_blocks_stay_on_their_stage() -> None:
+    document = default_document()
+    _relink(document, "quote", "yes", "ask_quote")
+    with pytest.raises(AlgorithmError, match="«Назвать ставку» стоит после ставки экспедитора"):
+        parse_algorithm(document)
+    document = default_document()
+    _relink(document, "ask_poll", "no", "ready")
+    with pytest.raises(AlgorithmError, match="работает только после ставки экспедитора или после окна ожидания"):
+        parse_algorithm(document)
+
+
+def test_old_scheme_gets_the_price_request_chain_once() -> None:
+    old = _without_ask(default_document())
+    old["version"] = 1
+    old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 8 == len(upgraded["nodes"])
+    algorithm = parse_algorithm(upgraded)
+    entry = algorithm.entry("price_request")
+    # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
+    assert entry is not None and entry.node_id == "ask_2" and entry.x == 40 - 560
+    assert upgrade_document(upgraded) is upgraded
+    # Версия 2 без входа — вход убрали намеренно.
+    removed = _without_ask(default_document())
+    assert upgrade_document(removed) is removed
+    assert parse_algorithm(removed).entry("price_request") is None
+
+
+def test_price_request_follows_the_scheme(engine: WorldEngine) -> None:
+    quoted = _asked(engine)
+    assert quoted.counter_rate_rub == 11_200
+    assert quoted.state in {"quoted", "released"}
+
+
+def test_scheme_without_the_entry_answers_by_the_builtin_chain(engine: WorldEngine) -> None:
+    quoted = _asked(engine, _without_ask(default_document()))
+    assert quoted.counter_rate_rub == 11_200
+
+
+def test_changed_price_request_chain_changes_the_answer(engine: WorldEngine) -> None:
+    document = default_document()
+    _node(document, "ask_time_no")["params"]["reason"] = "truck_busy"
+    _relink(document, "ask", "next", "ask_time_no")
+    refused = _asked(engine, document)
+    assert refused.state == "declined" and refused.reason == "truck_busy" and refused.counter_rate_rub is None
+
+
+def test_wait_for_leg_without_a_question_names_the_rate(engine: WorldEngine) -> None:
+    document = default_document()
+    _relink(document, "ask", "next", "ask_wait")
+    quoted = _asked(engine, document)
+    assert quoted.counter_rate_rub == 11_200
