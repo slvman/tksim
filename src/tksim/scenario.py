@@ -216,22 +216,20 @@ class Scenario:
         return day_length_seconds(self.day_start, self.day_end)
 
 
-def with_company_algorithm(
-    scenario: Scenario,
-    company_id: str,
-    algorithm: Algorithm | None,
-    *,
-    tuning: CarrierTuning | None = None,
-) -> Scenario:
-    """Новый сценарий: у одной ТК другая схема ответа. ``tuning`` заодно меняет её пять параметров порога."""
+def with_company_algorithm(scenario: Scenario, company_id: str, algorithm: Algorithm | None) -> Scenario:
+    """Новый сценарий: у одной ТК другая схема ответа. Пять чисел порога в прогоне берутся из неё же."""
     found = False
     companies: list[Company] = []
     for company in scenario.companies:
         if company.company_id == company_id:
-            changed = replace(company, algorithm=algorithm)
-            if tuning is not None:
-                changed = replace(changed, tuning=tuning)
-            companies.append(changed)
+            flow = DEFAULT_ALGORITHM if algorithm is None else algorithm
+            companies.append(
+                replace(
+                    company,
+                    algorithm=None if flow == DEFAULT_ALGORITHM else flow,
+                    tuning=CarrierTuning(**flow.params.tuning()),
+                )
+            )
             found = True
         else:
             companies.append(company)
@@ -241,18 +239,14 @@ def with_company_algorithm(
 
 
 def with_company_tuning(scenario: Scenario, company_id: str, tuning: CarrierTuning) -> Scenario:
-    """Новый сценарий: у одной компании другие пять параметров. Остальные компании те же."""
-    found = False
-    companies: list[Company] = []
-    for company in scenario.companies:
-        if company.company_id == company_id:
-            companies.append(replace(company, tuning=tuning))
-            found = True
-        else:
-            companies.append(company)
-    if not found:
-        raise KeyError(company_id)
-    return replace(scenario, companies=tuple(companies))
+    """Новый сценарий: у одной компании другие пять параметров. Остальные компании те же.
+
+    Те же пять чисел записываются в схему компании: схема и прогон не расходятся.
+    """
+    company = scenario.find_company(company_id)
+    numbers: dict[str, Any] = dict(tuning.as_dict())
+    flow = replace(company.flow, params=replace(company.flow.params, **numbers))
+    return with_company_algorithm(scenario, company_id, flow)
 
 
 def scenario_path() -> Path:

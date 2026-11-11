@@ -324,20 +324,29 @@ function renderParameterChart() {
   if (!host) return;
   const chart = payload.parameter_chart || { dates: [], series: [] };
   const dates = chart.dates || [];
-  const series = chart.series || [];
-  if (!dates.length || !series.length) {
+  const all = chart.series || [];
+  if (!dates.length || !all.length) {
     host.hidden = true;
     host.replaceChildren();
     return;
   }
   host.hidden = false;
+  // Чисел схемы много: на графике те, что хоть раз менялись.
+  const series = all.filter((item) => (item.points || []).some((point) => !point.flat));
+  if (!series.length) {
+    const note = document.createElement("p");
+    note.className = "param-note";
+    note.textContent = `Числа схемы (${all.length}) пока не менялись.`;
+    host.replaceChildren(note);
+    return;
+  }
   const width = 240;
   const height = 36;
   const pad = 5;
   const table = document.createElement("table");
   table.className = "param-sparks";
   const caption = document.createElement("caption");
-  caption.textContent = "Пять параметров по дням. Ровная линия — число не менялось. Красная точка — ошибка API.";
+  caption.textContent = `Числа схемы по дням: те, что менялись (${series.length} из ${all.length}). Ровная линия — число не менялось. Красная точка — ошибка API.`;
   table.append(caption);
   series.forEach((item, index) => {
     const row = document.createElement("tr");
@@ -485,9 +494,16 @@ function renderParameterJournal() {
       details.append(note);
       const changes = document.createElement("ul");
       changes.className = "param-changes";
-      for (const change of row.changes || []) {
+      const moved = (row.changes || []).filter((change) => change.before !== change.after);
+      for (const change of moved) {
         const line = document.createElement("li");
         line.textContent = `${change.label}: ${formatParam(change.before)} → ${formatParam(change.after)}`;
+        changes.append(line);
+      }
+      const rest = (row.changes || []).length - moved.length;
+      if (kind === "applied" && rest > 0) {
+        const line = document.createElement("li");
+        line.textContent = moved.length ? `остальные числа схемы (${rest}) прежние` : `все числа схемы (${rest}) прежние`;
         changes.append(line);
       }
       details.append(changes);

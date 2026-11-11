@@ -12,18 +12,21 @@ from pathlib import Path
 from typing import Any
 
 from tksim.agents.daily import DailyParameterAgent, OpenAIParameterClient
+from tksim.algorithm import Algorithm
 from tksim.labels import label, truck_title
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import Scenario, load_scenario
 from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web.algorithm import (
+    AlgorithmConflict,
     AlgorithmStore,
     algorithm_payload,
     apply_algorithm,
     load_algorithm_overlay,
     load_store,
     parse_document,
+    revision,
     write_store,
 )
 from tksim.web.algorithm import (
@@ -124,6 +127,7 @@ class LiveSession:
             ),
         )
         self.sim.during_daily_call = self._during_daily_call
+        self.sim.scheme_applied = self._store_agent_scheme
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict[str, Any]] = []
         self._seq = 0
@@ -407,20 +411,48 @@ class LiveSession:
         with self._lock:
             return [item.company_id for item in self.engine.scenario.companies if item.kind == "carrier"]
 
+    def _daily_company(self) -> str | None:
+        agent = self.sim.daily_agent
+        return None if agent is None else agent.company_id
+
+    def _algorithm_payload(self, store: AlgorithmStore, company_id: str) -> dict[str, Any]:
+        return algorithm_payload(self.engine.scenario, store, company_id, daily_agent=self._daily_company())
+
+    def _store_agent_scheme(self, company_id: str, algorithm: Algorithm) -> None:
+        """Дневной агент применил новые числа: они становятся своим вариантом этой ТК в файле.
+
+        Так схема на странице и числа в прогоне — одно и то же, и после сброса прогона
+        ТК стартует с чисел агента.
+        """
+        store = load_store(self.algorithm_path)
+        if store.effective(company_id) == algorithm:
+            return
+        store.companies[company_id] = algorithm
+        write_store(self.algorithm_path, store)
+
     def algorithm(self, company_id: str) -> dict[str, Any]:
         """Схема ответа ТК экспедитору, вариант по умолчанию и палитра блоков."""
         with self._lock:
-            return algorithm_payload(self.engine.scenario, load_store(self.algorithm_path), company_id)
+            return self._algorithm_payload(load_store(self.algorithm_path), company_id)
 
-    def update_algorithm(self, company_id: str, payload: Any) -> dict[str, Any]:
-        """Сохранить свой вариант ТК и применить его к живому прогону."""
+    def update_algorithm(self, company_id: str, payload: Any, base: str | None = None) -> dict[str, Any]:
+        """Сохранить свой вариант ТК и применить его к живому прогону.
+
+        ``base`` — отметка версии, с которой редактор начал правку. Если схема с тех пор
+        изменилась (дневной агент, другая вкладка), запись отклоняется: иначе чужие числа
+        молча пропали бы. Без ``base`` запись идёт поверх.
+        """
         with self._exclusive():
             algorithm = parse_document(payload)
             store = load_store(self.algorithm_path)
+            if base is not None and base != revision(store.effective(company_id)):
+                raise AlgorithmConflict(
+                    "Схему успели изменить: её числа поправил дневной агент или её сохранили в другой вкладке."
+                )
             self._use_scenario(apply_algorithm(self.engine.scenario, company_id, algorithm))
             store.companies[company_id] = algorithm
             write_store(self.algorithm_path, store)
-            return algorithm_payload(self.engine.scenario, store, company_id)
+            return self._algorithm_payload(store, company_id)
 
     def follow_default_algorithm(self, company_id: str) -> dict[str, Any]:
         """Снять свой вариант ТК: дальше она идёт по варианту по умолчанию."""
@@ -429,7 +461,7 @@ class LiveSession:
             self._use_scenario(apply_algorithm(self.engine.scenario, company_id, store.shared()))
             store.companies.pop(company_id, None)
             write_store(self.algorithm_path, store)
-            return algorithm_payload(self.engine.scenario, store, company_id)
+            return self._algorithm_payload(store, company_id)
 
     def save_default_algorithm(self, payload: Any, company_id: str | None = None) -> dict[str, Any]:
         """Записать вариант по умолчанию. Его получают все ТК без своего варианта и ТК ``company_id``."""
@@ -442,7 +474,7 @@ class LiveSession:
             self._apply_default(store)
             write_store(self.algorithm_path, store)
             carriers = [item.company_id for item in self.engine.scenario.companies if item.kind == "carrier"]
-            body = algorithm_payload(self.engine.scenario, store, company_id or carriers[0])
+            body = self._algorithm_payload(store, company_id or carriers[0])
             body["applied_to"] = [item for item in carriers if item not in store.companies]
             body["kept_own"] = [item for item in carriers if item in store.companies]
             return body
