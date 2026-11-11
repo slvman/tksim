@@ -99,18 +99,27 @@ def test_scheme_survives_json_round_trip_with_titles_and_flips() -> None:
     instant = again.node("instant")
     assert instant is not None and instant.title == "Берём сразу?" and instant.param("extra") == 2.5
     assert again.params.out_direction_margin == 14
-    rival = again.node("rival")
-    assert rival is not None and rival.flip
+    leg = again.node("leg")
+    assert leg is not None and leg.flip
+
+
+def _with_rival_check(document: dict[str, Any], on_rival: str) -> None:
+    """Проверка «Есть диалог выгоднее?» после порога: да — к блоку ``on_rival``, нет — подтвердить."""
+    document["nodes"].append({"id": "rival", "type": "rival_better", "x": 1220, "y": 520, "flip": True})
+    _relink(document, "recheck", "yes", "rival")
+    _relink(document, "rival", "yes", on_rival)
+    _relink(document, "rival", "no", "confirm")
 
 
 def _old_document() -> dict[str, Any]:
     """Встроенная схема, какой её сохраняли раньше: два блока ожидания без выхода и вход после окна."""
     document = default_document()
-    extra = {"after", "after_yes", "after_no"}
+    extra = {"after", "after_no"}
     document["nodes"] = [node for node in document["nodes"] if node["id"] not in extra]
     document["edges"] = [
         edge for edge in document["edges"] if edge["from"] not in extra | {"wait", "stall"}
     ]
+    _with_rival_check(document, "stall")
     document["nodes"].append({"id": "closed", "type": "window_closed", "x": 40, "y": 560})
     document["edges"].append({"from": "closed", "port": "next", "to": "passes"})
     _node(document, "wait").update(type="wait_window", params={"min": 5, "max": 15})
@@ -470,7 +479,7 @@ def test_scheme_without_pause_confirms_at_once(engine: WorldEngine) -> None:
     document = default_document()
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "stall"]
     document["edges"] = [edge for edge in document["edges"] if "stall" not in (edge["from"], edge["to"])]
-    _relink(document, "rival", "yes", "confirm")
+    _relink(document, "recheck", "yes", "confirm")
     _use(engine, "ТК1", document)
     sim, _rich, cheap, _a, b = _two_ready(engine)
     sim._carriers()
@@ -509,11 +518,9 @@ def test_what_follows_the_pause_is_set_by_the_scheme(engine: WorldEngine) -> Non
     assert cheap.cargo_id not in sim.deals
 
 
-def test_pause_block_checks_the_rival_itself(engine: WorldEngine) -> None:
-    """Проверка «Есть диалог выгоднее?» перед ожиданием не нужна: без соперника блок проходится сразу."""
-    document = default_document()
-    _relink(document, "recheck", "yes", "stall")
-    _use(engine, "ТК1", document)
+def test_builtin_pause_checks_the_rival_itself(engine: WorldEngine) -> None:
+    """Проверки «Есть диалог выгоднее?» во встроенной схеме нет: соперника смотрит само ожидание."""
+    assert all(node.type != "rival_better" for node in DEFAULT_ALGORITHM.nodes)
     sim, _rich, cheap, a, b = _two_ready(engine)
     sim._carriers()
     assert b.state == "proposed" and b.stall_until is not None
@@ -532,7 +539,7 @@ def test_scheme_that_declines_a_contested_truck(engine: WorldEngine) -> None:
     )
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "stall"]
     document["edges"] = [edge for edge in document["edges"] if "stall" not in (edge["from"], edge["to"])]
-    _relink(document, "rival", "yes", "busy")
+    _with_rival_check(document, "busy")
     _use(engine, "ТК1", document)
     sim, _rich, _cheap, a, b = _two_ready(engine)
     sim._carriers()

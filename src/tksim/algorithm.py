@@ -1218,13 +1218,11 @@ def default_document() -> dict[str, Any]:
         _node("leg_no", "decline", 1220, 280, reason="low_rate"),
         _node("recheck", "passes_threshold", 940, 400),
         _node("recheck_no", "decline", 1220, 400, reason=AUTO_REASON),
-        _node("rival", "rival_better", 940, 520, flip=True),
-        _node("confirm", "confirm", 940, 640),
-        # По машине жив диалог выгоднее: ждём его исход, потом решаем заново.
-        _node("stall", WAIT, 1220, 520, mode=WAIT_RIVAL),
-        _node("after", "passes_threshold", 1220, 640),
-        _node("after_no", "decline", 1500, 640, reason=AUTO_REASON),
-        _node("after_yes", "confirm", 1220, 760),
+        # Пока по машине жив диалог выгоднее, ждём его исход; нет такого — блок проходится сразу.
+        _node("stall", WAIT, 940, 520, mode=WAIT_RIVAL),
+        _node("after", "passes_threshold", 940, 640),
+        _node("after_no", "decline", 1220, 640, reason=AUTO_REASON),
+        _node("confirm", "confirm", 940, 760),
     ]
     links = [
         *ask_links,
@@ -1241,12 +1239,10 @@ def default_document() -> dict[str, Any]:
         ("round", "no", "recheck"),
         ("leg", "yes", "leg_yes"),
         ("leg", "no", "leg_no"),
-        ("recheck", "yes", "rival"),
+        ("recheck", "yes", "stall"),
         ("recheck", "no", "recheck_no"),
-        ("rival", "yes", "stall"),
-        ("rival", "no", "confirm"),
         ("stall", "next", "after"),
-        ("after", "yes", "after_yes"),
+        ("after", "yes", "confirm"),
         ("after", "no", "after_no"),
     ]
     return {

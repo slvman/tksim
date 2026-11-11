@@ -201,7 +201,7 @@ def test_agent_follows_a_scheme_edited_during_the_run(scenario: Scenario, tmp_pa
     document["edges"] = [
         edge for edge in document["edges"] if edge["from"] != "stall" and edge["to"] != "stall"
     ]
-    document["edges"].append({"from": "rival", "port": "yes", "to": "confirm"})
+    document["edges"].append({"from": "recheck", "port": "yes", "to": "confirm"})
     document["params"]["pass_direction_margin"] = 9
     keys = [key for key in SCHEME_KEYS if key != "stall__limit"]
     answer = json.loads(_json(pass_direction_margin=8))
