@@ -66,7 +66,8 @@ def test_carrier_starts_on_the_builtin_scheme(tmp_path: Path) -> None:
             "carrier_offer_window_max": 20,
             "carrier_stall_max_min": 40,
         }
-        assert data["live_tuning"]["home_direction_margin"] == 4
+        assert data["daily_agent"] is False and client.get("/api/companies/ТК1/algorithm").json()["daily_agent"] is True
+        assert len(data["revision"]) == 16
         kinds = {item["key"] for item in data["catalog"]["blocks"]}
         assert {"start", "window_closed", "proposal", "wait_window", "stall", "ready", "confirm", "decline"} <= kinds
         assert not (tmp_path / "algorithms.json").exists()
@@ -161,30 +162,50 @@ def test_default_variant_reaches_every_carrier_without_its_own(tmp_path: Path) -
     again.state.session.close()
 
 
-def test_saving_blocks_keeps_numbers_the_daily_agent_changed(tmp_path: Path) -> None:
-    """Пять чисел порога в прогоне меняет дневной агент. Правка схемы не откатывает их к стартовым."""
+def test_scheme_and_run_hold_the_same_threshold_numbers(tmp_path: Path) -> None:
+    """Пять чисел порога в прогоне всегда равны числам схемы: отдельной копии нет."""
     app = _app(tmp_path)
     session = app.state.session
     with TestClient(app) as client:
-        company = _company(app, "ТК1")
-        learned = replace(company.tuning, home_direction_margin=6.5, idle_margin_discount=2.0)
-        session._use_scenario(with_company_tuning(session.engine.scenario, "ТК1", learned))
-        shown = client.get("/api/companies/ТК1/algorithm").json()
-        assert shown["live_tuning"]["home_direction_margin"] == 6.5
-        assert shown["algorithm"]["params"]["home_direction_margin"] == 4
-
-        document = shown["algorithm"]
-        _instant(document)["params"]["extra"] = 3
-        document["params"]["chain_surcharge"] = 4
+        document = default_document()
+        document["params"].update(home_direction_margin=6.5, chain_surcharge=4)
         assert client.post("/api/companies/ТК1/algorithm", json=document).status_code == 200
-        tuning = _company(app, "ТК1").tuning
-        # Изменённое в редакторе число применилось, остальные остались такими, как их оставил агент.
-        assert tuning.chain_surcharge == 4
-        assert tuning.home_direction_margin == 6.5 and tuning.idle_margin_discount == 2.0
-        # Со сброса прогона стартуют числа схемы.
-        assert client.post("/api/sim/reset").status_code == 200
-        tuning = _company(app, "ТК1").tuning
-        assert tuning.home_direction_margin == 4 and tuning.chain_surcharge == 4
+        company = _company(app, "ТК1")
+        assert company.tuning.as_dict() == company.flow.params.tuning()
+        assert company.tuning.home_direction_margin == 6.5 and company.tuning.chain_surcharge == 4
+        # Прямая правка пяти чисел в прогоне попадает и в схему.
+        session._use_scenario(
+            with_company_tuning(session.engine.scenario, "ТК1", replace(company.tuning, concession_step=2.0))
+        )
+        company = _company(app, "ТК1")
+        assert company.flow.params.concession_step == 2.0 and company.flow.params.home_direction_margin == 6.5
+        assert _company(app, "ТК2").tuning.as_dict() == _company(app, "ТК2").flow.params.tuning()
+
+
+def test_stale_editor_does_not_overwrite_a_newer_scheme(tmp_path: Path) -> None:
+    """Редактор шлёт отметку версии. Пока он был открыт, схему изменили — запись отклоняется."""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        opened = client.get("/api/companies/ТК1/algorithm").json()
+        newer = default_document()
+        _instant(newer)["params"]["extra"] = 9
+        other_tab = client.post("/api/companies/ТК1/algorithm", params={"base": opened["revision"]}, json=newer)
+        assert other_tab.status_code == 200
+        assert other_tab.json()["revision"] != opened["revision"]
+
+        mine = default_document()
+        mine["params"]["margin_max"] = 25
+        refused = client.post("/api/companies/ТК1/algorithm", params={"base": opened["revision"]}, json=mine)
+        assert refused.status_code == 409
+        assert "Схему успели изменить" in refused.json()["detail"]
+        kept = _company(app, "ТК1").flow
+        assert kept.params.margin_max == 30 and kept.node("instant").param("extra") == 9
+
+        # С новой отметкой или без отметки запись идёт.
+        fresh = client.get("/api/companies/ТК1/algorithm").json()["revision"]
+        assert client.post("/api/companies/ТК1/algorithm", params={"base": fresh}, json=mine).status_code == 200
+        assert client.post("/api/companies/ТК1/algorithm", json=newer).status_code == 200
+        assert _company(app, "ТК1").flow.params.margin_max == 30
 
 
 def test_corrupt_file_is_reported(tmp_path: Path) -> None:

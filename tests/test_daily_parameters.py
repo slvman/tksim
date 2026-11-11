@@ -1,4 +1,4 @@
-"""Дневной агент ТК1: пауза в 18:00, пять чисел с утра, журнал, чужие данные не уходят."""
+"""Дневной агент ТК1: пауза в 18:00, числа схемы с утра, журнал, чужие данные не уходят."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from tksim.agents.daily import (
     DAILY_COMPANY,
     DEFAULT_EVERY_N_DAYS,
     DEFAULT_HISTORY_DAYS,
+    DEFAULT_INHERITED,
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_RETRIES,
@@ -43,6 +44,7 @@ from tksim.agents.daily import (
     parameter_chart,
     parse_patch,
 )
+from tksim.algorithm import DEFAULT_ALGORITHM, scheme_numbers
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import CarrierTuning, Scenario, with_company_tuning
 from tksim.sim.planner import plan_trip
@@ -66,15 +68,41 @@ SECRET = "СЕКРЕТ-ТК2-ЖУРНАЛ-77"
 OWN_TEXT = "своя ставка 1000"
 
 
+# Числа встроенной схемы: двенадцать параметров ТК и четыре числа блоков.
+SCHEME_KEYS = [
+    "home_direction_margin",
+    "out_direction_margin",
+    "pass_direction_margin",
+    "idle_margin_discount",
+    "idle_step_hours",
+    "idle_discount_cap",
+    "chain_surcharge",
+    "chain_surcharge_cap",
+    "margin_min",
+    "margin_max",
+    "concession_step",
+    "round_trip_margin_pct",
+    "instant__extra",
+    "wait__min",
+    "wait__max",
+    "stall__max_min",
+]
+
+
 def _json(**overrides: object) -> str:
+    """Ответ модели: все числа встроенной схемы, пять чисел порога сдвинуты."""
     body: dict[str, object] = {
-        "home_direction_margin": 6,
-        "idle_margin_discount": 2,
-        "chain_surcharge": 1,
-        "round_trip_margin_pct": 8,
-        "concession_step": 1.5,
-        "reasoning": "Поднимаю маржу домой, потому что порожний пробег съел день.",
+        number.key: number.value for number in scheme_numbers(DEFAULT_ALGORITHM, DEFAULT_INHERITED)
     }
+    assert list(body) == SCHEME_KEYS
+    body.update(
+        home_direction_margin=6,
+        idle_margin_discount=2,
+        chain_surcharge=1,
+        round_trip_margin_pct=8,
+        concession_step=1.5,
+        reasoning="Поднимаю маржу домой, потому что порожний пробег съел день.",
+    )
     body.update(overrides)
     return json.dumps(body)
 
@@ -126,24 +154,49 @@ def _world(
     return engine, sim
 
 
-def test_parse_requires_exactly_five_numbers_and_reasoning() -> None:
-    parsed = parse_patch(_json())
+def test_parse_requires_exactly_the_scheme_numbers_and_reasoning(scenario: Scenario) -> None:
+    company = scenario.find_company("ТК1")
+    parsed = parse_patch(_json(), company)
     assert not isinstance(parsed, str)
-    assert parsed.tuning.home_direction_margin == 6
-    assert parsed.tuning.concession_step == 1.5
-    assert parse_patch("") == "пустой ответ"
-    assert parse_patch("   ") == "пустой ответ"
-    assert parse_patch("не json") == "неверная форма ответа"
-    assert parse_patch(_json(reasoning="  ")) == "неверная форма ответа"
+    assert list(parsed.values) == SCHEME_KEYS
+    assert parsed.values["home_direction_margin"] == 6
+    assert parsed.algorithm.params.home_direction_margin == 6
+    assert parsed.algorithm.params.concession_step == 1.5
+    # Блоки и связи те же, что были: изменились только числа.
+    assert parsed.algorithm.edges == DEFAULT_ALGORITHM.edges
+    assert [node.node_id for node in parsed.algorithm.nodes] == [node.node_id for node in DEFAULT_ALGORITHM.nodes]
+    assert parse_patch("", company) == "пустой ответ"
+    assert parse_patch("   ", company) == "пустой ответ"
+    assert parse_patch("не json", company) == "неверная форма ответа"
+    assert parse_patch(_json(reasoning="  "), company) == "неверная форма ответа"
     extra = json.loads(_json())
     extra["note"] = 1
-    assert parse_patch(json.dumps(extra)) == "неверная форма ответа"
-    missing = json.loads(_json())
-    del missing["chain_surcharge"]
-    assert parse_patch(json.dumps(missing)) == "неверная форма ответа"
+    assert parse_patch(json.dumps(extra), company) == "неверная форма ответа"
+    for key in ("chain_surcharge", "margin_max", "instant__extra", "stall__max_min"):
+        missing = json.loads(_json())
+        del missing[key]
+        assert parse_patch(json.dumps(missing), company) == "неверная форма ответа", key
     flagged = json.loads(_json())
     flagged["home_direction_margin"] = True
-    assert parse_patch(json.dumps(flagged)) == "неверная форма ответа"
+    assert parse_patch(json.dumps(flagged), company) == "неверная форма ответа"
+
+
+def test_parse_refuses_numbers_outside_their_bounds(scenario: Scenario) -> None:
+    company = scenario.find_company("ТК1")
+    for overrides, text in (
+        ({"wait__min": 30}, "«от» больше «до»"),
+        ({"wait__max": 12.5}, "нужно целое число"),
+        ({"stall__max_min": -5}, "нужно целое число ≥ 0"),
+        ({"idle_step_hours": 0}, "нужно число больше 0"),
+        ({"out_direction_margin": -1}, "нужно число ≥ 0"),
+        ({"margin_min": 31}, "«Маржа не ниже» больше"),
+    ):
+        refused = parse_patch(_json(**overrides), company)
+        assert isinstance(refused, str) and refused.startswith("неверное значение: "), overrides
+        assert text in refused, refused
+    # У пяти чисел порога границ нет, как и раньше.
+    free = parse_patch(_json(home_direction_margin=-3, concession_step=-2, round_trip_margin_pct=-1), company)
+    assert not isinstance(free, str) and free.values["home_direction_margin"] == -3
 
 
 def test_eighteen_waits_then_applies_on_the_next_morning(scenario: Scenario, tmp_path: Path) -> None:
@@ -210,7 +263,9 @@ def test_invalid_response_leaves_parameters_and_writes_unchanged(scenario: Scena
         sim.run_until(SECOND)
         assert sim._company("ТК1").tuning == CarrierTuning()
         assert [row.reason for row in sim.parameter_journal] == ["пустой ответ", "неверная форма ответа"]
-        assert all(row.unchanged and row.before == row.after == CarrierTuning() for row in sim.parameter_journal)
+        assert all(row.unchanged and row.before == row.after for row in sim.parameter_journal)
+        assert all(list(row.before) == SCHEME_KEYS for row in sim.parameter_journal)
+        assert sim.parameter_journal[0].before["home_direction_margin"] == 4
         assert all("без изменений" in row.title() for row in sim.parameter_journal)
         assert all(row.company_id == "ТК1" for row in sim.parameter_journal)
     finally:
@@ -352,12 +407,24 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
         row = page["parameter_journal"][0]
         assert row["sim_date"] == "02.11.2026"
         assert row["unchanged"] is False
+        assert [change["key"] for change in row["changes"]] == SCHEME_KEYS
         assert [change["label"] for change in row["changes"]] == [
             "маржа направления домой",
+            "маржа выезда из дома",
+            "маржа плеча мимо дома",
             "скидка маржи за простой",
+            "шаг простоя, ч",
+            "потолок скидки за простой",
             "надбавка за цепочку не домой",
-            "порог пары «в круг», %",
+            "потолок надбавки за цепочку",
+            "маржа не ниже",
+            "маржа не выше",
             "шаг уступки",
+            "порог пары «в круг», %",
+            "«Покрывает маржу + запас?»: запас к марже",
+            "«Ждать окно»: окно от, мин",
+            "«Ждать окно»: окно до, мин",
+            "«Пауза ради выгодного»: пауза не дольше, мин",
         ]
         home = next(change for change in row["changes"] if change["key"] == "home_direction_margin")
         assert home["before"] == 4
@@ -536,6 +603,7 @@ def _http_error(code: int) -> urllib.error.HTTPError:
 
 def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
     monkeypatch: pytest.MonkeyPatch,
+    scenario: Scenario,
 ) -> None:
     calls: list[tuple[dict[str, object], float]] = []
 
@@ -569,17 +637,17 @@ def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
     schema = body["response_format"]
     assert schema["type"] == "json_schema"
     assert schema["json_schema"]["strict"] is True
-    assert schema["json_schema"]["schema"]["required"] == [
-        "home_direction_margin",
-        "idle_margin_discount",
-        "chain_surcharge",
-        "round_trip_margin_pct",
-        "concession_step",
-        "reasoning",
-    ]
+    assert schema["json_schema"]["schema"]["required"] == [*SCHEME_KEYS, "reasoning"]
+    properties = schema["json_schema"]["schema"]["properties"]
+    assert properties["home_direction_margin"]["type"] == "number"
+    assert properties["wait__min"] == {"type": "integer", "description": "«Ждать окно»: окно от, мин"}
     for key in _OMITTED_REQUEST_KEYS:
         assert key not in body
-    parsed = parse_patch(text)
+    # Агент шлёт схему ответа под числа своей компании: клиент отправляет её как есть.
+    own = {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": {"type": "object"}}}
+    client.complete("промпт", own)
+    assert calls[1][0]["response_format"] == own
+    parsed = parse_patch(text, scenario.find_company("ТК1"))
     assert parsed == "неверная форма ответа"
 
 
@@ -779,13 +847,12 @@ def test_chart_payload_keeps_flat_days_and_marks_api_errors(scenario: Scenario, 
         chart = page["parameter_chart"]
         assert chart == parameter_chart(list(sim.parameter_journal))
         assert chart["dates"] == ["02.11.2026", "03.11.2026", "04.11.2026"]
-        assert [item["key"] for item in chart["series"]] == [
-            "home_direction_margin",
-            "idle_margin_discount",
-            "chain_surcharge",
-            "round_trip_margin_pct",
-            "concession_step",
-        ]
+        assert [item["key"] for item in chart["series"]] == SCHEME_KEYS
+        assert all(len(item["points"]) == 3 for item in chart["series"])
+        window = next(item for item in chart["series"] if item["key"] == "wait__max")
+        assert window["label"] == "«Ждать окно»: окно до, мин"
+        assert [point["value"] for point in window["points"]] == [20, 20, 20]
+        assert all(point["flat"] for point in window["points"])
         series = chart["series"][0]
         assert series["label"] == "маржа направления домой"
         assert [point["flat"] for point in series["points"]] == [False, True, True]

@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from tksim.web.algorithm import AlgorithmConflict
 from tksim.web.session import LiveSession
 from tksim.web.settings import SettingsError
 
@@ -226,11 +227,13 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/companies/{company_id}/algorithm")
-    async def write_algorithm(company_id: str, request: Request) -> dict[str, Any]:
+    async def write_algorithm(company_id: str, request: Request, base: str | None = None) -> dict[str, Any]:
         _carrier(company_id)
         payload = await _json(request)
         try:
-            return await asyncio.to_thread(session.update_algorithm, company_id, payload)
+            return await asyncio.to_thread(session.update_algorithm, company_id, payload, base)
+        except AlgorithmConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SettingsError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

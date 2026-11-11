@@ -1,13 +1,20 @@
-"""Дневной агент ТК1: раз в N симулированных суток подстраивает пять параметров.
+"""Дневной агент ТК1: раз в N симулированных суток подстраивает числа схемы своей компании.
+
+Числа — те же, что на странице алгоритма ТК: параметры формулы маржи, шаг уступки,
+порог круга и числа блоков схемы (запас к марже, окно ожидания, пауза). Набор берётся
+из схемы компании (``tksim.algorithm.scheme_numbers``): добавили в схему блок с числом —
+агент получил ещё одно число. Блоки и связи агент не меняет.
 
 Торги, бронирование, часы и себестоимость он не трогает. В 18:00 в день вызова
 прогон ждёт ответ (настенные часы), затем прыжок на 08:00 идёт как раньше.
-Новые числа действуют с этого утра. Чужие параметры, журналы и себестоимость
-в запрос не попадают. Период — ``every_n_days`` (по умолчанию 1, каждый вечер).
+Новые числа действуют с этого утра и записываются в схему компании. Чужие параметры,
+журналы и себестоимость в запрос не попадают. Период — ``every_n_days`` (по умолчанию 1,
+каждый вечер).
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -15,7 +22,7 @@ import ssl
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -23,9 +30,21 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 import certifi
 
 from tksim.agents.rules import away_tail
+from tksim.algorithm import (
+    BLOCKS,
+    DEFAULT_ALGORITHM,
+    REASON_CHOICES,
+    Algorithm,
+    AlgorithmError,
+    Node,
+    Number,
+    reachable,
+    scheme_numbers,
+    with_numbers,
+)
 from tksim.ledger import daily_fixed_rub
 from tksim.money import rubles
-from tksim.scenario import TUNING_FIELDS, CarrierTuning, with_company_tuning
+from tksim.scenario import CarrierTuning, Company, with_company_algorithm, with_company_tuning
 from tksim.sim.planner import idle_since
 from tksim.world.clock import MSK, ensure_msk
 
@@ -46,17 +65,9 @@ SYSTEM_PROMPT = "Отвечай только JSON по схеме. reasoning —
 # В запрос не кладём: поток, tools, vision, seed, top_p.
 _OMITTED_REQUEST_KEYS = frozenset({"stream", "tools", "tool_choice", "seed", "top_p", "n"})
 
-PARAMETER_LABELS: dict[str, str] = {
-    "home_direction_margin": "маржа направления домой",
-    "idle_margin_discount": "скидка маржи за простой",
-    "chain_surcharge": "надбавка за цепочку не домой",
-    "round_trip_margin_pct": "порог пары «в круг», %",
-    "concession_step": "шаг уступки",
-}
-
 ISOLATION = (
     "Изоляция: ты видишь только компанию ТК1 — её сделки, маржу, порожние километры, "
-    "простой, парк, деньги, текущие пять параметров, свои диалоги, историю своих дней "
+    "простой, парк, деньги, текущие числа своей схемы, свои диалоги, историю своих дней "
     "и свои прошлые решения по параметрам. "
     "Параметров, журналов и себестоимости других компаний в этих данных нет. "
     "О других компаниях можно судить только по диалогам ТК1."
@@ -64,12 +75,35 @@ ISOLATION = (
 
 HISTORY_HINT = (
     "В данных — история последних дней ТК1: прибыль, выручка, гружёные и порожние километры, "
-    "простой, число сделок и пять параметров на утро дня. "
+    "простой, число сделок и числа схемы на утро дня. "
     "Там же прошлые решения: было → стало и reasoning на русском, включая дни «без изменений». "
     "Опирайся на эту историю, когда ставишь новые числа."
 )
 
-_RESPONSE_KEYS = frozenset([*TUNING_FIELDS, "reasoning"])
+# Числа компании, которыми блок пользуется, пока своё число в нём пусто.
+DEFAULT_INHERITED: dict[str, float] = {
+    "carrier_offer_window_min": 0.0,
+    "carrier_offer_window_max": 20.0,
+    "carrier_stall_max_min": 40.0,
+}
+
+
+def inherited_numbers(company: Company) -> dict[str, float]:
+    policy = company.policy
+    return {
+        "carrier_offer_window_min": float(policy.carrier_offer_window_min),
+        "carrier_offer_window_max": float(policy.carrier_offer_window_max),
+        "carrier_stall_max_min": float(policy.carrier_stall_max_min),
+    }
+
+
+def company_numbers(company: Company) -> tuple[Number, ...]:
+    """Числа схемы компании — те же, что на странице её алгоритма, с действующими значениями."""
+    return scheme_numbers(company.flow, inherited_numbers(company), tuning=company.tuning.as_dict())
+
+
+def number_values(company: Company) -> dict[str, float]:
+    return {number.key: number.value for number in company_numbers(company)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +133,10 @@ class ParameterClient(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ParsedPatch:
-    tuning: CarrierTuning
+    """Ответ модели: схема компании с новыми числами и сами числа по ключам."""
+
+    algorithm: Algorithm
+    values: dict[str, float]
     reasoning: str
 
 
@@ -138,8 +175,10 @@ class ParameterDay:
     company_id: str
     sim_at: datetime
     sim_date: str
-    before: CarrierTuning
-    after: CarrierTuning
+    # Числа схемы по ключам: до решения и после. Подписи — на момент решения.
+    before: dict[str, float]
+    after: dict[str, float]
+    labels: dict[str, str]
     reasoning: str
     unchanged: bool
     reason: str
@@ -148,7 +187,18 @@ class ParameterDay:
     def title(self) -> str:
         if self.unchanged:
             return f"Параметры {self.company_id} на {self.sim_date}: без изменений. {self.reason}"
-        return f"Параметры {self.company_id} на {self.sim_date}: {transitions(self.before, self.after)}"
+        return f"Параметры {self.company_id} на {self.sim_date}: {transitions(self.before, self.after, self.labels)}"
+
+    def changes(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "key": key,
+                "label": self.labels.get(key, key),
+                "before": float(self.before.get(key, value)),
+                "after": float(value),
+            }
+            for key, value in self.after.items()
+        ]
 
     def detail(self) -> dict[str, Any]:
         outcome, outcome_label = parameter_outcome(self.unchanged, self.reason)
@@ -157,7 +207,7 @@ class ParameterDay:
             "unchanged": self.unchanged,
             "reason": self.reason,
             "reasoning": self.reasoning,
-            "transitions": transitions(self.before, self.after),
+            "transitions": transitions(self.before, self.after, self.labels),
             "outcome": outcome,
             "outcome_label": outcome_label,
             "seen": self.seen.public(),
@@ -175,15 +225,7 @@ class ParameterDay:
             "outcome": outcome,
             "outcome_label": outcome_label,
             "seen": self.seen.public(),
-            "changes": [
-                {
-                    "key": key,
-                    "label": PARAMETER_LABELS[key],
-                    "before": float(getattr(self.before, key)),
-                    "after": float(getattr(self.after, key)),
-                }
-                for key in TUNING_FIELDS
-            ],
+            "changes": self.changes(),
         }
 
     def stored(self) -> dict[str, Any]:
@@ -200,37 +242,47 @@ def format_param(value: float) -> str:
     return text.replace(".", ",")
 
 
-def transitions(before: CarrierTuning, after: CarrierTuning) -> str:
+def transitions(before: Mapping[str, float], after: Mapping[str, float], labels: Mapping[str, str]) -> str:
+    """Только изменившиеся числа: «подпись было → стало». Ни одно не изменилось — «числа прежние»."""
     parts = [
-        f"{PARAMETER_LABELS[key]} {format_param(float(getattr(before, key)))} → {format_param(float(getattr(after, key)))}"
-        for key in TUNING_FIELDS
+        f"{labels.get(key, key)} {format_param(float(before.get(key, value)))} → {format_param(float(value))}"
+        for key, value in after.items()
+        if float(before.get(key, value)) != float(value)
     ]
-    return "; ".join(parts)
+    return "; ".join(parts) if parts else "числа прежние"
 
 
-def parse_patch(text: str) -> ParsedPatch | str:
-    """Патч либо русская причина отказа. Лишние и недостающие поля — неверная форма."""
+def parse_patch(text: str, company: Company) -> ParsedPatch | str:
+    """Патч либо русская причина отказа.
+
+    В ответе должны быть ровно числа схемы компании и ``reasoning``: лишнее или
+    недостающее поле — неверная форма. Число вне своих границ — «неверное значение».
+    """
     if not text or not text.strip():
         return "пустой ответ"
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
         return "неверная форма ответа"
-    if not isinstance(data, dict) or set(data) != _RESPONSE_KEYS:
+    numbers = company_numbers(company)
+    if not isinstance(data, dict) or set(data) != {*(number.key for number in numbers), "reasoning"}:
         return "неверная форма ответа"
-    numbers: dict[str, float] = {}
-    for key in TUNING_FIELDS:
-        value = data[key]
+    values: dict[str, float] = {}
+    for number in numbers:
+        value = data[number.key]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return "неверная форма ответа"
-        number = float(value)
-        if not math.isfinite(number):
+        if not math.isfinite(float(value)):
             return "неверная форма ответа"
-        numbers[key] = number
+        values[number.key] = float(value)
     reasoning = data["reasoning"]
     if not isinstance(reasoning, str) or not reasoning.strip():
         return "неверная форма ответа"
-    return ParsedPatch(tuning=CarrierTuning(**numbers), reasoning=reasoning.strip())
+    try:
+        algorithm = with_numbers(company.flow, values, inherited_numbers(company))
+    except AlgorithmError as exc:
+        return f"неверное значение: {exc}"
+    return ParsedPatch(algorithm=algorithm, values=values, reasoning=reasoning.strip())
 
 
 def _unwrap(value: Any) -> Any:
@@ -287,7 +339,7 @@ def _km_share(
     return total_km * part / whole
 
 
-def _params_at_start(day: date, journal: list[ParameterDay], live: CarrierTuning) -> dict[str, float]:
+def _params_at_start(day: date, journal: list[ParameterDay], live: Mapping[str, float]) -> dict[str, float]:
     previous: ParameterDay | None = None
     same: ParameterDay | None = None
     for row in journal:
@@ -300,10 +352,10 @@ def _params_at_start(day: date, journal: list[ParameterDay], live: CarrierTuning
         elif row_day == day and same is None:
             same = row
     if previous is not None:
-        return previous.after.as_dict()
+        return dict(previous.after)
     if same is not None:
-        return same.before.as_dict()
-    return live.as_dict()
+        return dict(same.before)
+    return dict(live)
 
 
 def _decision_payload(row: ParameterDay) -> dict[str, Any]:
@@ -312,15 +364,7 @@ def _decision_payload(row: ParameterDay) -> dict[str, Any]:
         "unchanged": row.unchanged,
         "label": "без изменений" if row.unchanged else "изменены",
         "reasoning": row.reasoning,
-        "changes": [
-            {
-                "key": key,
-                "label": PARAMETER_LABELS[key],
-                "before": float(getattr(row.before, key)),
-                "after": float(getattr(row.after, key)),
-            }
-            for key in TUNING_FIELDS
-        ],
+        "changes": row.changes(),
     }
 
 
@@ -332,7 +376,7 @@ def daily_history(
     history_days: int = DEFAULT_HISTORY_DAYS,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Дни и прошлые решения только этой компании. Чужие поля не входят."""
-    live = sim._company(company_id).tuning
+    live = number_values(sim._company(company_id))
     opening_days = _history_dates(sim, closed_at, history_days)
     window = {_sim_date(day) for day in opening_days}
     history: list[dict[str, Any]] = []
@@ -385,7 +429,9 @@ def daily_history(
                 "empty_km": int(round(empty)),
                 "idle_hours": round(idle, 3),
                 "deals": deals,
-                "parameters": _params_at_start(day, sim.parameter_journal, live),
+                "parameters": _params_at_start(
+                    day, [row for row in sim.parameter_journal if row.company_id == company_id], live
+                ),
             }
         )
     decisions: list[dict[str, Any]] = []
@@ -411,13 +457,33 @@ def day_facts(sim: WorldSim, closed_at: datetime, company_id: str = DAILY_COMPAN
 
 
 def parameter_chart(rows: list[ParameterDay]) -> dict[str, Any]:
-    """Ряды для графика: значение после решения, ровный день и отметка ошибки API."""
+    """Ряды для графика: значение после решения, ровный день и отметка ошибки API.
+
+    Ряд — число схемы. Если число появилось или пропало вместе с блоком схемы, в днях
+    без него линия ровная: стоит ближайшее известное значение.
+    """
+    keys: list[str] = []
+    labels: dict[str, str] = {}
+    for row in reversed(rows):
+        for key in row.after:
+            if key not in labels:
+                keys.append(key)
+            labels.setdefault(key, row.labels.get(key, key))
+    if rows:
+        latest = list(rows[-1].after)
+        keys.sort(key=lambda key: (key not in rows[-1].after, latest.index(key) if key in rows[-1].after else 0))
     series: list[dict[str, Any]] = []
-    for key in TUNING_FIELDS:
+    for key in keys:
+        known = [(float(row.before.get(key, row.after[key])), float(row.after[key])) for row in rows if key in row.after]
+        carried = known[0][0]
         points: list[dict[str, Any]] = []
         for row in rows:
-            before = float(getattr(row.before, key))
-            after = float(getattr(row.after, key))
+            if key in row.after:
+                before = float(row.before.get(key, row.after[key]))
+                after = float(row.after[key])
+            else:
+                before = after = carried
+            carried = after
             outcome, _label = parameter_outcome(row.unchanged, row.reason)
             points.append(
                 {
@@ -429,7 +495,7 @@ def parameter_chart(rows: list[ParameterDay]) -> dict[str, Any]:
                     "outcome": outcome,
                 }
             )
-        series.append({"key": key, "label": PARAMETER_LABELS[key], "points": points})
+        series.append({"key": key, "label": labels[key], "points": points})
     return {"dates": [row.sim_date for row in rows], "series": series}
 
 
@@ -565,7 +631,7 @@ def company_view(
         "isolation": ISOLATION,
         "history": days,
         "decisions": decisions,
-        "parameters": company.tuning.as_dict(),
+        "parameters": number_values(company),
         "money": {
             "earned_rub": sim.earned_profit(company_id),
             "expected_rub": sim.expected_profit(company_id),
@@ -619,45 +685,145 @@ def build_prompt(
             del data[key][:count]
             data["omitted"][key] = data["omitted"].get(key, 0) + count
             payload = json.dumps(data, ensure_ascii=False, sort_keys=True)
-    # Константы формулы — числа схемы этой компании: на странице алгоритма их можно менять.
-    formula = sim._company(company_id).flow.params
+    company = sim._company(company_id)
+    numbers = company_numbers(company)
     return (
-        "Ты настраиваешь только пять параметров компании ТК1, чтобы максимизировать её прибыль: "
+        "Ты настраиваешь числа схемы, по которой компания ТК1 отвечает на ставки экспедиторов, "
+        "и числа формулы маржи её машин, чтобы максимизировать её прибыль: "
         "выручка минус себестоимость гружёного пробега минус себестоимость порожнего пробега "
         "минус дневная доля месячных фиксированных расходов.\n"
         "Ты не назначаешь ставки, не выбираешь машины и не двигаешь рейсы. "
+        "Блоки схемы и связи между ними ты тоже не меняешь — только числа. "
         "Торги, бронирование, часы и себестоимость считает симуляция.\n"
         f"{ISOLATION}\n"
         f"{HISTORY_HINT}\n"
-        "Верни JSON ровно с пятью числами и строкой reasoning на русском. "
-        "Все пять чисел обязательны, даже если число не меняется. "
-        "Ограничений min/max нет. reasoning объясняет всю логику целиком.\n"
-        "Числа:\n"
-        "- home_direction_margin — маржа направления домой, пункты;\n"
-        f"- idle_margin_discount — скидка маржи за простой, пункты за каждые {formula.idle_step_hours:g} часа;\n"
-        "- chain_surcharge — надбавка за каждый рейс не домой в хвосте цепочки, пункты;\n"
-        "- round_trip_margin_pct — порог общей маржи пары «в круг», проценты, сравнение строгое;\n"
-        "- concession_step — шаг уступки в торге, пункты маржи, которые ТК снимает со своего порога при чужом запросе.\n"
+        f"Верни JSON ровно с этими числами ({len(numbers)}) и строкой reasoning на русском. "
+        "Все числа обязательны, даже если число не меняется. "
+        "Число вне своих границ — отказ: в этот день не изменится ничего. "
+        "reasoning объясняет всю логику целиком.\n"
+        "Числа (ключ — что это; границы; сейчас):\n"
+        f"{numbers_text(numbers)}"
         "Формула маржи машины, пункты: направление − скидка простоя + надбавка цепочки, "
-        f"затем зажим в {formula.margin_min:g}…{formula.margin_max:g}. "
-        f"Направление: домой = home_direction_margin, выезд из дома = {formula.out_direction_margin:g}, "
-        f"мимо дома = {formula.pass_direction_margin:g}. "
-        f"Скидка простоя = min({formula.idle_discount_cap:g}, "
-        f"часы простоя / {formula.idle_step_hours:g} × idle_margin_discount). "
-        f"Надбавка цепочки = min({formula.chain_surcharge_cap:g}, рейсы не домой × chain_surcharge). "
+        "затем зажим в margin_min…margin_max. "
+        "Направление: домой = home_direction_margin, выезд из дома = out_direction_margin, "
+        "мимо дома = pass_direction_margin. "
+        "Скидка простоя = min(idle_discount_cap, часы простоя / idle_step_hours × idle_margin_discount). "
+        "Надбавка цепочки = min(chain_surcharge_cap, рейсы не домой × chain_surcharge). "
         "Чужой запрос и встречная ставка берут эту маржу минус concession_step; шаг уступки не зажимается. "
         "Свой груз и общий лот шаг уступки не используют. "
         "Пара «в круг» проходит, если общая маржа строго больше round_trip_margin_pct. "
         "Исходящее плечо может быть ниже своей себестоимости. Обратное плечо свою покрывает. "
         "Плюсовый рейс убыточным обратным плечом не дополняется. "
         "Новая ставка ₽/км не задаётся: цена — лестница, себестоимость — cost_rub_per_km × километры.\n"
-        "Новые числа начнут действовать в 08:00 следующих суток. "
+        f"{scheme_outline(company)}"
+        "Новые числа начнут действовать в 08:00 следующих суток и запишутся в схему компании. "
         "Уже идущие рейсы и открытые диалоги не пересчитываются.\n"
         f"Данные ТК1:\n{payload}"
     )
 
 
-def _response_format() -> dict[str, Any]:
+def numbers_text(numbers: Sequence[Number]) -> str:
+    """Список чисел для подсказки: ключ, смысл, границы, текущее значение. Затем связи между числами."""
+    lines: list[str] = []
+    for number in numbers:
+        parts = [f"- {number.key} — {number.label}."]
+        if number.hint:
+            parts.append(number.hint)
+        bounds = number.bounds()
+        if bounds:
+            parts.append(f"{bounds[0].upper()}{bounds[1:]}.")
+        parts.append(f"Сейчас {format_param(number.value)}.")
+        lines.append(" ".join(parts))
+    keys = {number.key for number in numbers}
+    if {"margin_min", "margin_max"} <= keys:
+        lines.append("- margin_min не больше margin_max.")
+    for number in numbers:
+        if number.node_id is not None and number.param == "min" and f"{number.node_id}__max" in keys:
+            lines.append(f"- {number.key} не больше {number.node_id}__max.")
+    return "".join(f"{line}\n" for line in lines)
+
+
+_REASON_RU = dict(REASON_CHOICES)
+
+
+def _number_keys(node: Node) -> list[str]:
+    return [f"{node.node_id}__{spec.key}" for spec in node.block.params if spec.numeric]
+
+
+def _named(node: Node) -> str:
+    """Блок в тексте схемы. Своя подпись — вместе с типом блока, чтобы модель знала, что он делает."""
+    if node.title:
+        return f"«{node.title}» (блок «{node.block.title}»)"
+    return f"«{node.block.title}»"
+
+
+def _outcome(node: Node | None) -> str:
+    if node is None:
+        return "выход не подключён"
+    kind = node.type
+    if node.block.group == "check":
+        return _named(node)
+    if kind == "ready":
+        return "ответ «Готов»"
+    if kind == "confirm":
+        return "подтверждение рейса"
+    if kind == "decline":
+        return f"отказ ({_REASON_RU.get(str(node.param('reason')), 'по ситуации')})"
+    if kind == "wait_window":
+        return f"ждать окно от {node.node_id}__min до {node.node_id}__max минут"
+    if kind == "stall":
+        return f"пауза не дольше {node.node_id}__max_min минут"
+    return _named(node)
+
+
+def scheme_outline(company: Company) -> str:
+    """Схема ответа компании словами: входы, проверки с выходами «да / нет», исходы.
+
+    Это та же схема, что на странице алгоритма. Модель видит, где стоит каждое число.
+    """
+    flow = company.flow
+    live = reachable(flow)
+    lines = ["Схема, по которой ТК1 отвечает на ставку экспедитора (её числа — в списке выше):"]
+    for entry_type in ("start", "window_closed", "proposal"):
+        entry = flow.entry(entry_type)
+        if entry is None:
+            continue
+        lines.append(f"Вход {_named(entry)}:")
+        queue = [flow.follow(entry, "next")]
+        seen: set[str] = set()
+        while queue:
+            node = queue.pop(0)
+            if node is None or node.node_id in seen:
+                continue
+            seen.add(node.node_id)
+            if node.block.group != "check":
+                if not seen - {node.node_id}:
+                    lines.append(f"- сразу: {_outcome(node)}.")
+                continue
+            keys = _number_keys(node)
+            number = f" (число {', '.join(keys)})" if keys else ""
+            yes, no = flow.follow(node, "yes"), flow.follow(node, "no")
+            lines.append(f"- {_named(node)}{number}: да → {_outcome(yes)}; нет → {_outcome(no)}.")
+            queue = [yes, no, *queue]
+    kinds: list[str] = []
+    for node in flow.nodes:
+        if node.node_id in live and node.block.opens is None and node.type not in kinds:
+            kinds.append(node.type)
+    if kinds:
+        lines.append("Что делают блоки:")
+        lines.extend(f"- «{flow_block.title}» — {flow_block.hint}" for flow_block in (BLOCKS[kind] for kind in kinds))
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _response_format(numbers: Sequence[Number] | None = None) -> dict[str, Any]:
+    """Строгая схема ответа: ровно числа схемы компании и reasoning. Без списка — числа встроенной схемы."""
+    if numbers is None:
+        numbers = scheme_numbers(DEFAULT_ALGORITHM, DEFAULT_INHERITED)
+    properties: dict[str, Any] = {
+        number.key: {"type": "integer" if number.integer else "number", "description": number.label}
+        for number in numbers
+    }
+    properties["reasoning"] = {"type": "string"}
     return {
         "type": "json_schema",
         "json_schema": {
@@ -666,15 +832,8 @@ def _response_format() -> dict[str, Any]:
             "schema": {
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {
-                    "home_direction_margin": {"type": "number"},
-                    "idle_margin_discount": {"type": "number"},
-                    "chain_surcharge": {"type": "number"},
-                    "round_trip_margin_pct": {"type": "number"},
-                    "concession_step": {"type": "number"},
-                    "reasoning": {"type": "string"},
-                },
-                "required": [*TUNING_FIELDS, "reasoning"],
+                "properties": properties,
+                "required": [*(number.key for number in numbers), "reasoning"],
             },
         },
     }
@@ -705,7 +864,8 @@ class OpenAIParameterClient:
         timeout_s = DEFAULT_TIMEOUT_S if self._timeout_s is None else self._timeout_s
         return DailyCallConfig(model=model, timeout_s=timeout_s)
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
+        """``response_format`` — строгая схема ответа под числа компании; без неё — под встроенную схему."""
         key = os.environ.get(API_KEY_ENV, "").strip()
         if not key:
             raise DailyAgentError(f"нет ключа {API_KEY_ENV}")
@@ -720,7 +880,7 @@ class OpenAIParameterClient:
             ],
             "temperature": cfg.temperature,
             "max_tokens": cfg.max_tokens,
-            "response_format": _response_format(),
+            "response_format": _response_format() if response_format is None else response_format,
         }
         request = urllib.request.Request(
             API_URL,
@@ -810,6 +970,8 @@ class DailyParameterAgent:
         self._history_days = history_days
         self._every_n_days = every_n_days
         self._seq = 0
+        # Клиенту с параметром response_format уходит схема ответа под числа компании.
+        self._formatted = "response_format" in inspect.signature(client.complete).parameters
 
     @property
     def timeout_s(self) -> float:
@@ -833,20 +995,29 @@ class DailyParameterAgent:
             return False
         return index % n == 0
 
-    def propose(self, sim: WorldSim, closed_at: datetime) -> CarrierTuning | None:
-        """Спросить модель, записать строку журнала. Новые числа вернуть, не применяя их.
+    def propose(self, sim: WorldSim, closed_at: datetime) -> Algorithm | None:
+        """Спросить модель, записать строку журнала. Схему с новыми числами вернуть, не применяя её.
 
-        ``None`` — параметры не менять. Вызов не длится дольше ``timeout_s``.
+        ``None`` — числа не менять. Вызов не длится дольше ``timeout_s``.
         """
         try:
             company = sim._company(self.company_id)
         except (KeyError, StopIteration):
             return None
-        before = company.tuning
+        numbers = company_numbers(company)
+        before = {number.key: number.value for number in numbers}
+        labels = {number.key: number.label for number in numbers}
         facts = day_facts(sim, closed_at, self.company_id)
         if company.kind != "carrier":
             self._record(
-                sim, closed_at, before, before, reasoning="дневной агент только у ТК", unchanged=True, seen=facts
+                sim,
+                closed_at,
+                before,
+                before,
+                labels,
+                reasoning="дневной агент только у ТК",
+                unchanged=True,
+                seen=facts,
             )
             return None
         prompt = build_prompt(
@@ -862,33 +1033,37 @@ class DailyParameterAgent:
         }
         try:
             try:
-                raw = _during_daily_call(sim, lambda: self._complete(prompt))
+                raw = _during_daily_call(sim, lambda: self._complete(prompt, _response_format(numbers)))
             except DailyAgentError as exc:
-                self._record(sim, closed_at, before, before, reasoning=str(exc), unchanged=True, seen=facts)
+                self._record(sim, closed_at, before, before, labels, reasoning=str(exc), unchanged=True, seen=facts)
                 return None
         finally:
             sim.daily_call = None
-        parsed = parse_patch(raw)
+        parsed = parse_patch(raw, company)
         if isinstance(parsed, str):
-            self._record(sim, closed_at, before, before, reasoning=parsed, unchanged=True, seen=facts)
+            self._record(sim, closed_at, before, before, labels, reasoning=parsed, unchanged=True, seen=facts)
             return None
         self._record(
             sim,
             closed_at,
             before,
-            parsed.tuning,
+            parsed.values,
+            labels,
             reasoning=parsed.reasoning,
             unchanged=False,
             seen=facts,
         )
-        return parsed.tuning
+        return parsed.algorithm
 
-    def _complete(self, prompt: str) -> str:
+    def _complete(self, prompt: str, response_format: dict[str, Any]) -> str:
         box: dict[str, str | BaseException] = {}
 
         def run() -> None:
             try:
-                box["value"] = self._client.complete(prompt)
+                if self._formatted:
+                    box["value"] = cast(Any, self._client).complete(prompt, response_format)
+                else:
+                    box["value"] = self._client.complete(prompt)
             except Exception as exc:
                 box["error"] = exc
 
@@ -911,8 +1086,9 @@ class DailyParameterAgent:
         self,
         sim: WorldSim,
         closed_at: datetime,
-        before: CarrierTuning,
-        after: CarrierTuning,
+        before: dict[str, float],
+        after: dict[str, float],
+        labels: dict[str, str],
         *,
         reasoning: str,
         unchanged: bool,
@@ -925,8 +1101,9 @@ class DailyParameterAgent:
             company_id=self.company_id,
             sim_at=moment,
             sim_date=moment.strftime("%d.%m.%Y"),
-            before=before,
-            after=after,
+            before=dict(before),
+            after=dict(after),
+            labels=dict(labels),
             reasoning=reasoning,
             unchanged=unchanged,
             reason=reasoning if unchanged else "",
@@ -937,7 +1114,19 @@ class DailyParameterAgent:
 
 
 def apply_tuning(sim: WorldSim, company_id: str, tuning: CarrierTuning) -> None:
-    """Подменить параметры компании в живом сценарии. Уже построенные рейсы не пересчитываются."""
+    """Подменить пять чисел порога компании в живом сценарии и в её схеме. Рейсы не пересчитываются."""
     scenario = with_company_tuning(sim.engine.scenario, company_id, tuning)
     sim.engine.scenario = scenario
     sim.generator.scenario = scenario
+
+
+def apply_scheme(sim: WorldSim, company_id: str, algorithm: Algorithm) -> None:
+    """Схема с новыми числами: в живой сценарий и, если прогон ведёт страница, в сохранённый вариант ТК.
+
+    Уже построенные рейсы не пересчитываются.
+    """
+    scenario = with_company_algorithm(sim.engine.scenario, company_id, algorithm)
+    sim.engine.scenario = scenario
+    sim.generator.scenario = scenario
+    if sim.scheme_applied is not None:
+        sim.scheme_applied(company_id, algorithm)
