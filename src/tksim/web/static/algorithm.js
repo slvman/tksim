@@ -1,4 +1,4 @@
-/* Редактор алгоритма ТК: схема ответа на ставку экспедитора.
+/* Редактор алгоритма ТК: схема ответа экспедитору — на запрос ставки, на названную ставку и на предложение сделки.
  *
  * Документ — { params, nodes, edges }, как его отдаёт и принимает /api/companies/<id>/algorithm.
  * Правила проверки повторяют src/tksim/algorithm.py: сервер проверяет ещё раз при сохранении.
@@ -129,7 +129,7 @@
   /** То, что уходит на сервер. Порядок полей постоянный: строка годится для сравнения «изменено / нет». */
   function serialize(doc) {
     return {
-      version: 1,
+      version: 2,
       params: Object.fromEntries(state.data.catalog.params.map((spec) => [spec.key, doc.params[spec.key]])),
       nodes: doc.nodes.map((node) => {
         const out = { id: node.id, type: node.type, x: node.x, y: node.y };

@@ -212,3 +212,24 @@ def test_corrupt_file_is_reported(tmp_path: Path) -> None:
     (tmp_path / "algorithms.json").write_text('{"companies": {"ТК1": {"nodes": []}}}', encoding="utf-8")
     with pytest.raises(SettingsError, match="Файл алгоритмов ТК повреждён"):
         _app(tmp_path)
+
+
+def test_file_saved_before_the_price_request_entry_gets_its_chain(tmp_path: Path) -> None:
+    old = default_document()
+    gone = {node["id"] for node in old["nodes"] if node["id"].startswith("ask")}
+    old["nodes"] = [node for node in old["nodes"] if node["id"] not in gone]
+    old["edges"] = [edge for edge in old["edges"] if edge["from"] not in gone]
+    old["version"] = 1
+    _instant(old)["params"]["extra"] = 2
+    (tmp_path / "algorithms.json").write_text(json.dumps({"default": old, "companies": {}}), encoding="utf-8")
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        data = client.get("/api/companies/ТК1/algorithm").json()
+        kinds = [node["type"] for node in data["algorithm"]["nodes"]]
+        assert kinds.count("price_request") == 1 and "quote" in kinds and "poll_round_leg" in kinds
+        assert data["algorithm"]["version"] == 2 and _instant(data["algorithm"])["params"]["extra"] == 2
+        assert {"price_request", "poll_round_leg", "await_leg", "quote"} <= {
+            item["key"] for item in data["catalog"]["blocks"]
+        }
+        assert data["catalog"]["stages"]["ask"] == "после запроса ставки"
+    assert _company(app, "ТК1").flow.entry("price_request") is not None

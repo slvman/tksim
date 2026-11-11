@@ -21,7 +21,7 @@ from tksim.agents.rules import (
     passes_margin,
     round_pair_allowed,
 )
-from tksim.algorithm import ARRIVAL, AUTO_REASON, DEAL, DEFAULT_ALGORITHM, WINDOW, Node
+from tksim.algorithm import ARRIVAL, ASK, AUTO_REASON, DEAL, DEFAULT_ALGORITHM, WINDOW, Node
 from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
@@ -117,8 +117,8 @@ class _Flow:
 class CarrierAgent:
     """Решения перевозчика. Публикует: quote, ready, decline, propose_deal, deal_confirm, round_ask.
 
-    Ответ на ставку экспедитора идёт по схеме компании (``tksim.algorithm``): от входа по
-    связям до блока-исхода. Запрос цены, свой груз, общий лот и память предложений — в коде.
+    Ответ на запрос цены и на ставку экспедитора идёт по схеме компании (``tksim.algorithm``):
+    от входа по связям до блока-исхода. Свой груз, общий лот и память предложений — в коде.
     """
 
     def __init__(self, world: WorldSim) -> None:
@@ -281,11 +281,11 @@ class CarrierAgent:
         return changed
 
     def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
-        """Запрос цены без ставки экспедитора: меньшее из прямой ставки и круга.
+        """Запрос цены без ставки экспедитора: схема компании от входа «Экспедитор запросил ставку».
 
-        Прямая ставка — себестоимость с подачей ближайшей машины и маржа. Круг считается
-        отдельно; чужие предложения переспрашиваются без сделок. Отказ без ставки — только
-        если нет машины или она не успевает.
+        Встроенная цепочка: нет машины или она не успевает — отказ; есть чужое плечо круга,
+        которое стоит переспросить, — вопрос и ожидание ответа; иначе ТК называет меньшее из
+        прямой ставки и круга.
         """
         offer_id = str(envelope["offer_id"])
         if offer_id in self.world.offers:
@@ -307,12 +307,6 @@ class CarrierAgent:
         self.world.offers[offer_id] = offer
         self.world._offer_epoch += 1
         self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
-        reason, _plan = self._decide(carrier_id, cargo, float("inf"), avoid=self._promised_trucks(carrier_id))
-        if reason is not None and reason != "low_rate":
-            self._decline(offer, reason)
-            return True
-        if self._defer_rate_polls(offer):
-            return True
         return self._settle_priced(offer)
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
@@ -381,7 +375,7 @@ class CarrierAgent:
         for offer in sorted(best.values(), key=lambda item: (-item.rate_rub, item.offer_id)):
             self._run(offer, self.world.cargos[offer.cargo_id], "window_closed")
 
-    # --- Схема компании: ответ на ставку экспедитора ---
+    # --- Схема компании: ответ на запрос цены и на ставку экспедитора ---
 
     def _begin(self, offer: Offer, cargo: Cargo) -> bool:
         """Ставка экспедитора пришла: решить, прямой это рейс или круг, и пройти схему от входа.
@@ -448,6 +442,8 @@ class CarrierAgent:
             return bool(self._flow_ranked(flow))
         if kind == "not_held":
             return bool(self._flow_unheld(flow))
+        if kind == "poll_round_leg":
+            return self._defer_rate_polls(offer)
         if kind == "covers_quote":
             detail = self._flow_detail(flow)
             return detail is not None and offer.rate_rub + 1e-6 >= float(detail["rate_rub"])
@@ -487,6 +483,13 @@ class CarrierAgent:
         if kind == "wait_window":
             self._join_window(flow, node)
             return True
+        if kind == "await_leg":
+            if any(poll.priced_offer_id == offer.offer_id for poll in self._rate_polls.values()):
+                return True
+            # Вопроса в пути нет: молчать нельзя, экспедитор ждёт ставку.
+            return self._quote(flow)
+        if kind == "quote":
+            return self._quote(flow)
         if kind == "ready":
             plan = self._flow_candidate(flow)
             if plan is None:
@@ -507,6 +510,20 @@ class CarrierAgent:
         if kind == "stall":
             return self._start_stall(flow, node)
         raise ValueError(f"unknown outcome block: {kind}")
+
+    def _quote(self, flow: _Flow) -> bool:
+        """«Готов от»: меньшая из прямой ставки и ставки круга. Назвать нечем — отказ по ситуации."""
+        offer = flow.offer
+        detail = self._named_rate_detail(offer.carrier_id, flow.cargo)
+        if detail is None:
+            self._decline(offer, self._auto_reason(flow))
+            return True
+        self._stamp_round(offer, detail)
+        offer.counter_rate_rub = int(detail["rate_rub"])
+        offer.state = "quoted"
+        self.world._offer_epoch += 1
+        self._reply(offer, "quote", self._public_rate(detail))
+        return True
 
     def _flow_ranked(self, flow: _Flow) -> list[TripPlan]:
         if flow.ranked is None:
@@ -576,6 +593,9 @@ class CarrierAgent:
     def _auto_reason(self, flow: _Flow) -> str:
         """Причина отказа «по ситуации»: нет машины, не успеть, машина занята, иначе низкая ставка."""
         offer = flow.offer
+        if flow.stage == ASK:
+            # Ставки экспедитора ещё нет: причина — только машина. Есть чем везти — «низкая ставка» со встречной.
+            return self._decide(offer.carrier_id, flow.cargo, 0.0)[0] or "low_rate"
         if offer.round_cargo_id:
             return "low_rate"
         if flow.stage == DEAL:
@@ -979,7 +999,7 @@ class CarrierAgent:
         }
 
     def _settle_priced(self, offer: Offer) -> bool:
-        """Запрос цены — назвать меньшую из двух ставок. Опрос со ставкой — пройти схему компании."""
+        """Пройти схему компании: запрос цены — от входа «Экспедитор запросил ставку», опрос со ставкой — от «Экспедитор назвал ставку»."""
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
             if offer.state == "sent":
@@ -988,19 +1008,9 @@ class CarrierAgent:
             return False
         if not offer.ask_price:
             return self._begin(offer, cargo)
-        detail = self._named_rate_detail(offer.carrier_id, cargo)
-        if detail is None:
-            reason, _plan = self._decide(offer.carrier_id, cargo, offer.rate_rub)
-            self._decline(offer, reason or "low_rate")
-            return True
         if offer.state != "sent":
             return False
-        self._stamp_round(offer, detail)
-        offer.counter_rate_rub = int(detail["rate_rub"])
-        offer.state = "quoted"
-        self.world._offer_epoch += 1
-        self._reply(offer, "quote", self._public_rate(detail))
-        return True
+        return self._walk(_Flow(offer, cargo, ASK), "price_request")
 
     def _stamp_round(self, offer: Offer, detail: dict[str, Any]) -> None:
         """Запомнить второе плечо, только если названа ставка круга, а не прямая."""
@@ -1888,6 +1898,10 @@ class CarrierAgent:
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (False, 0.0)
         offer = self.world.offers.get(poll.priced_offer_id)
         if offer is None or offer.carrier_id != poll.carrier_id:
+            return True
+        if offer.ask_price:
+            # Запрос цены: решение заново от входа схемы, следующий вопрос задаёт её блок.
+            self._settle_priced(offer)
             return True
         if self._defer_rate_polls(offer):
             return True

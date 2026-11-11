@@ -40,6 +40,15 @@ def _prepare(engine: WorldEngine) -> tuple[WorldSim, object]:
         return real(carrier_id, cargo, rate, avoid=avoid)
 
     sim.carrier._decide = decide  # type: ignore[method-assign]
+    plans = sim.carrier._ranked_plans
+
+    def ranked(carrier_id: str, cargo):
+        # Схема спрашивает «Успевает к погрузке?» по планам машин; причину отказа называет `_decide`.
+        if cargo.cargo_id == LATE_CARGO and carrier_id in {LATE_CARRIER, OTHER_REASON_CARRIER}:
+            return []
+        return plans(carrier_id, cargo)
+
+    sim.carrier._ranked_plans = ranked  # type: ignore[method-assign]
     now = engine.clock.now
     # 12 000: встречная ТК2 выше потолка, но в пределах 10 % — уходит максимум и low_rate для среза маржи.
     cargo = _cargo(
