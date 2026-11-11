@@ -228,28 +228,9 @@ def test_file_saved_before_the_price_request_entry_gets_its_chain(tmp_path: Path
         data = client.get("/api/companies/ТК1/algorithm").json()
         kinds = [node["type"] for node in data["algorithm"]["nodes"]]
         assert kinds.count("price_request") == 1 and "quote" in kinds and "poll_round_leg" in kinds
-        assert data["algorithm"]["version"] == 2 and _instant(data["algorithm"])["params"]["extra"] == 2
+        assert data["algorithm"]["version"] == 3 and _instant(data["algorithm"])["params"]["extra"] == 2
         assert {"price_request", "poll_round_leg", "await_leg", "quote"} <= {
             item["key"] for item in data["catalog"]["blocks"]
         }
         assert data["catalog"]["stages"]["ask"] == "после запроса ставки"
     assert _company(app, "ТК1").flow.entry("price_request") is not None
-
-
-def test_decline_block_shows_the_counter_rate_tag(tmp_path: Path) -> None:
-    """Встречная «Готов от» видна на блоке «Отказ»: ярлык у «низкой ставки» и у «по ситуации»."""
-    app = _app(tmp_path)
-    with TestClient(app) as client:
-        script = client.get("/static/algorithm.js").text
-        styles = client.get("/static/algorithm.css").text
-        catalog = client.get("/api/companies/ТК1/algorithm").json()["catalog"]
-    reasons = {
-        choice["value"]
-        for choice in next(b for b in catalog["blocks"] if b["key"] == "decline")["params"][0]["choices"]
-    }
-    # Ярлык привязан к этим двум причинам: их ключи должны совпадать с каталогом.
-    assert {"low_rate", "auto"} <= reasons
-    for reason in ("low_rate", "auto"):
-        assert f'node.params.reason === "{reason}"' in script
-    assert "+ встречная «Готов от»" in script and "низкая ставка → «Готов от»" in script
-    assert ".algo-node-tag" in styles and ".algo-node-tag.is-maybe" in styles

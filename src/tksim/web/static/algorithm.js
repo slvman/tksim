@@ -129,7 +129,7 @@
   /** То, что уходит на сервер. Порядок полей постоянный: строка годится для сравнения «изменено / нет». */
   function serialize(doc) {
     return {
-      version: 2,
+      version: 3,
       params: Object.fromEntries(state.data.catalog.params.map((spec) => [spec.key, doc.params[spec.key]])),
       nodes: doc.nodes.map((node) => {
         const out = { id: node.id, type: node.type, x: node.x, y: node.y };
@@ -201,6 +201,14 @@
 
   function waitsWindow(node) {
     return node.type === "wait" && node.params.mode === "window";
+  }
+
+  /** Стадия за выходом блока: её меняют ожидание опроса, отказ и проверка причины отказа. */
+  function stageAfter(node, stageKey, port) {
+    if (waitsWindow(node)) return "window";
+    if (node.type === "decline") return node.params.reason === "low_rate" ? "low_rate" : "declined";
+    if (node.type === "is_low_rate") return port === "yes" ? "low_rate" : "declined";
+    return stageKey;
   }
 
   function numberProblem(value, spec) {
@@ -277,13 +285,12 @@
           fail(`Блок «${label(node)}» стоит ${stages[stageKey]}, а работает только ${allowed}`, node);
           return;
         }
-        // За выходом ожидания опроса решение идёт уже «после окна ожидания».
-        const after = waitsWindow(node) ? "window" : stageKey;
         path.push(node.id);
         for (const port of block(node).ports) {
           const target = byId.get(links.get(`${node.id}\n${port.key}`));
-          if (!target) fail(`У блока «${label(node)}» не подключён выход «${port.label}»`, node);
-          else visit(target, after);
+          // За отказом пустой выход — не ошибка: диалог закрыт.
+          if (!target && !block(node).open) fail(`У блока «${label(node)}» не подключён выход «${port.label}»`, node);
+          else if (target) visit(target, stageAfter(node, stageKey, port.key));
         }
         path.pop();
       };
@@ -312,6 +319,8 @@
   /* ---------- Геометрия ---------- */
 
   function portSide(node, port) {
+    // Цепочка за отказом идёт вправо: проверка причины и встречная стоят в его ряду.
+    if (node.type === "decline") return "right";
     if (port === "next") return "down";
     return (port === "yes") !== node.flip ? "down" : "right";
   }
@@ -413,23 +422,6 @@
     return node.title ? block(node).title : "";
   }
 
-  /** Что уходит экспедитору вместе с отказом: встречная «Готов от» у причины «низкая ставка». */
-  function counterNote(node) {
-    if (node.type !== "decline") return null;
-    const rule = "меньшая из прямой ставки ближайшей машины и ставки круга. Назвать нечем — отказ уходит без неё";
-    if (node.params.reason === "low_rate") {
-      return { text: "+ встречная «Готов от»", sure: true, hint: `К отказу прикладывается встречная «Готов от»: ${rule}.` };
-    }
-    if (node.params.reason === "auto") {
-      return {
-        text: "низкая ставка → «Готов от»",
-        sure: false,
-        hint: `Если причина по фактам — «низкая ставка», к отказу прикладывается встречная «Готов от»: ${rule}. У остальных причин встречной нет.`,
-      };
-    }
-    return null;
-  }
-
   function drawNodes() {
     nodeLayer.replaceChildren(
       ...state.doc.nodes.map((node) => {
@@ -451,20 +443,17 @@
           el("div", "algo-node-title", label(node)),
           el("div", "algo-node-sub", subtitle(node)),
         );
-        const note = counterNote(node);
-        if (note) {
-          const tag = el("span", "algo-node-tag", note.text);
-          tag.title = note.hint;
-          if (!note.sure) tag.classList.add("is-maybe");
-          box.append(tag);
-        }
         for (const port of type.ports) {
-          const dot = el("span", "algo-port", port.key === "next" ? "↓" : port.label);
+          const arrow = portSide(node, port.key) === "right" ? "→" : "↓";
+          const dot = el("span", "algo-port", port.key === "next" ? arrow : port.label);
           dot.dataset.port = port.key;
           dot.dataset.side = portSide(node, port.key);
           dot.setAttribute("role", "button");
           dot.title = `Выход «${port.label}»: тяните к блоку, чтобы связать`;
-          if (!findEdge(node.id, port.key)) dot.classList.add("is-free");
+          if (!findEdge(node.id, port.key)) {
+            dot.classList.add(type.open ? "is-open" : "is-free");
+            if (type.open) dot.title = `Выход «${port.label}» пуст: диалог закрыт. Тяните к блоку, чтобы связать`;
+          }
           if (state.link && state.link.from === node.id && state.link.port === port.key) dot.classList.add("is-armed");
           box.append(dot);
         }
@@ -879,7 +868,8 @@
         const target = edge && nodeById(edge.to);
         const row = el("li");
         row.append(el("b", "", port.key === "next" ? "далее" : port.label));
-        const where = el("span", target ? "" : "is-free", target ? label(target) : "не подключён");
+        const unlinked = type.open ? "пусто — диалог закрыт" : "не подключён";
+        const where = el("span", target || type.open ? "" : "is-free", target ? label(target) : unlinked);
         row.append(where);
         if (edge) {
           const cut = el("button", "btn-ghost", "×");

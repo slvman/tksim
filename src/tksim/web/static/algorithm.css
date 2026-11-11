@@ -206,28 +206,6 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* Ярлык на нижней кромке блока «Отказ»: что уходит экспедитору вместе с отказом. */
-.algo-node-tag {
-  position: absolute;
-  left: 12px;
-  bottom: 0;
-  transform: translateY(50%);
-  max-width: calc(100% - 20px);
-  height: 18px;
-  padding: 0 7px;
-  overflow: hidden;
-  border: 1px solid var(--amber);
-  border-radius: 9px;
-  background: var(--panel-2);
-  color: var(--amber);
-  font-size: 10px;
-  font-weight: 650;
-  line-height: 16px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-/* Причина «по ситуации»: встречная уйдёт, только если выйдет «низкая ставка». */
-.algo-node-tag.is-maybe { border-style: dashed; color: var(--muted); border-color: var(--muted); }
 .algo-port {
   position: absolute;
   display: flex;
@@ -248,6 +226,8 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
 .algo-port:hover,
 .algo-port.is-armed { background: var(--amber); border-color: var(--amber); color: var(--ink); }
 .algo-port.is-free { border-color: var(--danger); color: var(--danger); }
+/* Пустой выход за отказом — не ошибка: диалог закрыт. */
+.algo-port.is-open { border-style: dashed; color: var(--muted); }
 .algo-port.is-free:hover,
 .algo-port.is-free.is-armed { color: var(--ink); }
 .algo-port[data-side="down"] { left: 50%; bottom: 0; transform: translate(-50%, 50%); }

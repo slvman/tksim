@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from test_ask_price import _sim as _ask_sim
 from test_booking_flow import _fill, _negotiation, _ready_offer, _sim, _texts
 from test_phase1_sim import _cargo, _offer
+from tksim.agents.carrier import CarrierAgent
 from tksim.agents.rules import INSTANT_MARGIN_EXTRA, minimum_rate
 from tksim.algorithm import (
     ASK,
@@ -22,6 +23,7 @@ from tksim.algorithm import (
     AlgoParams,
     Algorithm,
     AlgorithmError,
+    Node,
     default_document,
     parse_algorithm,
     upgrade_document,
@@ -298,8 +300,12 @@ def test_scheme_without_window_declines_instead_of_waiting(engine: WorldEngine) 
     document = default_document()
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "wait"]
     document["edges"] = [edge for edge in document["edges"] if edge["from"] != "wait"]
-    document["nodes"].append({"id": "no_wait", "type": "decline", "x": 320, "y": 280, "params": {"reason": "low_rate"}})
+    document["nodes"] += [
+        {"id": "no_wait", "type": "decline", "x": 320, "y": 280, "params": {"reason": "low_rate"}},
+        {"id": "no_wait_from", "type": "counter", "x": 600, "y": 280},
+    ]
     _relink(document, "instant", "no", "no_wait")
+    _relink(document, "no_wait", "next", "no_wait_from")
     _use(engine, "ТК1", document)
     sim, cargo, threshold, instant = _threshold_case(engine)
     offer = _send(sim, cargo, "o-1", instant - 1)
@@ -307,6 +313,101 @@ def test_scheme_without_window_declines_instead_of_waiting(engine: WorldEngine) 
     assert offer.counter_rate_rub == threshold
     assert _texts(sim, offer.conversation_id)[-1].startswith("Отказ: низкая ставка. Готов от")
     assert "ТК1" not in sim.boards
+
+
+def test_builtin_scheme_shows_the_counter_after_each_refusal() -> None:
+    """За отказом «по ситуации» — проверка причины и встречная, за «низкой ставкой» — сразу встречная."""
+    declines = [node for node in DEFAULT_ALGORITHM.nodes if node.type == "decline"]
+    assert len(declines) == 7
+    for decline in declines:
+        after = DEFAULT_ALGORITHM.follow(decline, "next")
+        assert after is not None, decline.node_id
+        if decline.param("reason") == "low_rate":
+            assert after.type == "counter"
+            continue
+        assert decline.param("reason") == "auto" and after.type == "is_low_rate"
+        counter = DEFAULT_ALGORITHM.follow(after, "yes")
+        assert counter is not None and counter.type == "counter"
+        # «Нет» пуст: у остальных причин встречной нет, диалог просто закрыт.
+        assert DEFAULT_ALGORITHM.follow(after, "no") is None
+
+
+def test_refusal_without_the_counter_block_names_no_rate(engine: WorldEngine) -> None:
+    """Встречная уходит, только если решение дошло до блока «Встречная „Готов от“»."""
+    document = default_document()
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] != "quote_no"]
+    _use(engine, "ТК1", document)
+    sim, cargo, threshold, _instant = _threshold_case(engine)
+    offer = _send(sim, cargo, "o-1", threshold - 1)
+    assert offer.state == "declined" and offer.reason == "low_rate"
+    assert offer.counter_rate_rub is None
+    assert _texts(sim, offer.conversation_id)[-1] == "Отказ: низкая ставка."
+
+
+def test_counter_follows_the_reason_check(engine: WorldEngine) -> None:
+    """Проверка причины ведёт к встречной по «да». Если встречная стоит за «нет», она не уходит."""
+    document = default_document()
+    _relink(document, "quote_low", "no", "quote_from")
+    document["edges"] = [
+        edge for edge in document["edges"] if not (edge["from"] == "quote_low" and edge["port"] == "yes")
+    ]
+    with pytest.raises(AlgorithmError, match="«Встречная «Готов от»» стоит после отказа, а работает только"):
+        parse_algorithm(document)
+
+
+def test_blocks_after_a_refusal_stay_on_their_stage() -> None:
+    # Встречная сразу за отказом «по ситуации»: причина ещё не известна.
+    document = default_document()
+    _relink(document, "quote_no", "next", "quote_from")
+    with pytest.raises(AlgorithmError, match="работает только после отказа «низкая ставка»"):
+        parse_algorithm(document)
+    # За отказом — только проверка причины и встречная.
+    document = default_document()
+    _relink(document, "quote_no", "next", "ready")
+    with pytest.raises(AlgorithmError, match="«Ответить «Готов»» стоит после отказа"):
+        parse_algorithm(document)
+    # Проверка причины — только за отказом.
+    document = default_document()
+    _relink(document, "start", "next", "quote_low")
+    with pytest.raises(AlgorithmError, match="«Причина — низкая ставка\\?» стоит после ставки экспедитора"):
+        parse_algorithm(document)
+    # Причина названа в блоке — встречная может стоять сразу за ним.
+    document = default_document()
+    _node(document, "quote_no")["params"]["reason"] = "low_rate"
+    _relink(document, "quote_no", "next", "quote_from")
+    parse_algorithm(document)
+    # Причина не «низкая ставка» — до встречной решение не дойдёт и через проверку.
+    document = default_document()
+    _node(document, "quote_no")["params"]["reason"] = "late"
+    algorithm = parse_algorithm(document)
+    assert not CarrierAgent._names_counter(algorithm, cast(Node, algorithm.node("quote_no")), "late")
+
+
+def test_file_saved_before_the_counter_block_keeps_the_counter(engine: WorldEngine) -> None:
+    """Схема версии 2 читается с прежним поведением: за каждым отказом встают проверка и встречная."""
+    old = default_document()
+    gone = {node["id"] for node in old["nodes"] if node["type"] in {"is_low_rate", "counter"}}
+    old["nodes"] = [node for node in old["nodes"] if node["id"] not in gone]
+    old["edges"] = [edge for edge in old["edges"] if edge["from"] not in gone and edge["to"] not in gone]
+    old["version"] = 2
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION and len(upgraded["nodes"]) == len(old["nodes"]) + 13
+    assert upgrade_document(upgraded) is upgraded
+    algorithm = parse_algorithm(upgraded)
+    for decline in (node for node in algorithm.nodes if node.type == "decline"):
+        assert CarrierAgent._names_counter(algorithm, decline, "low_rate"), decline.node_id
+        assert not CarrierAgent._names_counter(algorithm, decline, "no_truck")
+    # Новые блоки не ложатся на прежние.
+    spots = [(node.x, node.y) for node in algorithm.nodes]
+    assert all(
+        abs(ax - bx) >= 240 or abs(ay - by) >= 90
+        for index, (ax, ay) in enumerate(spots)
+        for bx, by in spots[index + 1 :]
+    )
+    _use(engine, "ТК1", upgraded)
+    sim, cargo, threshold, _instant = _threshold_case(engine)
+    offer = _send(sim, cargo, "o-1", threshold - 1)
+    assert offer.reason == "low_rate" and offer.counter_rate_rub == threshold
 
 
 def test_each_wait_block_continues_by_its_own_output(engine: WorldEngine) -> None:
@@ -618,13 +719,13 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 8 == len(upgraded["nodes"])
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 12 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
-    assert entry is not None and entry.node_id == "ask_2" and entry.x == 40 - 560
+    assert entry is not None and entry.node_id == "ask_2" and entry.x == 40 - 1180
     assert upgrade_document(upgraded) is upgraded
-    # Версия 2 без входа — вход убрали намеренно.
+    # Нынешняя версия без входа — вход убрали намеренно.
     removed = _without_ask(default_document())
     assert upgrade_document(removed) is removed
     assert parse_algorithm(removed).entry("price_request") is None
