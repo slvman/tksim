@@ -85,7 +85,7 @@ SCHEME_KEYS = [
     "instant__extra",
     "wait__min",
     "wait__max",
-    "stall__max_min",
+    "stall__limit",
 ]
 
 
@@ -172,7 +172,7 @@ def test_parse_requires_exactly_the_scheme_numbers_and_reasoning(scenario: Scena
     extra = json.loads(_json())
     extra["note"] = 1
     assert parse_patch(json.dumps(extra), company) == "неверная форма ответа"
-    for key in ("chain_surcharge", "margin_max", "instant__extra", "stall__max_min"):
+    for key in ("chain_surcharge", "margin_max", "instant__extra", "stall__limit"):
         missing = json.loads(_json())
         del missing[key]
         assert parse_patch(json.dumps(missing), company) == "неверная форма ответа", key
@@ -186,7 +186,7 @@ def test_parse_refuses_numbers_outside_their_bounds(scenario: Scenario) -> None:
     for overrides, text in (
         ({"wait__min": 30}, "«от» больше «до»"),
         ({"wait__max": 12.5}, "нужно целое число"),
-        ({"stall__max_min": -5}, "нужно целое число ≥ 0"),
+        ({"stall__limit": -5}, "нужно целое число ≥ 0"),
         ({"idle_step_hours": 0}, "нужно число больше 0"),
         ({"out_direction_margin": -1}, "нужно число ≥ 0"),
         ({"margin_min": 31}, "«Маржа не ниже» больше"),
@@ -422,9 +422,9 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
             "шаг уступки",
             "порог пары «в круг», %",
             "«Покрывает маржу + запас?»: запас к марже",
-            "«Ждать окно»: окно от, мин",
-            "«Ждать окно»: окно до, мин",
-            "«Пауза ради выгодного»: пауза не дольше, мин",
+            "«Ожидание»: окно от, мин",
+            "«Ожидание»: окно до, мин",
+            "«Ожидание»: пауза не дольше, мин",
         ]
         home = next(change for change in row["changes"] if change["key"] == "home_direction_margin")
         assert home["before"] == 4
@@ -640,7 +640,7 @@ def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
     assert schema["json_schema"]["schema"]["required"] == [*SCHEME_KEYS, "reasoning"]
     properties = schema["json_schema"]["schema"]["properties"]
     assert properties["home_direction_margin"]["type"] == "number"
-    assert properties["wait__min"] == {"type": "integer", "description": "«Ждать окно»: окно от, мин"}
+    assert properties["wait__min"] == {"type": "integer", "description": "«Ожидание»: окно от, мин"}
     for key in _OMITTED_REQUEST_KEYS:
         assert key not in body
     # Агент шлёт схему ответа под числа своей компании: клиент отправляет её как есть.
@@ -850,7 +850,7 @@ def test_chart_payload_keeps_flat_days_and_marks_api_errors(scenario: Scenario, 
         assert [item["key"] for item in chart["series"]] == SCHEME_KEYS
         assert all(len(item["points"]) == 3 for item in chart["series"])
         window = next(item for item in chart["series"] if item["key"] == "wait__max")
-        assert window["label"] == "«Ждать окно»: окно до, мин"
+        assert window["label"] == "«Ожидание»: окно до, мин"
         assert [point["value"] for point in window["points"]] == [20, 20, 20]
         assert all(point["flat"] for point in window["points"])
         series = chart["series"][0]

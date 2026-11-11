@@ -44,7 +44,7 @@ def test_agent_numbers_are_the_numbers_of_the_scheme(scenario: Scenario) -> None
     # Параметры ТК — из схемы; пустые числа блоков — из настроек компании.
     assert values["out_direction_margin"] == DEFAULT_ALGORITHM.params.out_direction_margin == 12
     assert values["instant__extra"] == 5
-    assert (values["wait__min"], values["wait__max"], values["stall__max_min"]) == (
+    assert (values["wait__min"], values["wait__max"], values["stall__limit"]) == (
         company.policy.carrier_offer_window_min,
         company.policy.carrier_offer_window_max,
         company.policy.carrier_stall_max_min,
@@ -79,7 +79,7 @@ def test_adding_a_block_gives_the_agent_one_more_number(scenario: Scenario) -> N
     outline = scheme_outline(company)
     assert "«Хватает после окна?» (блок «Покрывает маржу + запас?») (число late__extra)" in outline
     assert "ждать окно от wait__min до wait__max минут" in outline
-    assert "пауза не дольше stall__max_min минут" in outline
+    assert "пауза не дольше stall__limit минут" in outline
     assert scenario.find_company("ТК2").flow is DEFAULT_ALGORITHM
 
 
@@ -92,7 +92,7 @@ def test_prompt_lists_every_number_and_the_scheme(scenario: Scenario, tmp_path: 
         assert "Верни JSON ровно с этими числами (16) и строкой reasoning" in head
         for key in SCHEME_KEYS:
             assert f"- {key} — " in head, key
-        assert "- wait__max — «Ждать окно»: окно до, мин. Целое число не меньше 0. Сейчас 20." in head
+        assert "- wait__max — «Ожидание»: окно до, мин. Целое число не меньше 0. Сейчас 20." in head
         assert "- idle_step_hours — шаг простоя, ч." in head and "Число больше 0. Сейчас 3." in head
         assert "- margin_min не больше margin_max." in head
         assert "- wait__min не больше wait__max." in head
@@ -100,10 +100,13 @@ def test_prompt_lists_every_number_and_the_scheme(scenario: Scenario, tmp_path: 
         assert "Вход «Экспедитор назвал ставку»:" in head
         assert "- «Покрывает маржу + запас?» (число instant__extra): да → ответ «Готов»;" in head
         assert "Вход «Экспедитор предложил сделку»:" in head
+        assert "Вход «Экспедитор запросил ставку»:" in head
+        assert "ждать окно от wait__min до wait__max минут: далее → «Проходит порог или круг?»" in head
+        assert "пауза не дольше stall__limit минут: далее → «Проходит порог или круг?»" in head
         assert "пять" not in head
         view = company_view(sim, engine.clock.now)
         assert list(view["parameters"]) == SCHEME_KEYS
-        assert view["parameters"]["stall__max_min"] == 40
+        assert view["parameters"]["stall__limit"] == 40
     finally:
         engine.close()
 
@@ -114,7 +117,7 @@ def test_agent_changes_block_numbers_and_formula_constants(scenario: Scenario, t
             _json(
                 instant__extra=2,
                 wait__max=30,
-                stall__max_min=15,
+                stall__limit=15,
                 out_direction_margin=14,
                 idle_step_hours=2,
                 reasoning="Отвечаю быстрее и жду дольше.",
@@ -134,7 +137,7 @@ def test_agent_changes_block_numbers_and_formula_constants(scenario: Scenario, t
         assert instant is not None and instant.param("extra") == 2
         # «От» агент не трогал: блок и дальше берёт его из настроек компании.
         assert wait is not None and wait.param("min") is None and wait.param("max") == 30
-        assert stall is not None and stall.param("max_min") == 15
+        assert stall is not None and stall.param("limit") == 15
         assert flow.params.out_direction_margin == 14 and flow.params.idle_step_hours == 2
         # Пять чисел порога в прогоне — те же, что в схеме.
         assert company.tuning == CarrierTuning(**flow.params.tuning())
@@ -148,7 +151,7 @@ def test_agent_changes_block_numbers_and_formula_constants(scenario: Scenario, t
         assert not row.unchanged
         assert row.before["wait__max"] == 20 and row.after["wait__max"] == 30
         title = row.title()
-        assert "«Ждать окно»: окно до, мин 20 → 30" in title
+        assert "«Ожидание»: окно до, мин 20 → 30" in title
         assert "«Покрывает маржу + запас?»: запас к марже 5 → 2" in title
         assert "маржа выезда из дома 12 → 14" in title
         # В заголовке только изменившиеся числа.
@@ -195,12 +198,14 @@ def test_agent_follows_a_scheme_edited_during_the_run(scenario: Scenario, tmp_pa
     """Схему поправили в редакторе: в тот же вечер агент получает её числа и отвечает уже ими."""
     document = default_document()
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "stall"]
-    document["edges"] = [edge for edge in document["edges"] if edge["to"] != "stall"]
-    document["edges"].append({"from": "rival", "port": "yes", "to": "confirm"})
+    document["edges"] = [
+        edge for edge in document["edges"] if edge["from"] != "stall" and edge["to"] != "stall"
+    ]
+    document["edges"].append({"from": "recheck", "port": "yes", "to": "confirm"})
     document["params"]["pass_direction_margin"] = 9
-    keys = [key for key in SCHEME_KEYS if key != "stall__max_min"]
+    keys = [key for key in SCHEME_KEYS if key != "stall__limit"]
     answer = json.loads(_json(pass_direction_margin=8))
-    del answer["stall__max_min"]
+    del answer["stall__limit"]
     script = Script([_json(), json.dumps(answer)])
     engine, sim = _world(scenario, tmp_path, script)
     try:
@@ -211,7 +216,7 @@ def test_agent_follows_a_scheme_edited_during_the_run(scenario: Scenario, tmp_pa
         first, second = sim.parameter_journal
         # Первый ответ — под встроенную схему: в нём лишнее число, которого в схеме уже нет.
         assert first.unchanged and first.reason == "неверная форма ответа"
-        assert "stall__max_min" not in script.prompts[0].split("Данные ТК1:\n", 1)[0]
+        assert "stall__limit" not in script.prompts[0].split("Данные ТК1:\n", 1)[0]
         assert not second.unchanged and list(second.after) == keys
         assert sim._company("ТК1").flow.params.pass_direction_margin == 8
         assert sim._company("ТК1").flow.node("stall") is None
@@ -252,7 +257,7 @@ def test_agent_numbers_are_written_into_the_saved_scheme(tmp_path: Path) -> None
         # Редактор показывает числа агента: это свой вариант ТК1, отметка версии сменилась.
         assert shown["own"] is True and shown["revision"] != before["revision"]
         assert _node(shown["algorithm"], "instant")["params"]["extra"] == 3
-        assert _node(shown["algorithm"], "wait")["params"] == {"min": None, "max": 25}
+        assert _node(shown["algorithm"], "wait")["params"] == {"mode": "window", "min": None, "max": 25, "limit": None}
         assert shown["algorithm"]["params"]["margin_max"] == 28
         assert shown["algorithm"]["params"]["home_direction_margin"] == 6
         stored = json.loads((tmp_path / "algorithms.json").read_text(encoding="utf-8"))
@@ -311,7 +316,7 @@ def test_editor_opened_before_the_agent_is_told_about_the_newer_numbers(tmp_path
         opened = client.get("/api/companies/ТК1/algorithm").json()
         session.sim.run_until(MORNING)
         edited = opened["algorithm"]
-        _node(edited, "stall")["params"]["max_min"] = 10
+        _node(edited, "stall")["params"]["limit"] = 10
         refused = client.post("/api/companies/ТК1/algorithm", params={"base": opened["revision"]}, json=edited)
         assert refused.status_code == 409
         company = session.engine.scenario.find_company("ТК1")
@@ -320,8 +325,8 @@ def test_editor_opened_before_the_agent_is_told_about_the_newer_numbers(tmp_path
         # Редактор перечитал схему: числа агента в ней, правка паузы ложится поверх.
         fresh = client.get("/api/companies/ТК1/algorithm").json()
         assert _node(fresh["algorithm"], "instant")["params"]["extra"] == 3
-        _node(fresh["algorithm"], "stall")["params"]["max_min"] = 10
+        _node(fresh["algorithm"], "stall")["params"]["limit"] = 10
         saved = client.post("/api/companies/ТК1/algorithm", params={"base": fresh["revision"]}, json=fresh["algorithm"])
         assert saved.status_code == 200
         company = session.engine.scenario.find_company("ТК1")
-        assert number_values(company)["stall__max_min"] == 10 and number_values(company)["instant__extra"] == 3
+        assert number_values(company)["stall__limit"] == 10 and number_values(company)["instant__extra"] == 3

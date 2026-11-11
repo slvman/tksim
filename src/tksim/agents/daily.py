@@ -34,6 +34,8 @@ from tksim.algorithm import (
     BLOCKS,
     DEFAULT_ALGORITHM,
     REASON_CHOICES,
+    WAIT,
+    WAIT_WINDOW,
     Algorithm,
     AlgorithmError,
     Node,
@@ -769,10 +771,10 @@ def _outcome(node: Node | None) -> str:
         return "подтверждение рейса"
     if kind == "decline":
         return f"отказ ({_REASON_RU.get(str(node.param('reason')), 'по ситуации')})"
-    if kind == "wait_window":
-        return f"ждать окно от {node.node_id}__min до {node.node_id}__max минут"
-    if kind == "stall":
-        return f"пауза не дольше {node.node_id}__max_min минут"
+    if kind == WAIT:
+        if node.param("mode") == WAIT_WINDOW:
+            return f"ждать окно от {node.node_id}__min до {node.node_id}__max минут"
+        return f"пауза не дольше {node.node_id}__limit минут"
     return _named(node)
 
 
@@ -784,7 +786,7 @@ def scheme_outline(company: Company) -> str:
     flow = company.flow
     live = reachable(flow)
     lines = ["Схема, по которой ТК1 отвечает на ставку экспедитора (её числа — в списке выше):"]
-    for entry_type in ("start", "window_closed", "proposal"):
+    for entry_type in ("price_request", "start", "proposal"):
         entry = flow.entry(entry_type)
         if entry is None:
             continue
@@ -796,6 +798,11 @@ def scheme_outline(company: Company) -> str:
             if node is None or node.node_id in seen:
                 continue
             seen.add(node.node_id)
+            if node.type == WAIT:
+                after = flow.follow(node, "next")
+                lines.append(f"- {_outcome(node)}: далее → {_outcome(after)}.")
+                queue = [after, *queue]
+                continue
             if node.block.group != "check":
                 if not seen - {node.node_id}:
                     lines.append(f"- сразу: {_outcome(node)}.")

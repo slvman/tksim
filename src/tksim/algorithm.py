@@ -1,17 +1,16 @@
 """Алгоритм ответа ТК экспедитору: блоки, связи и числа одной компании.
 
-Схема — четыре входа и цепочки блоков от каждого:
+Схема — три входа и цепочки блоков от каждого:
 
 - «Экспедитор запросил ставку» — пришёл запрос цены без ставки экспедитора
   (сюда же решение возвращается, когда пришёл ответ по плечу круга);
 - «Экспедитор назвал ставку» — пришёл опрос со ставкой;
-- «Окно ожидания закрылось» — вышел срок блока «Ждать окно»;
-- «Экспедитор предложил сделку» — пришло предложение сделки после «Готов»
-  (сюда же решение возвращается после паузы ради более выгодного диалога).
+- «Экспедитор предложил сделку» — пришло предложение сделки после «Готов».
 
 Агент ТК (``tksim.agents.carrier``) идёт от входа по связям до блока-исхода. Проверка
-выбирает выход «да» или «нет», исход отвечает экспедитору или ставит ожидание.
-Встроенная схема повторяет порядок шагов, который раньше был зашит в коде.
+выбирает выход «да» или «нет», ответ закрывает проход. Блок «Ожидание» останавливает
+проход, а когда ждать больше нечего, решение идёт дальше по его выходу: что стоит после
+ожидания, то и решает. Встроенная схема повторяет порядок шагов, который раньше был зашит в коде.
 Вход «Экспедитор запросил ставку» необязателен: схема без него отвечает на запрос
 цены по встроенной цепочке.
 
@@ -36,6 +35,7 @@ NODE_ID = re.compile(r"[A-Za-z0-9_]{1,40}")
 
 ASK = "ask"
 ARRIVAL = "arrival"
+# Стадия без своего входа: в неё решение попадает по выходу ожидания опроса.
 WINDOW = "window"
 DEAL = "deal"
 STAGE_RU = {
@@ -44,6 +44,20 @@ STAGE_RU = {
     WINDOW: "после окна ожидания",
     DEAL: "после предложения сделки",
 }
+
+# Блок «Ожидание» один, а чего ТК ждёт — его настройка. От неё зависит, где блок может стоять.
+WAIT = "wait"
+WAIT_WINDOW = "window"
+WAIT_RIVAL = "rival"
+WAIT_CHOICES = (
+    (WAIT_WINDOW, "опрос дороже или круг"),
+    (WAIT_RIVAL, "исход выгодного диалога"),
+)
+WAIT_STAGES: dict[str, tuple[str, ...]] = {WAIT_WINDOW: (ARRIVAL,), WAIT_RIVAL: (DEAL,)}
+# Прежние два блока ожидания: сохранённые схемы с ними читаются как «Ожидание» с настройкой.
+_LEGACY_WAIT = {"wait_window": WAIT_WINDOW, "stall": WAIT_RIVAL}
+# Прежний вход «Окно ожидания закрылось»: его цепочка теперь идёт от выхода блока «Ожидание».
+_LEGACY_WINDOW_ENTRY = "window_closed"
 
 REASONS = ("no_truck", "late", "low_rate", "truck_busy")
 AUTO_REASON = "auto"
@@ -85,6 +99,8 @@ class ParamSpec:
     positive: bool = False
     choices: tuple[tuple[str, str], ...] = ()
     group: str = ""
+    # (ключ, значение): поле действует, только пока соседняя настройка блока стоит в этом значении.
+    when: tuple[str, str] | None = None
     # Как число называется в журнале дневного агента и в его подсказке.
     name: str = ""
 
@@ -105,6 +121,7 @@ class ParamSpec:
             "positive": self.positive,
             "choices": [{"value": value, "label": label} for value, label in self.choices],
             "group": self.group,
+            "when": None if self.when is None else {"key": self.when[0], "value": self.when[1]},
         }
 
 
@@ -112,7 +129,7 @@ class ParamSpec:
 class BlockType:
     key: str
     title: str
-    # entry — вход, check — проверка «да / нет», wait — ожидание, answer — ответ экспедитору.
+    # entry — вход, check — проверка «да / нет», wait — ожидание с выходом «далее», answer — ответ экспедитору.
     group: str
     hint: str
     ports: tuple[tuple[str, str], ...] = ()
@@ -120,6 +137,8 @@ class BlockType:
     params: tuple[ParamSpec, ...] = ()
     # Вход: стадия, которую он открывает.
     opens: str | None = None
+    # (ключ настройки, значение → стадии): место блока зависит от его настройки.
+    stages_by: tuple[str, tuple[tuple[str, tuple[str, ...]], ...]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +150,9 @@ class BlockType:
             "stages": list(self.stages),
             "params": [spec.to_dict() for spec in self.params],
             "entry": self.opens is not None,
+            "stages_by": None
+            if self.stages_by is None
+            else {"key": self.stages_by[0], "stages": {value: list(stages) for value, stages in self.stages_by[1]}},
         }
 
 
@@ -159,21 +181,10 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         opens=ARRIVAL,
     ),
     BlockType(
-        "window_closed",
-        "Окно ожидания закрылось",
-        "entry",
-        "Вход: вышел срок блока «Ждать окно». ТК заново решает по каждому собранному опросу, "
-        "начиная с самой дорогой ставки.",
-        ports=_NEXT,
-        stages=(WINDOW,),
-        opens=WINDOW,
-    ),
-    BlockType(
         "proposal",
         "Экспедитор предложил сделку",
         "entry",
-        "Вход: после «Готов» экспедитор предложил сделку. Сюда же решение возвращается, "
-        "когда кончилась пауза ради выгодного диалога или соперник определился.",
+        "Вход: после «Готов» экспедитор предложил сделку.",
         ports=_NEXT,
         stages=(DEAL,),
         opens=DEAL,
@@ -271,7 +282,7 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "Есть диалог выгоднее?",
         "check",
         "«Да», если по каждой подходящей машине у ТК жив более выгодный диалог: соло или пара "
-        "«в круг». После паузы соперником считается только уже подтверждённая перевозка.",
+        "«в круг». После вышедшего срока ожидания соперником считается только уже подтверждённая перевозка.",
         ports=_YES_NO,
         stages=(DEAL,),
     ),
@@ -285,13 +296,24 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         stages=(DEAL,),
     ),
     BlockType(
-        "wait_window",
-        "Ждать окно",
+        WAIT,
+        "Ожидание",
         "wait",
-        "ТК не отвечает сразу: ждёт случайный срок в этих пределах — вдруг придёт опрос дороже "
-        "или вариант «в круг». Окно одно на ТК; потом решение идёт от входа «Окно ожидания закрылось».",
-        stages=(ARRIVAL,),
+        "ТК молчит, а потом решение идёт дальше по выходу блока. «Опрос дороже или круг» — после ставки "
+        "экспедитора: срок случайный от–до, окно одно на ТК; когда оно закрылось, по каждому грузу остаётся "
+        "самый дорогой опрос. «Исход выгодного диалога» — после предложения сделки: ТК ждёт, пока по машине "
+        "жив диалог выгоднее, но не дольше срока; выгодного диалога нет — проходит без остановки.",
+        ports=_NEXT,
+        stages=(ARRIVAL, DEAL),
+        stages_by=("mode", tuple(WAIT_STAGES.items())),
         params=(
+            ParamSpec(
+                "mode",
+                "Чего ждать",
+                "choice",
+                WAIT_WINDOW,
+                choices=WAIT_CHOICES,
+            ),
             ParamSpec(
                 "min",
                 "От",
@@ -299,6 +321,7 @@ BLOCK_LIST: tuple[BlockType, ...] = (
                 None,
                 unit="мин",
                 inherit="carrier_offer_window_min",
+                when=("mode", WAIT_WINDOW),
                 name="окно от",
             ),
             ParamSpec(
@@ -308,7 +331,18 @@ BLOCK_LIST: tuple[BlockType, ...] = (
                 None,
                 unit="мин",
                 inherit="carrier_offer_window_max",
+                when=("mode", WAIT_WINDOW),
                 name="окно до",
+            ),
+            ParamSpec(
+                "limit",
+                "Не дольше",
+                "integer",
+                None,
+                unit="мин",
+                inherit="carrier_stall_max_min",
+                when=("mode", WAIT_RIVAL),
+                name="пауза не дольше",
             ),
         ),
     ),
@@ -320,25 +354,6 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "идёт заново от входа «Экспедитор запросил ставку». Если вопроса в пути нет, ТК называет "
         "ставку сразу.",
         stages=(ASK,),
-    ),
-    BlockType(
-        "stall",
-        "Пауза ради выгодного",
-        "wait",
-        "ТК молчит не дольше этого срока. Решение повторяется от входа «Экспедитор предложил сделку», "
-        "как только соперник определился или срок вышел.",
-        stages=(DEAL,),
-        params=(
-            ParamSpec(
-                "max_min",
-                "Не дольше",
-                "integer",
-                None,
-                unit="мин",
-                inherit="carrier_stall_max_min",
-                name="пауза не дольше",
-            ),
-        ),
     ),
     BlockType(
         "quote",
@@ -570,6 +585,14 @@ class Node:
     def label(self) -> str:
         return self.title or self.block.title
 
+    @property
+    def stages(self) -> tuple[str, ...]:
+        """Стадии, на которых блок работает. У «Ожидания» их выбирает настройка «Чего ждать»."""
+        rule = self.block.stages_by
+        if rule is None:
+            return self.block.stages
+        return dict(rule[1]).get(str(self.param(rule[0])), self.block.stages)
+
     def param(self, key: str) -> ParamValue:
         for name, value in self.params:
             if name == key:
@@ -650,8 +673,9 @@ def parse_algorithm(payload: Any) -> Algorithm:
     if unknown:
         raise AlgorithmError(f"Неизвестное поле: {unknown[0]}")
     params = _parse_params(data.get("params", {}))
-    nodes = _parse_nodes(data.get("nodes"))
-    edges = _parse_edges(data.get("edges", []), {node.node_id: node for node in nodes})
+    raw_nodes, raw_edges = _upgrade(data.get("nodes"), data.get("edges", []))
+    nodes = _parse_nodes(raw_nodes)
+    edges = _parse_edges(raw_edges, {node.node_id: node for node in nodes})
     algorithm = Algorithm(params=params, nodes=nodes, edges=edges)
     _check_flow(algorithm)
     return algorithm
@@ -678,6 +702,63 @@ def _parse_params(raw: Any) -> AlgoParams:
     return params
 
 
+def _upgrade(raw_nodes: Any, raw_edges: Any) -> tuple[Any, Any]:
+    """Схема, сохранённая до выхода у «Ожидания»: продолжение переезжает на этот выход.
+
+    Раньше после окна решение шло от входа «Окно ожидания закрылось», а после паузы
+    возвращалось ко входу «Экспедитор предложил сделку». Теперь цепочка прежнего входа
+    подключается к выходу каждого ожидания опроса, а за паузой встаёт её прежний итог:
+    порог ещё проходит — подтвердить, нет — отказ по ситуации.
+    """
+    if not isinstance(raw_nodes, list) or not isinstance(raw_edges, list):
+        return raw_nodes, raw_edges
+    # Битые блоки и связи остаются как есть: на них укажет обычная проверка.
+    items = [item for item in raw_nodes if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    links = [edge for edge in raw_edges if isinstance(edge, dict) and isinstance(edge.get("from"), str)]
+    kinds = {str(item.get("type")) for item in items}
+    if not kinds & {_LEGACY_WINDOW_ENTRY, *_LEGACY_WAIT}:
+        return raw_nodes, raw_edges
+    gone = {item["id"] for item in items if item.get("type") == _LEGACY_WINDOW_ENTRY}
+    nodes: list[Any] = [item for item in raw_nodes if not (item in items and item["id"] in gone)]
+    edges: list[Any] = [edge for edge in raw_edges if not (edge in links and edge["from"] in gone)]
+    after_window = next((edge.get("to") for edge in links if edge["from"] in gone), None)
+    wired = {edge["from"] for edge in links}
+    taken = {item["id"] for item in items}
+
+    def fresh(base: str) -> str:
+        index = 1
+        while f"{base}{index}" in taken:
+            index += 1
+        taken.add(f"{base}{index}")
+        return f"{base}{index}"
+
+    def number(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    for item in items:
+        kind, node_id = str(item.get("type")), item["id"]
+        if node_id in wired:
+            continue
+        params = item.get("params")
+        mode = _LEGACY_WAIT.get(kind) or (params.get("mode") if kind == WAIT and isinstance(params, dict) else None)
+        if mode == WAIT_WINDOW and after_window is not None:
+            edges.append({"from": node_id, "port": "next", "to": after_window})
+        elif kind == "stall":
+            x, y = number(item.get("x")), number(item.get("y"))
+            check, yes, no = fresh("after"), fresh("after"), fresh("after")
+            nodes += [
+                {"id": check, "type": "passes_threshold", "x": x, "y": y + 120},
+                {"id": yes, "type": "confirm", "x": x, "y": y + 240},
+                {"id": no, "type": "decline", "x": x + 280, "y": y + 120, "params": {"reason": AUTO_REASON}},
+            ]
+            edges += [
+                {"from": node_id, "port": "next", "to": check},
+                {"from": check, "port": "yes", "to": yes},
+                {"from": check, "port": "no", "to": no},
+            ]
+    return nodes, edges
+
+
 def _parse_nodes(raw: Any) -> tuple[Node, ...]:
     if not isinstance(raw, list) or not raw:
         raise AlgorithmError("В схеме нет блоков")
@@ -698,7 +779,8 @@ def _parse_nodes(raw: Any) -> tuple[Node, ...]:
         if node_id in seen:
             raise AlgorithmError(f"Два блока с одним id: {node_id}")
         seen.add(node_id)
-        block = BLOCKS.get(str(data.get("type")))
+        kind, raw_params = _legacy_wait(str(data.get("type")), data.get("params", {}))
+        block = BLOCKS.get(kind)
         if block is None:
             raise AlgorithmError(f"Неизвестный тип блока: {data.get('type')}")
         title = data.get("title", "")
@@ -716,10 +798,22 @@ def _parse_nodes(raw: Any) -> tuple[Node, ...]:
                 y=_coordinate(data.get("y"), title or block.title),
                 title="" if title == block.title else title,
                 flip=flip and len(block.ports) == 2,
-                params=_node_params(block, data.get("params", {}), title or block.title),
+                params=_node_params(block, raw_params, title or block.title),
             )
         )
     return tuple(nodes)
+
+
+def _legacy_wait(kind: str, raw: Any) -> tuple[str, Any]:
+    """«Ждать окно» и «Пауза ради выгодного» из старых файлов — «Ожидание» с той же настройкой."""
+    mode = _LEGACY_WAIT.get(kind)
+    if mode is None or not isinstance(raw, dict):
+        return (WAIT if mode else kind), raw
+    params = dict(cast(dict[str, Any], raw))
+    if mode == WAIT_RIVAL and "max_min" in params:
+        params["limit"] = params.pop("max_min")
+    params["mode"] = mode
+    return WAIT, params
 
 
 def _node_params(block: BlockType, raw: Any, label: str) -> tuple[tuple[str, ParamValue], ...]:
@@ -730,11 +824,15 @@ def _node_params(block: BlockType, raw: Any, label: str) -> tuple[tuple[str, Par
     unknown = sorted(set(data) - known)
     if unknown:
         raise AlgorithmError(f"Блок «{label}»: неизвестный параметр «{unknown[0]}»")
-    values = tuple(
-        (spec.key, _value(data.get(spec.key, spec.default), spec, where=f"Блок «{label}»"))
-        for spec in block.params
-    )
-    if block.key == "wait_window":
+    found: dict[str, ParamValue] = {}
+    for spec in block.params:
+        # Поле не своей настройки не действует: его значение не хранится и не проверяется.
+        if spec.when is not None and found.get(spec.when[0]) != spec.when[1]:
+            found[spec.key] = spec.default
+            continue
+        found[spec.key] = _value(data.get(spec.key, spec.default), spec, where=f"Блок «{label}»")
+    values = tuple(found.items())
+    if block.key == WAIT:
         low, high = dict(values)["min"], dict(values)["max"]
         if isinstance(low, int) and isinstance(high, int) and low > high:
             raise AlgorithmError(f"Блок «{label}»: «от» больше «до»")
@@ -818,16 +916,18 @@ def _check_flow(algorithm: Algorithm) -> None:
         stage = cast(str, entry.block.opens)
         reached |= _walk(algorithm, entry, stage)
     kinds = {cast(Node, algorithm.node(node_id)).type for node_id in reached}
-    if "wait_window" in kinds and "window_closed" not in entries:
-        raise AlgorithmError(
-            f"Есть блок «{BLOCKS['wait_window'].title}», но нет входа «{BLOCKS['window_closed'].title}»: "
-            "после окна решать будет нечем"
-        )
     if "ready" in kinds and "proposal" not in entries:
         raise AlgorithmError(
             f"Есть блок «{BLOCKS['ready'].title}», но нет входа «{BLOCKS['proposal'].title}»: "
             "на предложение сделки ответить будет нечем"
         )
+
+
+def stage_after(node: Node, stage: str) -> str:
+    """Стадия за выходом блока. Её меняет только ожидание опроса: дальше — «после окна ожидания»."""
+    if node.type == WAIT and node.param("mode") == WAIT_WINDOW:
+        return WINDOW
+    return stage
 
 
 @lru_cache(maxsize=64)
@@ -906,6 +1006,8 @@ def scheme_numbers(
         for spec in node.block.params:
             if not spec.numeric:
                 continue
+            if spec.when is not None and node.param(spec.when[0]) != spec.when[1]:
+                continue
             raw = node.param(spec.key)
             value = float(inherited[cast(str, spec.inherit)]) if raw is None else float(cast(float, raw))
             numbers.append(
@@ -962,7 +1064,7 @@ def with_numbers(algorithm: Algorithm, values: Mapping[str, float], inherited: M
         nodes=tuple(replace(node, params=tuple(nodes[node.node_id].items())) for node in algorithm.nodes),
     )
     for node in changed.nodes:
-        if node.type != "wait_window" or node.node_id not in reachable(changed):
+        if node.type != WAIT or node.param("mode") != WAIT_WINDOW or node.node_id not in reachable(changed):
             continue
         low, high = node.param("min"), node.param("max")
         low = inherited["carrier_offer_window_min"] if low is None else low
@@ -974,32 +1076,33 @@ def with_numbers(algorithm: Algorithm, values: Mapping[str, float], inherited: M
 
 def _walk(algorithm: Algorithm, entry: Node, stage: str) -> set[str]:
     """Обойти цепочку от входа: стадии блоков, подключённые выходы, отсутствие колец."""
-    done: set[str] = set()
+    done: set[tuple[str, str]] = set()
     path: list[str] = []
 
-    def visit(node: Node) -> None:
+    def visit(node: Node, stage: str) -> None:
         if node.node_id in path:
             start = path.index(node.node_id)
             ring = " → ".join(f"«{cast(Node, algorithm.node(item)).label}»" for item in [*path[start:], node.node_id])
             raise AlgorithmError(f"Блоки замкнуты в кольцо: {ring}. Решение не должно возвращаться назад")
-        if node.node_id in done:
+        if (node.node_id, stage) in done:
             return
-        if stage not in node.block.stages:
-            allowed = " или ".join(STAGE_RU[item] for item in node.block.stages)
+        if stage not in node.stages:
+            allowed = " или ".join(STAGE_RU[item] for item in node.stages)
             raise AlgorithmError(
                 f"Блок «{node.label}» стоит {STAGE_RU[stage]}, а работает только {allowed}"
             )
         path.append(node.node_id)
+        after = stage_after(node, stage)
         for port, label in node.block.ports:
             target = algorithm.follow(node, port)
             if target is None:
                 raise AlgorithmError(f"У блока «{node.label}» не подключён выход «{label}»")
-            visit(target)
+            visit(target, after)
         path.pop()
-        done.add(node.node_id)
+        done.add((node.node_id, stage))
 
-    visit(entry)
-    return done
+    visit(entry, stage)
+    return {node_id for node_id, _stage in done}
 
 
 def _node(
@@ -1101,24 +1204,25 @@ def default_document() -> dict[str, Any]:
         _node("quote", "covers_quote", 40, 160),
         _node("quote_no", "decline", 320, 160, reason=AUTO_REASON),
         _node("instant", "covers_margin", 40, 280, extra=5.0),
-        _node("wait", "wait_window", 320, 280),
         _node("ready", "ready", 40, 400),
-        # Окно ожидания закрылось.
-        _node("closed", "window_closed", 40, 560),
-        _node("passes", "passes_threshold", 40, 680),
-        _node("passes_no", "decline", 320, 680, reason=AUTO_REASON),
-        _node("ready_late", "ready", 40, 800),
+        # Ставка не берётся сразу: ждём опрос дороже или круг, потом решаем заново.
+        _node("wait", WAIT, 320, 280, mode=WAIT_WINDOW),
+        _node("passes", "passes_threshold", 320, 400),
+        _node("passes_no", "decline", 600, 400, reason=AUTO_REASON),
+        _node("ready_late", "ready", 320, 520),
         # Экспедитор предложил сделку.
-        _node("proposal", "proposal", 660, 40),
-        _node("round", "round_named", 660, 160, flip=True),
-        _node("leg", "close_round_leg", 940, 160, flip=True),
-        _node("leg_yes", "confirm", 1220, 160),
-        _node("leg_no", "decline", 940, 280, reason="low_rate"),
-        _node("recheck", "passes_threshold", 660, 400),
-        _node("recheck_no", "decline", 940, 400, reason=AUTO_REASON),
-        _node("rival", "rival_better", 660, 520, flip=True),
-        _node("stall", "stall", 940, 520),
-        _node("confirm", "confirm", 660, 640),
+        _node("proposal", "proposal", 940, 40),
+        _node("round", "round_named", 940, 160, flip=True),
+        _node("leg", "close_round_leg", 1220, 160, flip=True),
+        _node("leg_yes", "confirm", 1500, 160),
+        _node("leg_no", "decline", 1220, 280, reason="low_rate"),
+        _node("recheck", "passes_threshold", 940, 400),
+        _node("recheck_no", "decline", 1220, 400, reason=AUTO_REASON),
+        # Пока по машине жив диалог выгоднее, ждём его исход; нет такого — блок проходится сразу.
+        _node("stall", WAIT, 940, 520, mode=WAIT_RIVAL),
+        _node("after", "passes_threshold", 940, 640),
+        _node("after_no", "decline", 1220, 640, reason=AUTO_REASON),
+        _node("confirm", "confirm", 940, 760),
     ]
     links = [
         *ask_links,
@@ -1127,7 +1231,7 @@ def default_document() -> dict[str, Any]:
         ("quote", "no", "quote_no"),
         ("instant", "yes", "ready"),
         ("instant", "no", "wait"),
-        ("closed", "next", "passes"),
+        ("wait", "next", "passes"),
         ("passes", "yes", "ready_late"),
         ("passes", "no", "passes_no"),
         ("proposal", "next", "round"),
@@ -1135,10 +1239,11 @@ def default_document() -> dict[str, Any]:
         ("round", "no", "recheck"),
         ("leg", "yes", "leg_yes"),
         ("leg", "no", "leg_no"),
-        ("recheck", "yes", "rival"),
+        ("recheck", "yes", "stall"),
         ("recheck", "no", "recheck_no"),
-        ("rival", "yes", "stall"),
-        ("rival", "no", "confirm"),
+        ("stall", "next", "after"),
+        ("after", "yes", "confirm"),
+        ("after", "no", "after_no"),
     ]
     return {
         "version": VERSION,

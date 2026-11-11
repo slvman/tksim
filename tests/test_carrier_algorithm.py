@@ -73,17 +73,25 @@ def test_builtin_scheme_is_valid_and_keeps_the_old_numbers() -> None:
     # Окно и пауза по умолчанию берутся из настроек компании.
     wait, stall = DEFAULT_ALGORITHM.node("wait"), DEFAULT_ALGORITHM.node("stall")
     assert wait is not None and wait.param("min") is None and wait.param("max") is None
-    assert stall is not None and stall.param("max_min") is None
+    assert stall is not None and stall.param("limit") is None
+    # Блок ожидания один: чего ТК ждёт — его настройка.
+    assert wait.type == stall.type == "wait"
+    assert wait.param("mode") == "window" and stall.param("mode") == "rival"
     assert AlgoParams().tuning() == CarrierTuning().as_dict()
-    for entry in ("price_request", "start", "window_closed", "proposal"):
+    for entry in ("price_request", "start", "proposal"):
         assert DEFAULT_ALGORITHM.entry(entry) is not None
+    # Входа «Окно ожидания закрылось» нет: продолжение стоит за выходом самого ожидания.
+    assert DEFAULT_ALGORITHM.entry("window_closed") is None
+    for waiting, after in (("wait", "passes"), ("stall", "after")):
+        node = DEFAULT_ALGORITHM.node(waiting)
+        assert node is not None and DEFAULT_ALGORITHM.follow(node, "next") == DEFAULT_ALGORITHM.node(after)
 
 
 def test_scheme_survives_json_round_trip_with_titles_and_flips() -> None:
     document = default_document()
     _node(document, "instant")["title"] = "  Берём   сразу?  "
     _node(document, "instant")["params"]["extra"] = 2.5
-    _node(document, "wait")["params"] = {"min": 5, "max": 15}
+    _node(document, "wait")["params"] = {"mode": "window", "min": 5, "max": 15}
     document["params"]["out_direction_margin"] = 14
     algorithm = parse_algorithm(document)
     again = parse_algorithm(algorithm.to_dict())
@@ -91,8 +99,60 @@ def test_scheme_survives_json_round_trip_with_titles_and_flips() -> None:
     instant = again.node("instant")
     assert instant is not None and instant.title == "Берём сразу?" and instant.param("extra") == 2.5
     assert again.params.out_direction_margin == 14
-    rival = again.node("rival")
-    assert rival is not None and rival.flip
+    leg = again.node("leg")
+    assert leg is not None and leg.flip
+
+
+def _with_rival_check(document: dict[str, Any], on_rival: str) -> None:
+    """Проверка «Есть диалог выгоднее?» после порога: да — к блоку ``on_rival``, нет — подтвердить."""
+    document["nodes"].append({"id": "rival", "type": "rival_better", "x": 1220, "y": 520, "flip": True})
+    _relink(document, "recheck", "yes", "rival")
+    _relink(document, "rival", "yes", on_rival)
+    _relink(document, "rival", "no", "confirm")
+
+
+def _old_document() -> dict[str, Any]:
+    """Встроенная схема, какой её сохраняли раньше: два блока ожидания без выхода и вход после окна."""
+    document = default_document()
+    extra = {"after", "after_no"}
+    document["nodes"] = [node for node in document["nodes"] if node["id"] not in extra]
+    document["edges"] = [
+        edge for edge in document["edges"] if edge["from"] not in extra | {"wait", "stall"}
+    ]
+    _with_rival_check(document, "stall")
+    document["nodes"].append({"id": "closed", "type": "window_closed", "x": 40, "y": 560})
+    document["edges"].append({"from": "closed", "port": "next", "to": "passes"})
+    _node(document, "wait").update(type="wait_window", params={"min": 5, "max": 15})
+    _node(document, "stall").update(type="stall", params={"max_min": 12})
+    return document
+
+
+def test_old_scheme_is_read_with_continuations_moved_to_the_wait_outputs() -> None:
+    """Схемы, сохранённые до объединения, открываются без правки и ведут себя так же."""
+    algorithm = parse_algorithm(_old_document())
+    wait, stall = algorithm.node("wait"), algorithm.node("stall")
+    assert wait is not None and stall is not None
+    assert wait.to_dict()["type"] == stall.to_dict()["type"] == "wait"
+    assert dict(wait.params) == {"mode": "window", "min": 5, "max": 15, "limit": None}
+    assert dict(stall.params) == {"mode": "rival", "min": None, "max": None, "limit": 12}
+    # Цепочка прежнего входа «Окно ожидания закрылось» идёт от выхода ожидания, а входа нет.
+    assert algorithm.node("closed") is None and algorithm.entry("window_closed") is None
+    assert algorithm.follow(wait, "next") == algorithm.node("passes")
+    # За паузой — её прежний итог: порог проходит — подтвердить, нет — отказ по ситуации.
+    check = algorithm.follow(stall, "next")
+    assert check is not None and check.type == "passes_threshold"
+    yes, no = algorithm.follow(check, "yes"), algorithm.follow(check, "no")
+    assert yes is not None and yes.type == "confirm"
+    assert no is not None and no.type == "decline" and no.param("reason") == "auto"
+    assert parse_algorithm(algorithm.to_dict()) == algorithm
+
+
+def test_wait_block_keeps_only_the_numbers_of_its_setting() -> None:
+    document = default_document()
+    _node(document, "stall")["params"] = {"mode": "rival", "min": 30, "max": 10, "limit": 25}
+    stall = parse_algorithm(document).node("stall")
+    assert stall is not None
+    assert dict(stall.params) == {"mode": "rival", "min": None, "max": None, "limit": 25}
 
 
 def _broken(name: str) -> dict[str, Any]:
@@ -112,25 +172,34 @@ def _broken(name: str) -> dict[str, Any]:
     elif name == "confirm_before_ready":
         _relink(document, "instant", "yes", "confirm")
     elif name == "window_after_window":
-        _relink(document, "passes", "no", "wait")
-    elif name == "window_without_entry":
-        document["nodes"] = [node for node in document["nodes"] if node["id"] != "closed"]
-        document["edges"] = [edge for edge in document["edges"] if edge["from"] != "closed"]
+        document["nodes"].append({"id": "again", "type": "wait", "x": 0, "y": 0, "params": {"mode": "window"}})
+        _relink(document, "passes", "no", "again")
+        _relink(document, "again", "next", "ready_late")
+    elif name == "wait_without_exit":
+        document["edges"] = [edge for edge in document["edges"] if edge["from"] != "wait"]
+    elif name == "ring_through_wait":
+        _relink(document, "passes", "no", "quote")
+    elif name == "pause_before_deal":
+        _node(document, "wait")["params"] = {"mode": "rival"}
+    elif name == "window_after_deal":
+        _node(document, "stall")["params"] = {"mode": "window"}
+    elif name == "bad_wait_mode":
+        _node(document, "wait")["params"] = {"mode": "forever"}
     elif name == "ready_without_proposal":
         document["nodes"] = [node for node in document["nodes"] if node["id"] != "proposal"]
         document["edges"] = [edge for edge in document["edges"] if edge["from"] != "proposal"]
     elif name == "edge_into_entry":
-        _relink(document, "instant", "no", "closed")
+        _relink(document, "instant", "no", "proposal")
     elif name == "unknown_type":
         _node(document, "instant")["type"] = "coin_toss"
     elif name == "same_id":
         document["nodes"].append({"id": "quote", "type": "decline", "x": 0, "y": 0})
     elif name == "window_backwards":
-        _node(document, "wait")["params"] = {"min": 30, "max": 10}
+        _node(document, "wait")["params"] = {"mode": "window", "min": 30, "max": 10}
     elif name == "window_fraction":
-        _node(document, "wait")["params"] = {"min": 2.5, "max": 10}
+        _node(document, "wait")["params"] = {"mode": "window", "min": 2.5, "max": 10}
     elif name == "window_negative":
-        _node(document, "wait")["params"] = {"min": -1, "max": 10}
+        _node(document, "wait")["params"] = {"mode": "window", "min": -1, "max": 10}
     elif name == "bad_reason":
         _node(document, "leg_no")["params"] = {"reason": "bored"}
     elif name == "margin_bounds":
@@ -152,8 +221,12 @@ def _broken(name: str) -> dict[str, Any]:
         ("loose_port", "не подключён выход «нет»"),
         ("ring", "замкнуты в кольцо"),
         ("confirm_before_ready", "«Подтвердить рейс» стоит после ставки экспедитора"),
-        ("window_after_window", "«Ждать окно» стоит после окна ожидания"),
-        ("window_without_entry", "нет входа «Окно ожидания закрылось»"),
+        ("window_after_window", "«Ожидание» стоит после окна ожидания, а работает только после ставки экспедитора"),
+        ("pause_before_deal", "«Ожидание» стоит после ставки экспедитора, а работает только после предложения сделки"),
+        ("window_after_deal", "«Ожидание» стоит после предложения сделки, а работает только после ставки экспедитора"),
+        ("bad_wait_mode", "«Чего ждать» — нет такого варианта"),
+        ("wait_without_exit", "У блока «Ожидание» не подключён выход «далее»"),
+        ("ring_through_wait", "замкнуты в кольцо"),
         ("ready_without_proposal", "нет входа «Экспедитор предложил сделку»"),
         ("edge_into_entry", "связь вести нельзя"),
         ("unknown_type", "Неизвестный тип блока"),
@@ -224,6 +297,7 @@ def test_block_number_moves_the_instant_answer(engine: WorldEngine) -> None:
 def test_scheme_without_window_declines_instead_of_waiting(engine: WorldEngine) -> None:
     document = default_document()
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "wait"]
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] != "wait"]
     document["nodes"].append({"id": "no_wait", "type": "decline", "x": 320, "y": 280, "params": {"reason": "low_rate"}})
     _relink(document, "instant", "no", "no_wait")
     _use(engine, "ТК1", document)
@@ -235,6 +309,47 @@ def test_scheme_without_window_declines_instead_of_waiting(engine: WorldEngine) 
     assert "ТК1" not in sim.boards
 
 
+def test_each_wait_block_continues_by_its_own_output(engine: WorldEngine) -> None:
+    """Окно у ТК одно, а продолжение у каждого блока «Ожидание» своё: что стоит за выходом, то и решает."""
+    document = default_document()
+    document["nodes"] += [
+        {"id": "close", "type": "covers_margin", "x": 320, "y": 280, "params": {"extra": 2.0}},
+        {"id": "wait_far", "type": "wait", "x": 600, "y": 280, "params": {"mode": "window"}},
+        {"id": "far_no", "type": "decline", "x": 600, "y": 400, "params": {"reason": "late"}},
+    ]
+    _relink(document, "instant", "no", "close")
+    _relink(document, "close", "yes", "wait")
+    _relink(document, "close", "no", "wait_far")
+    _relink(document, "wait", "next", "ready_late")
+    _relink(document, "wait_far", "next", "far_no")
+    _use(engine, "ТК1", document)
+    sim, cargo, threshold, _instant = _threshold_case(engine)
+    other = _cargo(engine.clock.now, cargo_id="C-2")
+    sim.add_cargo(other)
+    near = _send(sim, cargo, "o-near", minimum_rate(10_000, 12 + 2))
+    far = _send(sim, other, "o-far", threshold)
+    assert near.state == far.state == "sent"
+    assert sim.boards["ТК1"].offer_ids == ["o-near", "o-far"]
+    sim._close_board("ТК1")
+    assert near.state == "ready"
+    assert far.state == "declined" and far.reason == "late"
+
+
+def test_offer_in_the_window_survives_the_removal_of_its_wait_block(engine: WorldEngine) -> None:
+    sim, cargo, threshold, _instant = _threshold_case(engine)
+    waiting = _send(sim, cargo, "o-wait", threshold)
+    assert waiting.state == "sent"
+    document = default_document()
+    document["nodes"] = [node for node in document["nodes"] if node["id"] != "wait"]
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] != "wait"]
+    document["nodes"].append({"id": "no_wait", "type": "decline", "x": 320, "y": 280, "params": {"reason": "late"}})
+    _relink(document, "instant", "no", "no_wait")
+    _use(engine, "ТК1", document)
+    # Блока, который поставил опрос в окно, в схеме больше нет: его доводит встроенная схема.
+    sim._close_board("ТК1")
+    assert waiting.state == "ready"
+
+
 def test_window_length_comes_from_the_block_or_the_company(engine: WorldEngine) -> None:
     sim, cargo, threshold, _instant = _threshold_case(engine)
     now = engine.clock.now
@@ -242,7 +357,7 @@ def test_window_length_comes_from_the_block_or_the_company(engine: WorldEngine) 
     assert now <= sim.boards["ТК1"].until <= now + timedelta(minutes=20)
 
     document = default_document()
-    _node(document, "wait")["params"] = {"min": 7, "max": 7}
+    _node(document, "wait")["params"] = {"mode": "window", "min": 7, "max": 7}
     _use(engine, "ТК2", document)
     far = _cargo(now, cargo_id="C-VLG", origin="vlg", dest="rnd", origin_city_id=4, dest_city_id=5)
     sim.add_cargo(far)
@@ -363,8 +478,8 @@ def test_builtin_scheme_stalls_for_a_richer_dialog(engine: WorldEngine) -> None:
 def test_scheme_without_pause_confirms_at_once(engine: WorldEngine) -> None:
     document = default_document()
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "stall"]
-    document["edges"] = [edge for edge in document["edges"] if edge["to"] != "stall"]
-    _relink(document, "rival", "yes", "confirm")
+    document["edges"] = [edge for edge in document["edges"] if "stall" not in (edge["from"], edge["to"])]
+    _relink(document, "recheck", "yes", "confirm")
     _use(engine, "ТК1", document)
     sim, _rich, cheap, _a, b = _two_ready(engine)
     sim._carriers()
@@ -376,12 +491,45 @@ def test_scheme_without_pause_confirms_at_once(engine: WorldEngine) -> None:
 
 def test_pause_length_comes_from_the_block(engine: WorldEngine) -> None:
     document = default_document()
-    _node(document, "stall")["params"] = {"max_min": 12}
+    _node(document, "stall")["params"] = {"mode": "rival", "limit": 12}
     _use(engine, "ТК1", document)
     sim, _rich, _cheap, _a, b = _two_ready(engine)
     sim._carriers()
     assert b.stall_until is not None
     assert (b.stall_until - engine.clock.now).total_seconds() == 12 * 60
+
+
+def test_what_follows_the_pause_is_set_by_the_scheme(engine: WorldEngine) -> None:
+    """После ожидания решение идёт по выходу блока, а не возвращается ко входу."""
+    document = default_document()
+    document["nodes"].append(
+        {"id": "busy", "type": "decline", "x": 1500, "y": 520, "params": {"reason": "truck_busy"}}
+    )
+    _relink(document, "stall", "next", "busy")
+    _use(engine, "ТК1", document)
+    sim, _rich, cheap, a, b = _two_ready(engine)
+    sim._carriers()
+    assert b.state == "proposed" and b.stall_node == "stall" and "b" in sim.stalled
+    # Соперник отпал. Встроенная схема подтвердила бы рейс; здесь за ожиданием стоит отказ.
+    sim._send_release(a)
+    sim._carriers()
+    assert b.state == "declined" and b.reason == "truck_busy"
+    assert b.stall_until is None and b.stall_node is None and not sim.stalled
+    assert cheap.cargo_id not in sim.deals
+
+
+def test_builtin_pause_checks_the_rival_itself(engine: WorldEngine) -> None:
+    """Проверки «Есть диалог выгоднее?» во встроенной схеме нет: соперника смотрит само ожидание."""
+    assert all(node.type != "rival_better" for node in DEFAULT_ALGORITHM.nodes)
+    sim, _rich, cheap, a, b = _two_ready(engine)
+    sim._carriers()
+    assert b.state == "proposed" and b.stall_until is not None
+    sim._send_release(a)
+    sim._carriers()
+    assert b.state == "agreed" and b.stall_until is None and not sim.stalled
+    sim._forwarders()
+    assert sim.deals[cheap.cargo_id].truck_id == "ТК1-1"
+    engine.audit()
 
 
 def test_scheme_that_declines_a_contested_truck(engine: WorldEngine) -> None:
@@ -390,8 +538,8 @@ def test_scheme_that_declines_a_contested_truck(engine: WorldEngine) -> None:
         {"id": "busy", "type": "decline", "x": 940, "y": 640, "params": {"reason": "truck_busy"}}
     )
     document["nodes"] = [node for node in document["nodes"] if node["id"] != "stall"]
-    document["edges"] = [edge for edge in document["edges"] if edge["to"] != "stall"]
-    _relink(document, "rival", "yes", "busy")
+    document["edges"] = [edge for edge in document["edges"] if "stall" not in (edge["from"], edge["to"])]
+    _with_rival_check(document, "busy")
     _use(engine, "ТК1", document)
     sim, _rich, _cheap, a, b = _two_ready(engine)
     sim._carriers()
