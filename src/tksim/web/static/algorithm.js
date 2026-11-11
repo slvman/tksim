@@ -413,6 +413,23 @@
     return node.title ? block(node).title : "";
   }
 
+  /** Что уходит экспедитору вместе с отказом: встречная «Готов от» у причины «низкая ставка». */
+  function counterNote(node) {
+    if (node.type !== "decline") return null;
+    const rule = "меньшая из прямой ставки ближайшей машины и ставки круга. Назвать нечем — отказ уходит без неё";
+    if (node.params.reason === "low_rate") {
+      return { text: "+ встречная «Готов от»", sure: true, hint: `К отказу прикладывается встречная «Готов от»: ${rule}.` };
+    }
+    if (node.params.reason === "auto") {
+      return {
+        text: "низкая ставка → «Готов от»",
+        sure: false,
+        hint: `Если причина по фактам — «низкая ставка», к отказу прикладывается встречная «Готов от»: ${rule}. У остальных причин встречной нет.`,
+      };
+    }
+    return null;
+  }
+
   function drawNodes() {
     nodeLayer.replaceChildren(
       ...state.doc.nodes.map((node) => {
@@ -434,6 +451,13 @@
           el("div", "algo-node-title", label(node)),
           el("div", "algo-node-sub", subtitle(node)),
         );
+        const note = counterNote(node);
+        if (note) {
+          const tag = el("span", "algo-node-tag", note.text);
+          tag.title = note.hint;
+          if (!note.sure) tag.classList.add("is-maybe");
+          box.append(tag);
+        }
         for (const port of type.ports) {
           const dot = el("span", "algo-port", port.key === "next" ? "↓" : port.label);
           dot.dataset.port = port.key;
