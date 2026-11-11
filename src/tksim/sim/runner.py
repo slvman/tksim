@@ -13,9 +13,10 @@ from heapq import heappop, heappush
 from typing import Any
 
 from tksim.agents.carrier import CarrierAgent
-from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_tuning
+from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_scheme
 from tksim.agents.forwarder import ForwarderAgent
 from tksim.agents.rules import deadline_seconds
+from tksim.algorithm import Algorithm
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
 from tksim.cargo.ladder import raise_ceiling_rub, raise_step_pct, unclaimed_max_raise_pct
@@ -107,6 +108,8 @@ class WorldSim:
         # Пока дневной агент ждёт сеть: {company_id, sim_date}. Снимок отдаёт это в браузер.
         self.daily_call: dict[str, str] | None = None
         self.during_daily_call: Callable[[Callable[[], str]], str] | None = None
+        # Дневной агент применил новые числа схемы: страница записывает их в вариант компании.
+        self.scheme_applied: Callable[[str, Algorithm], None] | None = None
         self.ledger: list[LedgerEntry] = []
         self._recognized: dict[str, list[LedgerEntry]] = {}
         self._ledger_seq = 0
@@ -196,7 +199,7 @@ class WorldSim:
                 pending = agent.propose(self, moment)
             self.engine.advance_to(self._next_morning(moment))
             if pending is not None and agent is not None:
-                apply_tuning(self, agent.company_id, pending)
+                apply_scheme(self, agent.company_id, pending)
             self._accrue_fixed_costs()
             self._refresh()
             self._fire_agenda()
