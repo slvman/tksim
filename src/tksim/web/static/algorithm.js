@@ -27,6 +27,7 @@
   const nodeLayer = $("#algo-nodes");
   const edgeLayer = $("#algo-edge-list");
   const ghost = $("#algo-ghost");
+  const lassoBox = $("#algo-lasso");
   const help = $("#algo-help");
   const HELP_TEXT = help.textContent;
   const PARAMS_OPEN_KEY = "tksim.algo.paramsOpen";
@@ -53,6 +54,7 @@
     drag: null,
     pan: null,
     link: null,
+    lasso: null,
     typing: false,
     report: { errors: [], warnings: [], bad: new Set(), idle: new Set() },
     confirm: null,
@@ -166,11 +168,30 @@
     if (!from.length) return;
     to.push(JSON.stringify(state.doc));
     state.doc = JSON.parse(from.pop());
-    if (state.selection && state.selection.kind === "node" && !nodeById(state.selection.id)) state.selection = null;
+    if (selectedIds().length) selectNodes(selectedIds().filter((id) => nodeById(id)));
     if (state.selection && state.selection.kind === "edge" && !findEdge(state.selection.from, state.selection.port)) {
       state.selection = null;
     }
     refresh();
+  }
+
+  /* Выделение: один блок — { kind: "node", id }, несколько — { kind: "nodes", ids }, связь — { kind: "edge" }. */
+  function selectedIds() {
+    const selection = state.selection;
+    if (!selection) return [];
+    if (selection.kind === "node") return [selection.id];
+    return selection.kind === "nodes" ? selection.ids : [];
+  }
+
+  function selectNodes(ids) {
+    const unique = [...new Set(ids)];
+    if (!unique.length) state.selection = null;
+    else if (unique.length === 1) state.selection = { kind: "node", id: unique[0] };
+    else state.selection = { kind: "nodes", ids: unique };
+  }
+
+  function isSelected(id) {
+    return selectedIds().includes(id);
   }
 
   function findEdge(from, port) {
@@ -424,9 +445,7 @@
         box.style.left = `${node.x}px`;
         box.style.top = `${node.y}px`;
         box.title = type.hint;
-        if (state.selection && state.selection.kind === "node" && state.selection.id === node.id) {
-          box.classList.add("is-selected");
-        }
+        if (isSelected(node.id)) box.classList.add("is-selected");
         if (state.report.bad.has(node.id)) box.classList.add("is-error");
         if (state.report.idle.has(node.id)) box.classList.add("is-idle");
         box.append(
@@ -653,13 +672,16 @@
       });
       return;
     }
-    const node = nodeById(selection.id);
-    if (!node || node.type === "start") return;
+    // Вход «Экспедитор назвал ставку» не удаляется: без него схема не работает.
+    const kept = selectedIds().filter((id) => (nodeById(id) || {}).type === "start");
+    const gone = new Set(selectedIds().filter((id) => nodeById(id) && !kept.includes(id)));
+    if (!gone.size) return;
     mutate(() => {
-      state.doc.nodes = state.doc.nodes.filter((item) => item.id !== node.id);
-      state.doc.edges = state.doc.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id);
-      state.selection = null;
+      state.doc.nodes = state.doc.nodes.filter((item) => !gone.has(item.id));
+      state.doc.edges = state.doc.edges.filter((edge) => !gone.has(edge.from) && !gone.has(edge.to));
+      selectNodes(kept);
     });
+    if (kept.length) setMessage(`Вход «${state.blocks.start.title}» остался: с него начинается решение.`, "info");
   }
 
   function connect(from, port, to) {
@@ -784,6 +806,18 @@
         el("p", "algo-hint is-head", `Связь: «${label(source)}» — выход «${port.label}» → «${label(target)}».`),
       );
       const remove = el("button", "btn-ghost algo-danger", "Удалить связь");
+      remove.type = "button";
+      remove.addEventListener("click", removeSelection);
+      const actions = el("div", "algo-actions");
+      actions.append(remove);
+      holder.append(actions);
+      return;
+    }
+    if (selection.kind === "nodes") {
+      holder.append(
+        el("p", "algo-hint is-head", `Выбрано блоков: ${selection.ids.length}. Тяните любой из них, чтобы переставить все; стрелки сдвигают на шаг сетки.`),
+      );
+      const remove = el("button", "btn-ghost algo-danger", "Удалить блоки");
       remove.type = "button";
       remove.addEventListener("click", removeSelection);
       const actions = el("div", "algo-actions");
@@ -996,8 +1030,28 @@
     if (box) {
       const node = nodeById(box.dataset.id);
       const at = toWorld(event);
-      state.selection = { kind: "node", id: node.id };
-      state.drag = { id: node.id, dx: at.x - node.x, dy: at.y - node.y, moved: false, x: event.clientX, y: event.clientY };
+      const extend = event.ctrlKey || event.metaKey || event.shiftKey;
+      const grouped = isSelected(node.id) && selectedIds().length > 1;
+      if (extend) {
+        // Ctrl / Shift + клик: добавить блок к выделению или снять его.
+        selectNodes(isSelected(node.id) ? selectedIds().filter((id) => id !== node.id) : [...selectedIds(), node.id]);
+        refresh({ params: false });
+        event.preventDefault();
+        if (!isSelected(node.id)) return;
+      } else if (!grouped) {
+        state.selection = { kind: "node", id: node.id };
+      }
+      state.drag = {
+        id: node.id,
+        dx: at.x - node.x,
+        dy: at.y - node.y,
+        moved: false,
+        x: event.clientX,
+        y: event.clientY,
+        // Клик без сдвига по блоку группы оставляет выбранным только его.
+        collapse: grouped && !extend,
+        origin: selectedIds().map((id) => ({ id, x: nodeById(id).x, y: nodeById(id).y })),
+      };
       stage.setPointerCapture(event.pointerId);
       refresh({ params: false });
       event.preventDefault();
@@ -1007,6 +1061,15 @@
     if (edge) {
       state.selection = { kind: "edge", from: edge.dataset.from, port: edge.dataset.port };
       refresh({ params: false });
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      // Ctrl / Shift + протяжка по пустому месту: рамка. Блоки в рамке добавляются к выделению.
+      const box = stage.getBoundingClientRect();
+      state.lasso = { x: event.clientX - box.left, y: event.clientY - box.top, base: selectedIds() };
+      stage.setPointerCapture(event.pointerId);
+      stage.classList.add("is-lasso");
+      event.preventDefault();
       return;
     }
     if (state.selection) {
@@ -1029,14 +1092,47 @@
         drag.moved = true;
       }
       const at = toWorld(event);
-      node.x = snap(at.x - drag.dx);
-      node.y = snap(at.y - drag.dy);
-      const box = nodeLayer.querySelector(`.algo-node[data-id="${CSS.escape(node.id)}"]`);
-      if (box) {
-        box.style.left = `${node.x}px`;
-        box.style.top = `${node.y}px`;
+      const start = drag.origin.find((item) => item.id === node.id);
+      const shiftX = snap(at.x - drag.dx) - start.x;
+      const shiftY = snap(at.y - drag.dy) - start.y;
+      for (const item of drag.origin) {
+        const moving = nodeById(item.id);
+        if (!moving) continue;
+        moving.x = item.x + shiftX;
+        moving.y = item.y + shiftY;
+        const box = nodeLayer.querySelector(`.algo-node[data-id="${CSS.escape(item.id)}"]`);
+        if (box) {
+          box.style.left = `${moving.x}px`;
+          box.style.top = `${moving.y}px`;
+        }
       }
       drawEdges();
+      return;
+    }
+    if (state.lasso) {
+      const lasso = state.lasso;
+      const box = stage.getBoundingClientRect();
+      const left = Math.min(lasso.x, event.clientX - box.left);
+      const top = Math.min(lasso.y, event.clientY - box.top);
+      const width = Math.abs(event.clientX - box.left - lasso.x);
+      const height = Math.abs(event.clientY - box.top - lasso.y);
+      lassoBox.hidden = false;
+      lassoBox.style.left = `${left}px`;
+      lassoBox.style.top = `${top}px`;
+      lassoBox.style.width = `${width}px`;
+      lassoBox.style.height = `${height}px`;
+      const { x, y, k } = state.view;
+      const frame = { left: (left - x) / k, top: (top - y) / k, right: (left + width - x) / k, bottom: (top + height - y) / k };
+      const inside = state.doc.nodes
+        .filter(
+          (node) =>
+            node.x < frame.right && node.x + NODE_W > frame.left && node.y < frame.bottom && node.y + NODE_H > frame.top,
+        )
+        .map((node) => node.id);
+      selectNodes([...lasso.base, ...inside]);
+      for (const item of nodeLayer.querySelectorAll(".algo-node")) {
+        item.classList.toggle("is-selected", isSelected(item.dataset.id));
+      }
       return;
     }
     if (state.link && !state.link.armed) {
@@ -1065,9 +1161,20 @@
   function release(event) {
     if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
     if (state.drag) {
-      const moved = state.drag.moved;
+      const { moved, collapse, id } = state.drag;
       state.drag = null;
       if (moved) refresh();
+      else if (collapse && event.type === "pointerup") {
+        state.selection = { kind: "node", id };
+        refresh({ params: false });
+      }
+      return;
+    }
+    if (state.lasso) {
+      state.lasso = null;
+      lassoBox.hidden = true;
+      stage.classList.remove("is-lasso");
+      refresh({ params: false });
       return;
     }
     if (state.link && !state.link.armed) {
@@ -1163,15 +1270,22 @@
       }
       return;
     }
+    if (command && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      selectNodes(state.doc.nodes.map((node) => node.id));
+      refresh({ params: false });
+      return;
+    }
     const step = { ArrowLeft: [-GRID, 0], ArrowRight: [GRID, 0], ArrowUp: [0, -GRID], ArrowDown: [0, GRID] }[event.key];
-    if (step && state.selection && state.selection.kind === "node") {
-      const node = nodeById(state.selection.id);
-      if (!node) return;
+    if (step && selectedIds().length) {
       event.preventDefault();
       mutate(
         () => {
-          node.x += step[0];
-          node.y += step[1];
+          for (const id of selectedIds()) {
+            const node = nodeById(id);
+            node.x += step[0];
+            node.y += step[1];
+          }
         },
         { inspector: false, params: false },
       );
