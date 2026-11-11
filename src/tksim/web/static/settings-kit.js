@@ -74,6 +74,11 @@ const SettingsKit = (() => {
     let dirtyRows = 0;
     let busy = false;
     let saveUrl = "";
+    let modelLock = false;
+    let modelOn = false;
+    let editHeld = false;
+    let readEpoch = 0;
+    let modelSource = null;
 
     form.noValidate = true;
 
@@ -109,6 +114,7 @@ const SettingsKit = (() => {
       button.type = "button";
       button.title = "Подставить значение из scenario.toml";
       button.addEventListener("click", () => {
+        if (modelLock) return;
         for (const input of rowInputs(row)) {
           if (input.dataset.default != null) input.value = input.dataset.default;
         }
@@ -168,9 +174,106 @@ const SettingsKit = (() => {
         : custom
           ? `Отличается от scenario.toml: ${custom} ${plural(custom, "поле", "поля", "полей")}`
           : "Всё как в scenario.toml";
-      revertButton.disabled = dirty === 0;
-      scenarioButton.disabled = !hasDefaults || custom === 0;
+      revertButton.disabled = dirty === 0 || modelLock;
+      scenarioButton.disabled = !hasDefaults || custom === 0 || modelLock;
+      saveButton.disabled = modelLock || busy;
+      syncEditHold();
       if (onChange) onChange();
+    }
+
+    /** Несохранённые поля держат прогон. Нет полей — паузу редактора снимаем. */
+    function syncEditHold() {
+      const held = dirtyRows > 0;
+      if (held === editHeld) return;
+      editHeld = held;
+      fetch("/api/sim/editing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ held }),
+        keepalive: true,
+      }).catch(() => {
+        editHeld = !held;
+      });
+    }
+
+    function serverDiffersFromSaved(data) {
+      return inputs().some((input) => {
+        const value = valueAt(data, input.dataset.key);
+        if (value == null || input.dataset.saved == null) return false;
+        return normalize(kindOf(input), value) !== input.dataset.saved;
+      });
+    }
+
+    function setModelLock(locked) {
+      modelLock = locked;
+      form.inert = locked;
+      form.classList.toggle("is-model-lock", locked);
+      if (locked) setMessage("Модель переписывает параметры. Редактор откроется, когда она закончит.", "info");
+      refresh();
+    }
+
+    /** Модель закончила: подставить её параметры и убрать несохранённый ввод, без перезагрузки. */
+    async function reloadAfterModel() {
+      if (!saveUrl) {
+        setModelLock(false);
+        return;
+      }
+      const token = ++readEpoch;
+      const hadDirty = dirtyRows > 0;
+      let response;
+      try {
+        response = await fetch(saveUrl);
+      } catch {
+        if (token !== readEpoch) return;
+        setModelLock(false);
+        setMessage("Сервер недоступен", "err");
+        return;
+      }
+      if (token !== readEpoch) return;
+      if (!response.ok) {
+        setModelLock(false);
+        setMessage("Не удалось прочитать параметры после модели", "err");
+        return;
+      }
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        if (token === readEpoch) setModelLock(false);
+        return;
+      }
+      if (token !== readEpoch) return;
+      const changed = serverDiffersFromSaved(data);
+      fill(data);
+      setModelLock(false);
+      if (changed) setMessage("Модель записала новые параметры.", "info");
+      else if (hadDirty) setMessage("Несохранённый ввод сброшен.", "info");
+      else setMessage("");
+    }
+
+    function watchModel() {
+      const connect = () => {
+        const source = new EventSource("/api/stream?lite=1");
+        modelSource = source;
+        source.onmessage = (event) => {
+          let payload;
+          try {
+            payload = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          const on = payload.daily_call != null;
+          if (on === modelOn) return;
+          modelOn = on;
+          if (on) setModelLock(true);
+          else reloadAfterModel();
+        };
+        source.onerror = () => {
+          if (source.readyState !== 2) return;
+          setTimeout(connect, 2000);
+        };
+      };
+      connect();
     }
 
     function fill(data) {
@@ -219,7 +322,7 @@ const SettingsKit = (() => {
     }
 
     async function save() {
-      if (busy || !saveUrl) return;
+      if (busy || !saveUrl || modelLock) return;
       if (!validate()) {
         setMessage("Проверьте поля, отмеченные красным", "err");
         return;
@@ -248,6 +351,12 @@ const SettingsKit = (() => {
           } catch {
             /* текст ошибки остаётся общим */
           }
+          if (response.status === 409) {
+            modelOn = true;
+            setModelLock(true);
+            setMessage(detail, "info");
+            return;
+          }
           setMessage(detail, "err");
           return;
         }
@@ -260,7 +369,7 @@ const SettingsKit = (() => {
         );
       } finally {
         busy = false;
-        saveButton.disabled = false;
+        saveButton.disabled = modelLock;
         saveButton.textContent = "Сохранить";
       }
     }
@@ -389,15 +498,20 @@ const SettingsKit = (() => {
     );
 
     form.addEventListener("input", () => {
+      if (modelLock) return;
       if (message.classList.contains("is-ok") || message.classList.contains("is-info")) setMessage("");
       refresh();
     });
-    form.addEventListener("change", refresh);
+    form.addEventListener("change", () => {
+      if (modelLock) return;
+      refresh();
+    });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       save();
     });
     revertButton.addEventListener("click", () => {
+      if (modelLock) return;
       for (const input of inputs()) {
         if (input.dataset.saved != null) input.value = input.dataset.saved;
       }
@@ -405,6 +519,7 @@ const SettingsKit = (() => {
       refresh();
     });
     scenarioButton.addEventListener("click", () => {
+      if (modelLock) return;
       let changed = 0;
       for (const input of inputs()) {
         if (input.dataset.default == null || current(input) === input.dataset.default) continue;
@@ -425,6 +540,18 @@ const SettingsKit = (() => {
       event.preventDefault();
       event.returnValue = "";
     });
+    window.addEventListener("pagehide", () => {
+      if (modelSource) modelSource.close();
+      if (!editHeld) return;
+      editHeld = false;
+      fetch("/api/sim/editing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ held: false }),
+        keepalive: true,
+      }).catch(() => {});
+    });
+    watchModel();
 
     return {
       fill,
@@ -433,6 +560,12 @@ const SettingsKit = (() => {
       setInactive,
       buildNav,
       refresh,
+      beginRead() {
+        return ++readEpoch;
+      },
+      isCurrent(token) {
+        return token === readEpoch;
+      },
       setSaveUrl(url) {
         saveUrl = url;
       },
