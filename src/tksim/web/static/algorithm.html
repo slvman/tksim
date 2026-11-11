@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=553a">
   <link rel="stylesheet" href="/static/settings.css?v=s1">
-  <link rel="stylesheet" href="/static/algorithm.css?v=a1">
+  <link rel="stylesheet" href="/static/algorithm.css?v=a2">
 </head>
 <body class="algo-page">
   <header class="top">
@@ -16,16 +16,17 @@
     <a class="nav-link" href="/algorithm" aria-current="page">Алгоритм ТК</a>
     <a class="nav-link" href="/settings">Настройки</a>
     <a class="nav-link" href="/settings/companies">Компании</a>
+    <nav class="algo-tabs" id="algo-tabs" aria-label="Транспортные компании"></nav>
+    <span class="set-chip" id="algo-variant" hidden></span>
   </header>
 
   <div class="algo-bar">
-    <nav class="algo-tabs" id="algo-tabs" aria-label="Транспортные компании"></nav>
-    <span class="set-chip" id="algo-variant" hidden></span>
-    <p class="algo-lead">Как ТК отвечает, когда экспедитор назвал ставку. Сохранённая схема действует на следующие решения текущего прогона.</p>
+    <p class="algo-lead" title="Как ТК отвечает, когда экспедитор назвал ставку. Сохранённая схема действует на следующие решения текущего прогона.">Как ТК отвечает, когда экспедитор назвал ставку. Сохранённая схема действует на следующие решения текущего прогона.</p>
     <div class="algo-bar-actions">
       <label class="algo-copy">Скопировать с
         <select id="algo-copy" aria-label="Скопировать схему и параметры"></select>
       </label>
+      <button type="button" class="btn-ghost" id="algo-params-toggle" aria-expanded="false" aria-controls="algo-params-panel" title="Показать или скрыть общие числа этой ТК">Параметры ТК</button>
       <button type="button" class="btn-ghost" id="algo-follow" title="Снять свой вариант: ТК пойдёт по варианту по умолчанию">Применить вариант по умолчанию</button>
       <button type="button" class="btn-ghost" id="algo-share" title="Записать эту схему и параметры как вариант по умолчанию для всех ТК">Сохранить как вариант по умолчанию</button>
     </div>
@@ -36,7 +37,7 @@
     </div>
   </div>
 
-  <div class="algo-shell">
+  <div class="algo-shell" id="algo-shell">
     <aside class="algo-palette" aria-label="Блоки">
       <h2>Блоки</h2>
       <p class="algo-note">Нажмите или перетащите на схему.</p>
@@ -72,12 +73,15 @@
     </main>
 
     <aside class="algo-inspector" aria-label="Свойства">
-      <section id="algo-node-panel">
+      <section id="algo-node-panel" hidden>
         <h2>Блок</h2>
         <div id="algo-node-form"></div>
       </section>
-      <section>
-        <h2>Параметры ТК</h2>
+      <section id="algo-params-panel" hidden>
+        <div class="algo-panel-head">
+          <h2>Параметры ТК</h2>
+          <button type="button" class="btn-ghost algo-panel-close" id="algo-params-close" title="Скрыть параметры ТК" aria-label="Скрыть параметры ТК">×</button>
+        </div>
         <p class="algo-note">Общие числа этой ТК. Маржу машины используют все её решения: ответ на ставку, запрос цены, свой груз и общий лот.</p>
         <div id="algo-params"></div>
       </section>
@@ -95,6 +99,6 @@
       <button type="button" class="btn-primary" id="algo-submit" title="Ctrl+S">Сохранить</button>
     </div>
   </footer>
-  <script src="/static/algorithm.js?v=a1"></script>
+  <script src="/static/algorithm.js?v=a2"></script>
 </body>
 </html>
