@@ -75,6 +75,8 @@ class Offer:
     counter_rate_rub: int | None = None
     ready_at: datetime | None = None
     stall_until: datetime | None = None
+    # Блок «Ожидание» схемы ТК, на котором стоит предложение: решение пойдёт дальше по его выходу.
+    stall_node: str | None = None
     ask_price: bool = False
     # Ставка круга: второе плечо. Сделка по нему закрывается до согласия на этот груз.
     round_cargo_id: str | None = None
@@ -116,6 +118,8 @@ class Board:
 
     until: datetime
     offer_ids: list[str] = field(default_factory=list)
+    # Оффер → блок «Ожидание» схемы ТК, который поставил его в окно.
+    nodes: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

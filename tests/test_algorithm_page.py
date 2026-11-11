@@ -68,7 +68,8 @@ def test_carrier_starts_on_the_builtin_scheme(tmp_path: Path) -> None:
         }
         assert data["live_tuning"]["home_direction_margin"] == 4
         kinds = {item["key"] for item in data["catalog"]["blocks"]}
-        assert {"start", "window_closed", "proposal", "wait_window", "stall", "ready", "confirm", "decline"} <= kinds
+        assert {"start", "proposal", "wait", "ready", "confirm", "decline"} <= kinds
+        assert not {"wait_window", "stall", "window_closed"} & kinds
         assert not (tmp_path / "algorithms.json").exists()
     assert _company(app, "ТК2").flow is DEFAULT_ALGORITHM
 

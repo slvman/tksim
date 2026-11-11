@@ -177,6 +177,22 @@
 
   /* ---------- Проверка схемы (как в src/tksim/algorithm.py) ---------- */
 
+  /** Поле действует, пока соседняя настройка блока стоит в нужном значении («Чего ждать» у «Ожидания»). */
+  function active(node, spec) {
+    return !spec.when || node.params[spec.when.key] === spec.when.value;
+  }
+
+  /** Стадии, на которых блок работает: у «Ожидания» их выбирает настройка. */
+  function stagesOf(node) {
+    const type = block(node);
+    const rule = type.stages_by;
+    return (rule && rule.stages[node.params[rule.key]]) || type.stages;
+  }
+
+  function waitsWindow(node) {
+    return node.type === "wait" && node.params.mode === "window";
+  }
+
   function numberProblem(value, spec) {
     if (spec.kind === "flag" || spec.kind === "choice") return null;
     if (value === null) return spec.inherit ? null : "нужно число";
@@ -212,10 +228,11 @@
     }
     for (const node of doc.nodes) {
       for (const spec of block(node).params) {
+        if (!active(node, spec)) continue;
         const problem = numberProblem(node.params[spec.key], spec);
         if (problem) fail(`Блок «${label(node)}»: «${spec.label}» — ${problem}`, node);
       }
-      if (node.type === "wait_window") {
+      if (waitsWindow(node)) {
         const { min, max } = node.params;
         if (typeof min === "number" && typeof max === "number" && min > max) {
           fail(`Блок «${label(node)}»: «от» больше «до»`, node);
@@ -233,39 +250,36 @@
 
     const reached = new Set();
     for (const entry of entries.values()) {
-      const stageKey = block(entry).stages[0];
       const done = new Set();
       const path = [];
-      const visit = (node) => {
+      const visit = (node, stageKey) => {
         if (path.includes(node.id)) {
           const ring = [...path.slice(path.indexOf(node.id)), node.id].map((id) => `«${label(byId.get(id))}»`);
           fail(`Блоки замкнуты в кольцо: ${ring.join(" → ")}. Решение не должно возвращаться назад`, node);
           return;
         }
-        if (done.has(node.id)) return;
-        done.add(node.id);
+        const seen = `${node.id}\n${stageKey}`;
+        if (done.has(seen)) return;
+        done.add(seen);
         reached.add(node.id);
-        if (!block(node).stages.includes(stageKey)) {
-          const allowed = block(node).stages.map((key) => stages[key]).join(" или ");
+        if (!stagesOf(node).includes(stageKey)) {
+          const allowed = stagesOf(node).map((key) => stages[key]).join(" или ");
           fail(`Блок «${label(node)}» стоит ${stages[stageKey]}, а работает только ${allowed}`, node);
           return;
         }
+        // За выходом ожидания опроса решение идёт уже «после окна ожидания».
+        const after = waitsWindow(node) ? "window" : stageKey;
         path.push(node.id);
         for (const port of block(node).ports) {
           const target = byId.get(links.get(`${node.id}\n${port.key}`));
           if (!target) fail(`У блока «${label(node)}» не подключён выход «${port.label}»`, node);
-          else visit(target);
+          else visit(target, after);
         }
         path.pop();
       };
-      visit(entry);
+      visit(entry, block(entry).stages[0]);
     }
     const kinds = new Set([...reached].map((id) => byId.get(id).type));
-    if (kinds.has("wait_window") && !entries.has("window_closed")) {
-      fail(
-        `Есть блок «${state.blocks.wait_window.title}», но нет входа «${state.blocks.window_closed.title}»: после окна решать будет нечем`,
-      );
-    }
     if (kinds.has("ready") && !entries.has("proposal")) {
       fail(
         `Есть блок «${state.blocks.ready.title}», но нет входа «${state.blocks.proposal.title}»: на предложение сделки ответить будет нечем`,
@@ -371,15 +385,15 @@
     const policy = state.data.policy;
     const params = node.params;
     if (node.type === "covers_margin") return `запас ${typeof params.extra === "number" ? num(params.extra) : "?"} п.`;
-    if (node.type === "wait_window") {
+    if (waitsWindow(node)) {
       const low = params.min === null ? policy.carrier_offer_window_min : params.min;
       const high = params.max === null ? policy.carrier_offer_window_max : params.max;
       const own = params.min === null && params.max === null ? " · как у компании" : "";
-      return `от ${low} до ${high} мин${own}`;
+      return `окно ${low}–${high} мин${own}`;
     }
-    if (node.type === "stall") {
-      const limit = params.max_min === null ? policy.carrier_stall_max_min : params.max_min;
-      return `не дольше ${limit} мин${params.max_min === null ? " · как у компании" : ""}`;
+    if (node.type === "wait") {
+      const limit = params.limit === null ? policy.carrier_stall_max_min : params.limit;
+      return `пауза до ${limit} мин${params.limit === null ? " · как у компании" : ""}`;
     }
     if (node.type === "decline") {
       const spec = block(node).params[0];
@@ -771,7 +785,10 @@
     holder.append(titleField);
 
     for (const spec of type.params) {
+      if (!active(node, spec)) continue;
       if (spec.kind === "choice") {
+        // От этой настройки зависят другие поля блока: после выбора форма рисуется заново.
+        const dependents = type.params.filter((item) => item.when && item.when.key === spec.key);
         const field = el("div", "algo-field");
         const caption = el("label", "", spec.label);
         const select = el("select");
@@ -780,7 +797,13 @@
         for (const choice of spec.choices) select.append(new Option(choice.label, choice.value));
         select.value = node.params[spec.key];
         select.addEventListener("change", () =>
-          mutate(() => (node.params[spec.key] = select.value), { inspector: false, params: false }),
+          mutate(
+            () => {
+              node.params[spec.key] = select.value;
+              for (const item of dependents) if (!active(node, item)) node.params[item.key] = item.default;
+            },
+            { inspector: dependents.length > 0, params: false },
+          ),
         );
         field.append(caption, select);
         holder.append(field);

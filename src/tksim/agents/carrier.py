@@ -21,7 +21,18 @@ from tksim.agents.rules import (
     passes_margin,
     round_pair_allowed,
 )
-from tksim.algorithm import ARRIVAL, AUTO_REASON, DEAL, DEFAULT_ALGORITHM, WINDOW, Node
+from tksim.algorithm import (
+    ARRIVAL,
+    AUTO_REASON,
+    DEAL,
+    DEFAULT_ALGORITHM,
+    WAIT,
+    WAIT_RIVAL,
+    WAIT_WINDOW,
+    WINDOW,
+    Algorithm,
+    Node,
+)
 from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
@@ -92,7 +103,7 @@ class _RoundInquiry:
 class _Flow:
     """Один проход схемы компании по предложению экспедитора.
 
-    Стадия — от какого входа идёт решение. Остальное — то, что блоки уже посчитали
+    Стадия — от какого входа идёт решение и было ли уже окно ожидания. Остальное — то, что блоки уже посчитали
     в этом проходе: два блока подряд видят одну и ту же машину и одну и ту же ставку.
     """
 
@@ -354,7 +365,7 @@ class CarrierAgent:
         return self._begin(offer, cargo)
 
     def _close_board(self, carrier_id: str) -> None:
-        """По каждому грузу ТК оставляет самый дорогой опрос и решает по схеме от входа «Окно ожидания закрылось».
+        """По каждому грузу ТК оставляет самый дорогой опрос и решает дальше по выходу его блока «Ожидание».
 
         Брони нет: машины-кандидаты по возможности разные, но одна машина может быть названа
         в нескольких диалогах — кто первым предложит сделку, тот и получит её.
@@ -379,7 +390,9 @@ class CarrierAgent:
             else:
                 self._decline(offer, "no_truck")
         for offer in sorted(best.values(), key=lambda item: (-item.rate_rub, item.offer_id)):
-            self._run(offer, self.world.cargos[offer.cargo_id], "window_closed")
+            cargo = self.world.cargos[offer.cargo_id]
+            algorithm, node = self._waited_at(offer.carrier_id, board.nodes.get(offer.offer_id), WAIT_WINDOW)
+            self._walk_on(_Flow(offer, cargo, WINDOW), algorithm, algorithm.follow(node, "next"))
 
     # --- Схема компании: ответ на ставку экспедитора ---
 
@@ -410,10 +423,6 @@ class CarrierAgent:
         flow = _Flow(offer, cargo, ARRIVAL, forced=forced, detail=detail, detail_known=True)
         return self._walk(flow, "start")
 
-    def _run(self, offer: Offer, cargo: Cargo, entry: str, *, patient: bool = True) -> bool:
-        stage = WINDOW if entry == "window_closed" else DEAL
-        return self._walk(_Flow(offer, cargo, stage, patient=patient), entry)
-
     def _walk(self, flow: _Flow, entry: str) -> bool:
         """Идти от входа по связям до блока-исхода. True — предложение или мир изменились."""
         algorithm = self.world._company(flow.offer.carrier_id).flow
@@ -422,21 +431,42 @@ class CarrierAgent:
             # Вход убрали из схемы, а предложение уже в пути: его доводит встроенная схема.
             algorithm = DEFAULT_ALGORITHM
             node = algorithm.entry(entry)
+        return self._walk_on(flow, algorithm, node)
+
+    def _walk_on(self, flow: _Flow, algorithm: Algorithm, node: Node | None) -> bool:
+        """Идти по связям от блока ``node``: до ответа или до ожидания, которому ещё есть чего ждать."""
         for _ in range(len(algorithm.nodes) + 1):
             if node is None:
                 break
             block = node.block
-            if flow.stage not in block.stages:
+            if flow.stage not in node.stages:
                 break
             if block.opens is not None:
                 node = algorithm.follow(node, "next")
             elif block.group == "check":
                 node = algorithm.follow(node, "yes" if self._check(flow, node) else "no")
+            elif node.type == WAIT:
+                parked = self._wait(flow, node)
+                if parked is not None:
+                    return parked
+                node = algorithm.follow(node, "next")
             else:
                 return self._finish(flow, node)
         # Оборванная цепочка: молчать нельзя, экспедитор ждёт ответа.
         self._decline(flow.offer, self._auto_reason(flow))
         return True
+
+    def _waited_at(self, carrier_id: str, node_id: str | None, mode: str) -> tuple[Algorithm, Node]:
+        """Блок «Ожидание», на котором стоит предложение, в нынешней схеме компании.
+
+        Схему могли поправить, пока предложение ждало. Блока больше нет или он ждёт другого —
+        продолжение берётся из встроенной схемы.
+        """
+        algorithm = self.world._company(carrier_id).flow
+        node = None if node_id is None else algorithm.node(node_id)
+        if node is not None and node.type == WAIT and node.param("mode") == mode:
+            return algorithm, node
+        return DEFAULT_ALGORITHM, cast(Node, DEFAULT_ALGORITHM.node("wait" if mode == WAIT_WINDOW else "stall"))
 
     def _check(self, flow: _Flow, node: Node) -> bool:
         offer = flow.offer
@@ -468,25 +498,34 @@ class CarrierAgent:
         if kind == "candidate_taken":
             return self._taken_since_ready(offer)
         if kind == "rival_better":
-            plans = self._flow_deal_plans(flow)
-            for plan in plans:
-                trip = self.world._trip_cost(flow.cargo, carrier_id, plan.deadhead_km)
-                profit = offer.rate_rub - (0.0 if trip is None else trip)
-                if self._rival(offer, plan.truck_id, profit, patient=flow.patient) is None:
-                    flow.plan = plan
-                    return False
-            return bool(plans)
+            return self._rival_better(flow)
         if kind == "close_round_leg":
             flow.plan = self._lock_complement(offer)
             return flow.plan is not None
         raise ValueError(f"unknown check block: {kind}")
 
+    def _rival_better(self, flow: _Flow) -> bool:
+        """По каждой подходящей машине жив диалог выгоднее. Нет — машину без соперника запоминает проход."""
+        offer = flow.offer
+        plans = self._flow_deal_plans(flow)
+        for plan in plans:
+            trip = self.world._trip_cost(flow.cargo, offer.carrier_id, plan.deadhead_km)
+            profit = offer.rate_rub - (0.0 if trip is None else trip)
+            if self._rival(offer, plan.truck_id, profit, patient=flow.patient) is None:
+                flow.plan = plan
+                return False
+        return bool(plans)
+
+    def _wait(self, flow: _Flow, node: Node) -> bool | None:
+        """Блок «Ожидание». None — ждать нечего, решение идёт дальше по выходу; иначе проход остановлен."""
+        if node.param("mode") == WAIT_RIVAL:
+            return self._pause(flow, node)
+        self._join_window(flow, node)
+        return True
+
     def _finish(self, flow: _Flow, node: Node) -> bool:
         offer = flow.offer
         kind = node.type
-        if kind == "wait_window":
-            self._join_window(flow, node)
-            return True
         if kind == "ready":
             plan = self._flow_candidate(flow)
             if plan is None:
@@ -504,8 +543,6 @@ class CarrierAgent:
             else:
                 self._confirm_carriage(offer, plan)
             return True
-        if kind == "stall":
-            return self._start_stall(flow, node)
         raise ValueError(f"unknown outcome block: {kind}")
 
     def _flow_ranked(self, flow: _Flow) -> list[TripPlan]:
@@ -608,17 +645,29 @@ class CarrierAgent:
             self.world.boards[carrier_id] = board
             self.world._schedule(board.until, "collect", carrier_id)
         board.offer_ids.append(offer.offer_id)
+        board.nodes[offer.offer_id] = node.node_id
 
-    def _start_stall(self, flow: _Flow, node: Node) -> bool:
-        """ТК молчит до срока блока. Пауза уже идёт или вышла — ждёт дальше, ничего не меняя."""
+    def _pause(self, flow: _Flow, node: Node) -> bool | None:
+        """ТК молчит, пока по каждой подходящей машине жив диалог выгоднее, но не дольше срока блока.
+
+        Срок ставится один раз. Когда он вышел, соперником остаётся только перевозка, которую
+        ТК уже подтвердила: её бронь решится без нас. Ждать нечего — None: решение идёт дальше.
+        """
         offer = flow.offer
-        if not flow.patient or offer.stall_until is not None:
+        now = self.world.engine.clock.now
+        if offer.stall_until is not None and now >= offer.stall_until:
+            flow.patient = False
+        if not self._rival_better(flow):
+            self._stop_stall(offer)
+            return None
+        offer.stall_node = node.node_id
+        if offer.stall_until is not None:
             return False
         policy = self.world._company(offer.carrier_id).policy
-        limit = node.param("max_min")
+        limit = node.param("limit")
         minutes = policy.carrier_stall_max_min if limit is None else int(cast(int, limit))
         seconds = self.world._deadline(minutes, policy.carrier_stall_floor_real_s)
-        offer.stall_until = self.world._later(self.world.engine.clock.now, seconds)
+        offer.stall_until = self.world._later(now, seconds)
         self.world.stalled.add(offer.offer_id)
         self.world._schedule(offer.stall_until, "stall", offer.offer_id)
         return True
@@ -2240,12 +2289,13 @@ class CarrierAgent:
         return self._answer_proposal(offer, patient=True)
 
     def _answer_proposal(self, offer: Offer, *, patient: bool) -> bool:
-        """Повторное решение ТК по предложению сделки: схема компании от входа «Экспедитор предложил сделку».
+        """Решение ТК по предложению сделки: схема компании от входа «Экспедитор предложил сделку».
 
-        План пересчитывается на текущий момент. Пока ``patient``, соперником считается любой
-        более выгодный живой диалог по той же машине; после паузы — только уже подтверждённая
-        перевозка. Блок «Пауза ради выгодного» ставит срок один раз; каждый следующий проход
-        (соперник определился или срок вышел) начинается с того же входа.
+        Предложение, которое стоит на блоке «Ожидание», ко входу не возвращается: оно заново
+        спрашивает свой блок, и если ждать больше нечего, решение идёт дальше по его выходу.
+        План каждый раз пересчитывается на текущий момент. Пока ``patient``, соперником считается
+        любой более выгодный живой диалог по той же машине; после вышедшего срока ожидания —
+        только уже подтверждённая перевозка.
         """
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
@@ -2253,7 +2303,11 @@ class CarrierAgent:
         if self.world._cost(cargo, offer.carrier_id) is None:
             self._decline(offer, "low_rate")
             return True
-        return self._run(offer, cargo, "proposal", patient=patient)
+        flow = _Flow(offer, cargo, DEAL, patient=patient)
+        if offer.stall_until is None:
+            return self._walk(flow, "proposal")
+        algorithm, node = self._waited_at(offer.carrier_id, offer.stall_node, WAIT_RIVAL)
+        return self._walk_on(flow, algorithm, node)
 
     def _rival(self, offer: Offer, truck_id: str, profit: float, *, patient: bool) -> Offer | None:
         """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать.
@@ -2312,9 +2366,8 @@ class CarrierAgent:
         return best
 
     def _resolve_stalls(self, carrier_id: str) -> bool:
-        """ТК на паузе возвращается к предложению, когда выгодный соперник решился или пауза вышла."""
+        """ТК на ожидании идёт дальше по выходу блока, когда выгодный соперник решился или срок вышел."""
         changed = False
-        now = self.world.engine.clock.now
         for offer_id in sorted(self.world.stalled):
             offer = self.world.offers.get(offer_id)
             if offer is None or offer.state != "proposed":
@@ -2322,12 +2375,12 @@ class CarrierAgent:
                 continue
             if offer.carrier_id != carrier_id:
                 continue
-            patient = offer.stall_until is not None and now < offer.stall_until
-            changed |= self._answer_proposal(offer, patient=patient)
+            changed |= self._answer_proposal(offer, patient=True)
         return changed
 
     def _stop_stall(self, offer: Offer) -> None:
         offer.stall_until = None
+        offer.stall_node = None
         self.world.stalled.discard(offer.offer_id)
 
     def _refusal(self, offer: Offer, cargo: Cargo) -> str:
