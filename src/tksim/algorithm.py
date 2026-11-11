@@ -1,7 +1,9 @@
-"""Алгоритм ответа ТК на ставку экспедитора: блоки, связи и числа одной компании.
+"""Алгоритм ответа ТК экспедитору: блоки, связи и числа одной компании.
 
-Схема — три входа и цепочки блоков от каждого:
+Схема — четыре входа и цепочки блоков от каждого:
 
+- «Экспедитор запросил ставку» — пришёл запрос цены без ставки экспедитора
+  (сюда же решение возвращается, когда пришёл ответ по плечу круга);
 - «Экспедитор назвал ставку» — пришёл опрос со ставкой;
 - «Окно ожидания закрылось» — вышел срок блока «Ждать окно»;
 - «Экспедитор предложил сделку» — пришло предложение сделки после «Готов»
@@ -10,6 +12,8 @@
 Агент ТК (``tksim.agents.carrier``) идёт от входа по связям до блока-исхода. Проверка
 выбирает выход «да» или «нет», исход отвечает экспедитору или ставит ожидание.
 Встроенная схема повторяет порядок шагов, который раньше был зашит в коде.
+Вход «Экспедитор запросил ставку» необязателен: схема без него отвечает на запрос
+цены по встроенной цепочке.
 
 Здесь только модель: разбор, проверка и запись в JSON. Файл с вариантами компаний и
 правка живого прогона — в ``tksim.web.algorithm``.
@@ -22,13 +26,16 @@ from dataclasses import dataclass, fields
 from functools import lru_cache
 from typing import Any, cast
 
-VERSION = 1
+# 2 — в схеме есть вход «Экспедитор запросил ставку». Файл версии 1 его получает при чтении.
+VERSION = 2
 MAX_NODES = 120
 
+ASK = "ask"
 ARRIVAL = "arrival"
 WINDOW = "window"
 DEAL = "deal"
 STAGE_RU = {
+    ASK: "после запроса ставки",
     ARRIVAL: "после ставки экспедитора",
     WINDOW: "после окна ожидания",
     DEAL: "после предложения сделки",
@@ -119,8 +126,19 @@ class BlockType:
 
 _YES_NO = (("yes", "да"), ("no", "нет"))
 _NEXT = (("next", "далее"),)
+_ANY_STAGE = (ASK, ARRIVAL, WINDOW, DEAL)
 
 BLOCK_LIST: tuple[BlockType, ...] = (
+    BlockType(
+        "price_request",
+        "Экспедитор запросил ставку",
+        "entry",
+        "Вход: экспедитор спросил цену и свою ставку не назвал. Сюда же решение возвращается, "
+        "когда пришёл ответ по плечу круга.",
+        ports=_NEXT,
+        stages=(ASK,),
+        opens=ASK,
+    ),
     BlockType(
         "start",
         "Экспедитор назвал ставку",
@@ -156,6 +174,7 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "check",
         "«Да», если у ТК есть хотя бы одна машина.",
         ports=_YES_NO,
+        stages=_ANY_STAGE,
     ),
     BlockType(
         "on_time",
@@ -164,6 +183,7 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "«Да», если хотя бы одна машина встаёт под погрузку до снятия груза и не превышает "
         "лимит незавершённых рейсов.",
         ports=_YES_NO,
+        stages=_ANY_STAGE,
     ),
     BlockType(
         "not_held",
@@ -172,6 +192,18 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "«Да», если среди успевающих машин есть не удержанная под свой груз ТК в городе, "
         "откуда она поедет.",
         ports=_YES_NO,
+        stages=_ANY_STAGE,
+    ),
+    BlockType(
+        "poll_round_leg",
+        "Переспросить плечо круга?",
+        "check",
+        "ТК ищет чужое запомненное предложение, с которым ставка круга вышла бы ниже прямой, и "
+        "спрашивает его экспедитора: «груз ещё в силе? какая ставка?». «Да» — вопрос ушёл или уже "
+        "в пути. «Нет» — спрашивать некого или лучшее плечо уже известно. Вопрос один: самое "
+        "выгодное плечо; сделок он не открывает.",
+        ports=_YES_NO,
+        stages=(ASK,),
     ),
     BlockType(
         "covers_quote",
@@ -268,6 +300,15 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         ),
     ),
     BlockType(
+        "await_leg",
+        "Ждать ответ по плечу",
+        "wait",
+        "ТК молчит, пока экспедитор второго плеча не ответит, в силе ли его груз. С ответом решение "
+        "идёт заново от входа «Экспедитор запросил ставку». Если вопроса в пути нет, ТК называет "
+        "ставку сразу.",
+        stages=(ASK,),
+    ),
+    BlockType(
         "stall",
         "Пауза ради выгодного",
         "wait",
@@ -284,6 +325,15 @@ BLOCK_LIST: tuple[BlockType, ...] = (
                 inherit="carrier_stall_max_min",
             ),
         ),
+    ),
+    BlockType(
+        "quote",
+        "Назвать ставку",
+        "answer",
+        "ТК отвечает «Готов от»: меньшая из прямой ставки ближайшей машины и ставки круга. Дальше "
+        "ход экспедитора: его ставка придёт на вход «Экспедитор назвал ставку». Назвать нечем — "
+        "отказ по ситуации.",
+        stages=(ASK,),
     ),
     BlockType(
         "ready",
@@ -306,6 +356,7 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "answer",
         "ТК отказывает и закрывает диалог. К «низкой ставке» прикладывается встречная «Готов от». "
         "«По ситуации» — причина по фактам: нет машины, не успеть, машина занята или низкая ставка.",
+        stages=_ANY_STAGE,
         params=(
             ParamSpec(
                 "reason",
@@ -800,9 +851,83 @@ def _node(
     return payload
 
 
+def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
+    """Встроенная цепочка от входа «Экспедитор запросил ставку»; левый верхний угол — (left, top)."""
+    side = left + 280
+    nodes = [
+        _node("ask", "price_request", left, top),
+        _node("ask_time", "on_time", left, top + 120),
+        _node("ask_time_no", "decline", side, top + 120, reason=AUTO_REASON),
+        _node("ask_free", "not_held", left, top + 240),
+        _node("ask_free_no", "decline", side, top + 240, reason=AUTO_REASON),
+        _node("ask_poll", "poll_round_leg", left, top + 360, flip=True),
+        _node("ask_wait", "await_leg", side, top + 360),
+        _node("ask_quote", "quote", left, top + 480),
+    ]
+    links = [
+        ("ask", "next", "ask_time"),
+        ("ask_time", "yes", "ask_free"),
+        ("ask_time", "no", "ask_time_no"),
+        ("ask_free", "yes", "ask_poll"),
+        ("ask_free", "no", "ask_free_no"),
+        ("ask_poll", "yes", "ask_wait"),
+        ("ask_poll", "no", "ask_quote"),
+    ]
+    return nodes, links
+
+
+def upgrade_document(payload: Any) -> Any:
+    """Схема, сохранённая до входа «Экспедитор запросил ставку», получает его встроенную цепочку.
+
+    Цепочка встаёт слева от блоков схемы. Документ версии 2 не меняется: там вход убран намеренно.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    data = cast(dict[str, Any], payload)
+    version = data.get("version", 1)
+    nodes = data.get("nodes")
+    if isinstance(version, bool) or not isinstance(version, int) or version >= VERSION:
+        return payload
+    if not isinstance(nodes, list) or not all(isinstance(item, dict) for item in nodes):
+        return payload
+    upgraded = {**data, "version": VERSION}
+    if any(item.get("type") == "price_request" for item in nodes):
+        return upgraded
+
+    def number(item: dict[str, Any], key: str) -> float:
+        value = item.get(key)
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    left = int(min((number(item, "x") for item in nodes), default=40.0)) - 560
+    top = int(min((number(item, "y") for item in nodes), default=40.0))
+    added, links = _ask_branch(left, top)
+    taken = {str(item.get("id")) for item in nodes}
+    rename: dict[str, str] = {}
+    for item in added:
+        node_id = str(item["id"])
+        unique = node_id
+        index = 2
+        while unique in taken:
+            unique = f"{node_id}_{index}"
+            index += 1
+        taken.add(unique)
+        rename[node_id] = unique
+        item["id"] = unique
+    edges = data.get("edges", [])
+    upgraded["nodes"] = [*nodes, *added]
+    upgraded["edges"] = [
+        *(edges if isinstance(edges, list) else []),
+        *({"from": rename[source], "port": port, "to": rename[target]} for source, port, target in links),
+    ]
+    return upgraded
+
+
 def default_document() -> dict[str, Any]:
     """Встроенная схема: тот же порядок шагов, что раньше был зашит в агенте ТК."""
+    ask_nodes, ask_links = _ask_branch(-520, 40)
     nodes = [
+        # Экспедитор запросил ставку.
+        *ask_nodes,
         # Экспедитор назвал ставку.
         _node("start", "start", 40, 40),
         _node("quote", "covers_quote", 40, 160),
@@ -828,6 +953,7 @@ def default_document() -> dict[str, Any]:
         _node("confirm", "confirm", 660, 640),
     ]
     links = [
+        *ask_links,
         ("start", "next", "quote"),
         ("quote", "yes", "instant"),
         ("quote", "no", "quote_no"),
