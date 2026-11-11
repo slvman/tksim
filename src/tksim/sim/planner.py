@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from tksim.cargo.model import Cargo
+from tksim.scenario import Scenario
 from tksim.world.engine import TruckRuntime, WorldEngine
 from tksim.world.movement import add_work
 from tksim.world.routing import arrive_at
@@ -79,7 +80,7 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
     )
 
 
-def _dwell_end(scenario, start: datetime) -> datetime:
+def _dwell_end(scenario: Scenario, start: datetime) -> datetime:
     """Конец стоянки: load_unload_hours рабочих часов. Ноль секунд оставляет момент."""
     return add_work(
         start,
