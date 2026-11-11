@@ -369,23 +369,19 @@ def test_window_length_comes_from_the_block_or_the_company(engine: WorldEngine) 
 
 
 def test_explicit_checks_name_the_reason(engine: WorldEngine) -> None:
-    """Цепочка «есть машины → успевает → не удержана» с явными причинами вместо отказа «по ситуации»."""
+    """Цепочка «есть машины → успевает свободная машина» с явными причинами вместо отказа «по ситуации»."""
     document = default_document()
     document["nodes"] += [
         {"id": "trucks", "type": "has_trucks", "x": 600, "y": 900},
         {"id": "time", "type": "on_time", "x": 600, "y": 1000},
-        {"id": "held", "type": "not_held", "x": 600, "y": 1100},
         {"id": "d_none", "type": "decline", "x": 900, "y": 900, "params": {"reason": "no_truck"}},
-        {"id": "d_late", "type": "decline", "x": 900, "y": 1000, "params": {"reason": "late"}},
-        {"id": "d_busy", "type": "decline", "x": 900, "y": 1100, "params": {"reason": "truck_busy"}},
+        {"id": "d_busy", "type": "decline", "x": 900, "y": 1000, "params": {"reason": "truck_busy"}},
     ]
     _relink(document, "start", "next", "trucks")
     _relink(document, "trucks", "yes", "time")
     _relink(document, "trucks", "no", "d_none")
-    _relink(document, "time", "yes", "held")
-    _relink(document, "time", "no", "d_late")
-    _relink(document, "held", "yes", "quote")
-    _relink(document, "held", "no", "d_busy")
+    _relink(document, "time", "yes", "quote")
+    _relink(document, "time", "no", "d_busy")
     _use(engine, "ТК1", document)
 
     now = engine.clock.now
@@ -399,6 +395,7 @@ def test_explicit_checks_name_the_reason(engine: WorldEngine) -> None:
     external = _cargo(now, cargo_id="C-EXT")
     sim.add_cargo(external)
     held = _send(sim, external, "o-held", 20_000)
+    # Единственная успевающая машина удержана под свой груз: «Успевает к погрузке?» отвечает «нет».
     # Встроенная схема ответила бы «нет машины»; здесь причина — та, что стоит в блоке.
     assert held.state == "declined" and held.reason == "truck_busy"
 
@@ -590,14 +587,16 @@ def test_builtin_scheme_draws_the_price_request_chain() -> None:
     entry = DEFAULT_ALGORITHM.entry("price_request")
     assert entry is not None and entry.block.opens == ASK
     chain = [entry]
-    for port in ("next", "yes", "yes", "no"):
+    for port in ("next", "yes", "no"):
         step = DEFAULT_ALGORITHM.follow(chain[-1], port)
         assert step is not None
         chain.append(step)
-    assert [node.type for node in chain] == ["price_request", "on_time", "not_held", "poll_round_leg", "quote"]
-    waiting = DEFAULT_ALGORITHM.follow(chain[3], "yes")
+    assert [node.type for node in chain] == ["price_request", "on_time", "poll_round_leg", "quote"]
+    # Отдельной проверки «Машина свободна от своего груза?» нет: свободную машину ищет «Успевает к погрузке?».
+    assert all(node.type != "not_held" for node in DEFAULT_ALGORITHM.nodes)
+    waiting = DEFAULT_ALGORITHM.follow(chain[2], "yes")
     assert waiting is not None and waiting.type == "await_leg"
-    for check in chain[1:3]:
+    for check in chain[1:2]:
         refusal = DEFAULT_ALGORITHM.follow(check, "no")
         assert refusal is not None and refusal.type == "decline" and refusal.param("reason") == "auto"
 
@@ -618,7 +617,7 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 8 == len(upgraded["nodes"])
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 6 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.

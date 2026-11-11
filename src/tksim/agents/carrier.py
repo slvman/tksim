@@ -470,7 +470,8 @@ class CarrierAgent:
         if kind == "has_trucks":
             return bool(self.world._company_trucks(carrier_id))
         if kind == "on_time":
-            return bool(self._flow_ranked(flow))
+            # Успевает свободная машина: удержанная под свой груз ТК не считается.
+            return bool(self._flow_unheld(flow))
         if kind == "not_held":
             return bool(self._flow_unheld(flow))
         if kind == "poll_round_leg":
