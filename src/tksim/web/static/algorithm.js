@@ -29,6 +29,15 @@
   const ghost = $("#algo-ghost");
   const help = $("#algo-help");
   const HELP_TEXT = help.textContent;
+  const PARAMS_OPEN_KEY = "tksim.algo.paramsOpen";
+
+  function storedParamsOpen() {
+    try {
+      return localStorage.getItem(PARAMS_OPEN_KEY) === "1";
+    } catch (error) {
+      return false;
+    }
+  }
 
   const state = {
     companyId: "",
@@ -37,6 +46,7 @@
     doc: null,
     saved: "",
     selection: null,
+    paramsOpen: storedParamsOpen(),
     view: { x: 40, y: 40, k: 1 },
     undo: [],
     redo: [],
@@ -724,14 +734,32 @@
     refresh({ inspector: false, params: false });
   }
 
+  /* Правая колонка занимает место, только пока выбран блок или связь либо открыты параметры ТК. */
+  function layoutInspector() {
+    $("#algo-node-panel").hidden = !state.selection;
+    $("#algo-params-panel").hidden = !state.paramsOpen;
+    $("#algo-shell").classList.toggle("has-inspector", Boolean(state.selection) || state.paramsOpen);
+    const toggle = $("#algo-params-toggle");
+    toggle.setAttribute("aria-expanded", String(state.paramsOpen));
+    toggle.classList.toggle("is-on", state.paramsOpen);
+  }
+
+  function setParamsOpen(open) {
+    state.paramsOpen = open;
+    try {
+      localStorage.setItem(PARAMS_OPEN_KEY, open ? "1" : "0");
+    } catch (error) {
+      /* Без хранилища панель просто откроется закрытой в следующий раз. */
+    }
+    layoutInspector();
+  }
+
   function drawInspector() {
     const holder = $("#algo-node-form");
     holder.replaceChildren();
+    layoutInspector();
     const selection = state.selection;
-    if (!selection) {
-      holder.append(el("p", "algo-empty", "Выберите блок или связь на схеме."));
-      return;
-    }
+    if (!selection) return;
     if (selection.kind === "edge") {
       const edge = findEdge(selection.from, selection.port);
       const source = edge && nodeById(edge.from);
@@ -1276,6 +1304,8 @@
     }
   });
   window.addEventListener("resize", applyView);
+  $("#algo-params-toggle").addEventListener("click", () => setParamsOpen(!state.paramsOpen));
+  $("#algo-params-close").addEventListener("click", () => setParamsOpen(false));
 
   /* ---------- Старт ---------- */
 
@@ -1289,6 +1319,7 @@
     if (data) show(data);
   }
 
+  layoutInspector();
   applyView();
   start();
 })();
