@@ -114,7 +114,7 @@ class Company:
     fixed_cost_rub_per_month: int = 0
     fleet_size: int = 0
     tuning: CarrierTuning = field(default_factory=CarrierTuning)
-    # Схема ответа на ставку экспедитора и числа формулы маржи. None — встроенная схема.
+    # Схема ответа экспедитору (запрос ставки, ставка, сделка) и числа формулы маржи. None — встроенная схема.
     algorithm: Algorithm | None = None
 
     @property

@@ -431,7 +431,7 @@ class LiveSession:
         write_store(self.algorithm_path, store)
 
     def algorithm(self, company_id: str) -> dict[str, Any]:
-        """Схема ответа ТК на ставку экспедитора, вариант по умолчанию и палитра блоков."""
+        """Схема ответа ТК экспедитору, вариант по умолчанию и палитра блоков."""
         with self._lock:
             return self._algorithm_payload(load_store(self.algorithm_path), company_id)
 

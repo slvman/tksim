@@ -3,7 +3,8 @@
 Файл ``carrier_algorithms.json`` лежит рядом со сценарием и в git не входит. В нём вариант
 «по умолчанию» (если его сохраняли) и свои варианты тех ТК, которые правили. ТК без своего
 варианта идёт по варианту по умолчанию, а когда и его нет — по встроенной схеме из
-``tksim.algorithm``.
+``tksim.algorithm``. Вариант, сохранённый до входа «Экспедитор запросил ставку», при чтении
+получает его встроенную цепочку.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from tksim.algorithm import (
     AlgorithmError,
     catalog,
     parse_algorithm,
+    upgrade_document,
 )
 from tksim.scenario import Company, Scenario, with_company_algorithm
 from tksim.web.settings import SettingsError
@@ -79,9 +81,9 @@ def load_store(path: Path) -> AlgorithmStore:
     store = AlgorithmStore()
     try:
         if data.get("default") is not None:
-            store.default = parse_algorithm(data["default"])
+            store.default = parse_algorithm(upgrade_document(data["default"]))
         for company_id, payload in companies.items():
-            store.companies[str(company_id)] = parse_algorithm(payload)
+            store.companies[str(company_id)] = parse_algorithm(upgrade_document(payload))
     except AlgorithmError as exc:
         raise SettingsError(f"Файл алгоритмов ТК повреждён: {exc}") from exc
     return store
