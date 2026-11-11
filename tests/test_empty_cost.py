@@ -1,4 +1,4 @@
-"""Порожний подгон: доля от ₽/км ТК × километры, в пороге и в прибыли."""
+"""Порожний пробег: абсолютные ₽/км × километры, в пороге и в прибыли."""
 
 from __future__ import annotations
 
@@ -16,20 +16,24 @@ from tksim.sim.runner import WorldSim
 from tksim.world.engine import WorldEngine
 
 
-def test_scenario_empty_cost_factor_is_point_eight() -> None:
-    assert load_scenario().empty_cost_factor == 0.8
+def test_scenario_empty_cost_is_sixty_rubles_per_km() -> None:
+    """Было 0,80 × ₽/км ТК. У ТК1 это 75 × 0,80 = 60; ставка теперь абсолютная и общая."""
+    assert load_scenario().empty_cost_rub_per_km == 60
 
 
-def test_empty_cost_factor_rejects_negative_and_bool_and_allows_zero(tmp_path: Path) -> None:
+def test_empty_cost_rejects_negative_and_bool_and_allows_zero(tmp_path: Path) -> None:
     source = scenario_path().read_text(encoding="utf-8")
     for index, bad in enumerate(("-0.1", "true")):
         path = tmp_path / f"bad-{index}.toml"
-        path.write_text(source.replace("empty_cost_factor = 0.80", f"empty_cost_factor = {bad}", 1), encoding="utf-8")
-        with pytest.raises(ScenarioError, match=r"empty_cost_factor"):
+        path.write_text(
+            source.replace("empty_cost_rub_per_km = 60", f"empty_cost_rub_per_km = {bad}", 1),
+            encoding="utf-8",
+        )
+        with pytest.raises(ScenarioError, match=r"empty_cost_rub_per_km"):
             load_scenario(path)
     zero = tmp_path / "zero.toml"
-    zero.write_text(source.replace("empty_cost_factor = 0.80", "empty_cost_factor = 0", 1), encoding="utf-8")
-    assert load_scenario(zero).empty_cost_factor == 0
+    zero.write_text(source.replace("empty_cost_rub_per_km = 60", "empty_cost_rub_per_km = 0", 1), encoding="utf-8")
+    assert load_scenario(zero).empty_cost_rub_per_km == 0
 
 
 def test_trip_from_the_truck_city_has_no_empty_surcharge(engine: WorldEngine) -> None:
@@ -57,10 +61,9 @@ def test_trip_from_another_city_costs_exactly_the_empty_leg(engine: WorldEngine)
     assert plan is not None
     km = engine.scenario.lane("vlg", cargo.origin).km
     assert plan.deadhead_km == km > 0
-    rate = sim._company("ТК1").cost_rub_per_km
     empty = sim._empty_cost("ТК1", km)
     loaded = sim._cost(cargo, "ТК1")
-    assert empty == rubles(rate * engine.scenario.empty_cost_factor * km)
+    assert empty == rubles(engine.scenario.empty_cost_rub_per_km * km)
     assert sim._trip_cost(cargo, "ТК1", km) == loaded + empty
     assert sim._trip_cost(cargo, "ТК1", km) - sim._trip_cost(cargo, "ТК1", 0) == empty
     # Направление то же (выезд из Москвы), дороже ровно на порожний в пороге.

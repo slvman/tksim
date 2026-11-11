@@ -96,7 +96,7 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="speed-kmh">Скорость машины</label>
-                  <p class="field-hint">Километры пути делятся на эту скорость. Считаются только рабочие часы. Погрузка и выгрузка мгновенны в любой момент рабочего дня, отдельного окна нет.</p>
+                  <p class="field-hint">Километры пути делятся на эту скорость. Считаются только рабочие часы. Стоянки на погрузке и выгрузке — отдельным параметром ниже.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="speed-kmh" name="speed-kmh" type="number" step="1" data-key="movement.speed_kmh" data-type="int" data-unit="км/ч" required><i>км/ч</i></span>
@@ -104,11 +104,20 @@
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="empty-cost-factor">Порожний подгон, доля ₽/км</label>
-                  <p class="field-hint">Километр без груза до погрузки относительно ₽/км той ТК, что везёт: 0,8 — 80 %. В городе погрузки подгона нет.</p>
+                  <label class="field-label" for="load-unload">Длительность погрузки/разгрузки</label>
+                  <p class="field-hint">Стоянка в рабочих часах на погрузке и отдельно такая же на выгрузке. Полный рейс добавляет это время дважды. 0 — мгновенно, отдельного окна нет.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="empty-cost-factor" name="empty-cost-factor" type="number" min="0" step="0.01" data-key="movement.empty_cost_factor" data-type="float" data-unit="× ₽/км" required><i>× ₽/км</i></span>
+                  <span class="unit-input"><input id="load-unload" name="load-unload" type="number" min="0" step="any" data-key="movement.load_unload_hours" data-type="float" data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="empty-cost">Себестоимость порожнего пробега</label>
+                  <p class="field-hint">Рубли за километр без груза до погрузки, одна ставка на все ТК. В городе погрузки подгона нет. Ноль выключает надбавку.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="empty-cost" name="empty-cost" type="number" min="0" step="any" data-key="movement.empty_cost_rub_per_km" data-type="float" data-unit="₽/км" required><i>₽/км</i></span>
                 </div>
               </div>
             </div>

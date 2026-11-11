@@ -641,7 +641,7 @@ def company_view(
             "fixed_day_rub": fixed_day,
             "fixed_month_rub": company.fixed_cost_rub_per_month,
             "cost_rub_per_km": company.cost_rub_per_km,
-            "empty_cost_factor": sim.engine.scenario.empty_cost_factor,
+            "empty_cost_rub_per_km": sim.engine.scenario.empty_cost_rub_per_km,
         },
         "fleet": fleet,
         "idle_hours_total": round(idle_total, 3),

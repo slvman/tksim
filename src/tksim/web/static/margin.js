@@ -331,7 +331,7 @@
       km: lane.km,
       deadheadKm: kmBetween(truckCity, origin),
       costPerKm: carrier.cost_rub_per_km,
-      emptyFactor: d.movement.empty_cost_factor,
+      emptyRubPerKm: d.movement.empty_cost_rub_per_km,
       origin,
       dest,
       home: carrier.home,
@@ -1269,7 +1269,7 @@
     const deadhead = kmBetween(c.truckCity, c.origin);
     $("#f-carrier-note").replaceChildren(
       html("b", {}, `${num(carrier.cost_rub_per_km, 2)} ₽/км`),
-      ` · дом ${cityName(carrier.home)} · рейс ${directionText(c.origin, c.dest, carrier.home)} · порожний подгон ${deadhead} км × ${num(carrier.cost_rub_per_km * d.movement.empty_cost_factor, 2)} ₽/км`
+      ` · дом ${cityName(carrier.home)} · рейс ${directionText(c.origin, c.dest, carrier.home)} · порожний пробег ${deadhead} км × ${num(d.movement.empty_cost_rub_per_km, 2)} ₽/км`
     );
     const live = carrier.tuning;
     const changed = Object.keys(live).some((key) => Math.abs(live[key] - c.tuning[key]) > 1e-9);

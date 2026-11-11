@@ -16,7 +16,7 @@ from tksim.scenario import Scenario, load_scenario, scenario_path
 from tksim.sim.runner import WorldSim
 from tksim.web.app import create_app
 from tksim.web.session import LiveSession
-from tksim.web.settings import system_settings_path
+from tksim.web.settings import SystemSettings, load_system_settings, system_settings_path
 from tksim.world.engine import WorldEngine
 
 
@@ -96,7 +96,9 @@ def test_settings_page_and_header_links(tmp_path: Path) -> None:
         assert page.status_code == 200
         assert "Окно погрузки" not in page.text
         assert "Погрузка, часы" not in page.text
-        assert "Порожний подгон, доля ₽/км" in page.text
+        assert "Длительность погрузки/разгрузки" in page.text
+        assert "Себестоимость порожнего пробега" in page.text
+        assert "Порожний подгон, доля ₽/км" not in page.text
         assert "Расстановка машин — со следующего сброса." in page.text
         assert 'data-key="cargo.ladder_step_hours"' in page.text
         assert 'data-key="sim_hour_seconds"' in page.text
@@ -123,7 +125,8 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert body["speed"]["default_local"] == 60
         assert body["movement"] == {
             "speed_kmh": 70,
-            "empty_cost_factor": 0.8,
+            "load_unload_hours": 2,
+            "empty_cost_rub_per_km": 60,
         }
         assert body["policy"] == {"open_dialogs_max": 10, "start_trucks": "random"}
         assert body["cargo"]["carrier_per_day"] == 2
@@ -161,7 +164,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         ]
 
         body["day"] = {"start": "07:00", "end": "19:00", "dialog_cutoff_min": 30}
-        body["movement"] = {"speed_kmh": 480, "empty_cost_factor": 0.5}
+        body["movement"] = {"speed_kmh": 480, "load_unload_hours": 3, "empty_cost_rub_per_km": 40}
         body["policy"] = {"open_dialogs_max": 7, "start_trucks": "home"}
         body["cargo"].update(
             carrier_per_day=2.5,
@@ -186,7 +189,8 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
 
         scenario = session.engine.scenario
         assert scenario.speed_kmh == 480
-        assert scenario.empty_cost_factor == 0.5
+        assert scenario.load_unload_hours == 3
+        assert scenario.empty_cost_rub_per_km == 40
         assert scenario.day_start.strftime("%H:%M") == "07:00"
         assert scenario.day_end.strftime("%H:%M") == "19:00"
         assert scenario.dialog_cutoff_min == 30
@@ -259,9 +263,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
 
         client.app.state.session.reset()
         assert client.app.state.session.engine.scenario.speed_kmh == 480
-        assert {
-            truck_id: truck.city for truck_id, truck in client.app.state.session.engine.trucks.items()
-        } == homes
+        assert {truck_id: truck.city for truck_id, truck in client.app.state.session.engine.trucks.items()} == homes
 
     fresh = LiveSession(tmp_path / "other.sqlite", seed=9, settings_path=path)
     try:
@@ -309,3 +311,21 @@ def test_invalid_settings_do_not_create_a_file(tmp_path: Path) -> None:
         assert odd.status_code == 422
         assert not path.exists()
         assert scenario_path().read_bytes()
+
+
+def test_legacy_empty_factor_overlay_becomes_rubles_per_km(tmp_path: Path) -> None:
+    """Старый оверлей с долей 0,80 читается как 60 ₽/км; новый ключ важнее, нет стоянки — 2 ч."""
+    scenario = load_scenario()
+    body = SystemSettings.from_scenario(scenario).to_dict()
+    movement = body["movement"]
+    del movement["empty_cost_rub_per_km"]
+    del movement["load_unload_hours"]
+    movement["empty_cost_factor"] = 0.8
+    path = tmp_path / "system_settings.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    loaded = load_system_settings(scenario, path)
+    assert loaded.empty_cost_rub_per_km == 60
+    assert loaded.load_unload_hours == 2
+    movement["empty_cost_rub_per_km"] = 40
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert load_system_settings(scenario, path).empty_cost_rub_per_km == 40

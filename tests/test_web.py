@@ -485,7 +485,7 @@ def test_cargo_card_journal_has_every_event(tmp_path):
             deal = ids.index(next(row["id"] for row in rows if row["type"] == "deal"))
             assert deal > ids.index(next(row["id"] for row in rows if row["detail"].get("kind") == "scheduled"))
             trips += any(row["type"] == "truck" and row["detail"]["state"] == "in_transit" for row in rows)
-            # Погрузка мгновенна: состояние loading в журнале может не появиться.
+            # Тик может перескочить стоянку погрузки: состояние loading в журнале может не появиться.
             assert {"in_transit", "delivered"} <= set(states)
             assert rows[[row["detail"].get("state") for row in rows].index("delivered")]["card_title"].startswith("Доставлен")
         # Рейс встык за предыдущим не меняет state машины, такой записи «в рейсе» нет в журнале и в карточке.

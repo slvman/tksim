@@ -578,9 +578,7 @@ class WorldSim:
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         return self.forwarder._send_round(forwarder_id, cargo, negotiation)
 
-    def _send_ask_price(
-        self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation
-    ) -> None:
+    def _send_ask_price(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
         return self.forwarder._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
 
     def _send_offer(
@@ -678,8 +676,11 @@ class WorldSim:
                 (
                     item.plan.truck_id,
                     Binding(
-                        item.plan.cargo_id, item.plan.origin_city, item.plan.dest_city,
-                        item.plan.depart_at, item.plan.unload_end,
+                        item.plan.cargo_id,
+                        item.plan.origin_city,
+                        item.plan.dest_city,
+                        item.plan.depart_at,
+                        item.plan.unload_end,
                     ),
                 )
                 for item in bookings
@@ -1022,7 +1023,7 @@ class WorldSim:
     def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:
         """Себестоимость в прибыли: гружёное плечо и порожний подгон плана, по которому рейс забронирован.
 
-        Километры порожнего — из плана. Рубли — по текущим ₽/км и доле, как и гружёное плечо.
+        Километры порожнего — из плана. Рубли — по текущим ₽/км гружёного и ₽/км порожнего.
         """
         loaded = self._cost(cargo, carrier_id)
         if loaded is None:
@@ -1045,13 +1046,16 @@ class WorldSim:
         return rubles(rate * km)
 
     def _empty_cost(self, carrier_id: str, deadhead_km: int) -> int | None:
-        """Порожний подгон: доля empty_cost_factor от ₽/км этой ТК × километры. Ноль километров — 0 ₽."""
-        rate = self._company(carrier_id).cost_rub_per_km
-        if rate is None:
+        """Порожний пробег: empty_cost_rub_per_km × километры. Ноль километров — 0 ₽.
+
+        Ставка абсолютная и общая для всех ТК, не доля от ₽/км гружёного этой ТК.
+        У экспедитора себестоимости рейса нет.
+        """
+        if self._company(carrier_id).cost_rub_per_km is None:
             return None
         if deadhead_km <= 0:
             return 0
-        return rubles(rate * self.engine.scenario.empty_cost_factor * deadhead_km)
+        return rubles(self.engine.scenario.empty_cost_rub_per_km * deadhead_km)
 
     def _trip_cost(self, cargo: Cargo, carrier_id: str, deadhead_km: int) -> int | None:
         """Гружёное плечо плюс порожний подгон. Каждая сумма округляется отдельно, затем они складываются."""

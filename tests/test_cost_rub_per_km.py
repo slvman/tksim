@@ -23,7 +23,7 @@ MSK_KZN_KM = 830
 def test_committed_scenario_sets_carrier_rub_per_km() -> None:
     scenario = load_scenario()
     text = scenario.path.read_text(encoding="utf-8")
-    assert "cost_factor" not in text.replace("empty_cost_factor", "")
+    assert "cost_factor" not in text
     assert not hasattr(scenario.policy, "cost_factor")
     assert not hasattr(scenario.policy, "cost_rub_per_km")
     by_id = {company.company_id: company.cost_rub_per_km for company in scenario.companies}
@@ -97,7 +97,7 @@ def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path)
         assert sim.offers["low-1"].counter_rate_rub == minimum_rate(75 * MSK_KZN_KM, 12)
         away = scenario.lane("vlg", "msk").km
         empty = sim._empty_cost("ТК2", away)
-        assert empty == rubles(80 * scenario.empty_cost_factor * away)
+        assert empty == rubles(scenario.empty_cost_rub_per_km * away)
         assert sim.offers["low-2"].counter_rate_rub == minimum_rate(80 * MSK_KZN_KM + empty, 10)
 
         price = 70_000.0

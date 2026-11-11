@@ -53,7 +53,8 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
         },
         "movement": {
             "speed_kmh": scenario.speed_kmh,
-            "empty_cost_factor": scenario.empty_cost_factor,
+            "load_unload_hours": scenario.load_unload_hours,
+            "empty_cost_rub_per_km": scenario.empty_cost_rub_per_km,
         },
         "cargo": {
             "ladder_step_hours": scenario.cargo.ladder_step_hours,

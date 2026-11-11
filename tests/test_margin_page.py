@@ -97,7 +97,8 @@ def test_margin_model_carries_live_inputs(tmp_path, monkeypatch):
     assert forwarder["policy"]["margin_floor_pct"] == 10
     assert forwarder["policy"]["margin_lift_max_pct"] == 20
     assert model["movement"]["speed_kmh"] == 70
-    assert model["movement"]["empty_cost_factor"] == 0.8
+    assert model["movement"]["load_unload_hours"] == 2
+    assert model["movement"]["empty_cost_rub_per_km"] == 60
     assert model["day"] == {"start": "08:00", "end": "18:00", "dialog_cutoff_min": 20}
     assert model["constants"] == {
         "instant_margin_extra": 5.0,
@@ -287,7 +288,7 @@ def test_js_formulas_match_rules(tmp_path):
         "startingMarginPct": [[15, 20, s, ms, roll] for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)] for roll in [0, 0.37, 1]],
         "ladder": [[avg, step, list(range(0, 40, 3))] for avg, step in lanes],
         "loadedCost": [[r, km] for r in [75, 77, 79, 75.5] for km in [312, 497, 1752]],
-        "emptyCost": [[r, f, km] for r in [75, 79] for f in [0, 0.8, 0.85] for km in [0, 312, 1752]],
+        "emptyCost": [[rate, km] for rate in [0, 60, 63.2, 75] for km in [0, 312, 1752]],
     }
     sims = _sim_cases()
     result = _run_model(tmp_path, {"calls": calls, "sims": [case["input"] for case in sims]})
@@ -319,7 +320,7 @@ def test_js_formulas_match_rules(tmp_path):
         ],
         "ladder": [_ladder_row(avg, step, hours) for avg, step, hours in calls["ladder"]],
         "loadedCost": [rubles(r * km) for r, km in calls["loadedCost"]],
-        "emptyCost": [0 if km <= 0 else rubles(r * f * km) for r, f, km in calls["emptyCost"]],
+        "emptyCost": [0 if km <= 0 else rubles(rate * km) for rate, km in calls["emptyCost"]],
     }
     for name, values in expected.items():
         assert result[name] == values, name
@@ -350,7 +351,7 @@ def _input(**overrides: object) -> dict:
         "km": 497,
         "deadheadKm": 0,
         "costPerKm": 75,
-        "emptyFactor": 0.8,
+        "emptyRubPerKm": 60,
         "origin": "msk",
         "dest": "nnov",
         "home": "msk",
@@ -420,8 +421,8 @@ def _sim_cases() -> list[dict]:
             },
         }
     )
-    # Порожний подгон из Ярославля: 0,80 × 75 ₽/км × 312 км поверх гружёного плеча, порог по сумме.
-    cost = rubles(75 * 497) + rubles(75 * 0.8 * 312)
+    # Порожний пробег из Ярославля: 60 ₽/км × 312 км поверх гружёного плеча, порог по сумме.
+    cost = rubles(75 * 497) + rubles(60 * 312)
     cases.append(
         {
             "name": "deadhead",
@@ -476,12 +477,12 @@ def _sim_cases() -> list[dict]:
         }
     )
     # Снятие через 3 суток (30 ч): к запросу машина ещё успевает, но потолок дорастает
-    # до встречной только через 13 ч — к этому часу подгон уже не доедет. Доля порожнего 0,
+    # до встречной только через 13 ч — к этому часу подгон уже не доедет. Порожний 0 ₽/км,
     # чтобы далёкий подгон не поднял встречную выше максимального потолка.
     cases.append(
         {
             "name": "late_at_deal",
-            "input": _input(avg=50880, km=820, origin="kzn", dest="msk", deadheadKm=1752, emptyFactor=0, expireDays=3),
+            "input": _input(avg=50880, km=820, origin="kzn", dest="msk", deadheadKm=1752, emptyRubPerKm=0, expireDays=3),
             "expect": {"deal": None, "failure": "late"},
         }
     )

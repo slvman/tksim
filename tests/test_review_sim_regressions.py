@@ -128,7 +128,7 @@ def test_delivered_cost_and_profit_survive_live_cost_change(engine, start_city):
     empty_cost = sim._empty_cost("ТК1", plan.deadhead_km)
     assert before[0]["profit_rub"] == 2000 - empty_cost
     _change_company(engine, cost_rub_per_km=25)
-    engine.scenario = replace(engine.scenario, empty_cost_factor=0.2)
+    engine.scenario = replace(engine.scenario, empty_cost_rub_per_km=0.2)
     assert sim.deal_money(cargo.cargo_id) == before
     view = company_view(sim, engine.clock.now)
     assert view["deals"][0]["loaded_cost_rub"] == 10000
@@ -150,7 +150,8 @@ def test_pending_cost_still_tracks_live_settings(engine):
 
 
 def test_delivery_at_close_is_in_that_days_model_input(engine):
-    engine.scenario = replace(engine.scenario, speed_kmh=83)  # msk→kzn 830 км ровно 10 ч = 18:00 при мгновенной погрузке/выгрузке
+    # msk→kzn 830 км ровно 10 ч = 18:00, стоянки выключены: иначе +4 ч уезжают на следующее утро.
+    engine.scenario = replace(engine.scenario, speed_kmh=83, load_unload_hours=0)
     sim = _sim(engine)
     sim.generator._streams.clear()
     cargo = _cargo(engine.clock.now, owner_company_id="ТК1", price_rub=12000)
