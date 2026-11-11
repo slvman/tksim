@@ -10,7 +10,9 @@ body.algo-page {
   --check: var(--blue);
   --wait: #c79bf2;
 }
-body.algo-page .top { flex: none; }
+/* Шапка в одну низкую строку: вкладки ТК стоят рядом с навигацией, а не отдельной полосой. */
+body.algo-page .top { flex: none; flex-wrap: wrap; gap: 2px 12px; height: auto; min-height: 34px; padding: 3px 12px; }
+body.algo-page .top .algo-tabs { margin-left: 12px; }
 
 /* ---------- Панель ТК и вариантов ---------- */
 .algo-bar {
@@ -19,17 +21,19 @@ body.algo-page .top { flex: none; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
-  padding: 8px 12px;
+  gap: 4px 10px;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--line);
   background: #141c25;
 }
+.algo-bar button,
+.algo-bar select { padding: 2px 8px; }
 .algo-tabs { display: flex; gap: 4px; }
 .algo-tabs a {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 11px;
+  padding: 2px 9px;
   border: 1px solid var(--line);
   border-radius: 6px;
   color: var(--text);
@@ -41,14 +45,18 @@ body.algo-page .top { flex: none; }
 .algo-tabs a .sw { width: 9px; height: 9px; border-radius: 50%; }
 .algo-tabs a small { color: var(--muted); font-size: 11px; font-weight: 400; }
 .algo-lead {
-  flex: 1 1 260px;
+  flex: 1 1 0;
   min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.algo-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.algo-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .algo-copy { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.algo-copy select { max-width: 190px; }
 .algo-confirm {
   position: absolute;
   z-index: 20;
@@ -68,13 +76,19 @@ body.algo-page .top { flex: none; }
 .algo-confirm[hidden] { display: none; }
 .algo-confirm p { flex: 1 1 100%; margin: 0; }
 
-/* ---------- Три колонки ---------- */
+/* ---------- Колонки: палитра, холст и — пока есть что показать — свойства ---------- */
 .algo-shell {
+  --palette-w: 184px;
+  --inspector-w: 316px;
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr) 316px;
+  grid-template-columns: var(--palette-w) minmax(0, 1fr);
   min-height: 0;
 }
+.algo-shell.has-inspector { grid-template-columns: var(--palette-w) minmax(0, 1fr) var(--inspector-w); }
+.algo-shell:not(.has-inspector) .algo-inspector { display: none; }
+.algo-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.algo-panel-close { flex: none; padding: 0 7px; line-height: 1.4; }
 .algo-palette,
 .algo-inspector {
   min-height: 0;
@@ -90,7 +104,7 @@ body.algo-page .top { flex: none; }
   font-size: 13px;
   font-weight: 650;
 }
-.algo-inspector section + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.algo-inspector section:not([hidden]) + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .algo-note { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
 .algo-group-label {
   margin: 12px 0 5px;
@@ -326,19 +340,21 @@ body.algo-page .top { flex: none; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
-  padding: 9px 12px;
+  gap: 2px 12px;
+  padding: 3px 12px;
   border-top: 1px solid var(--line);
   background: var(--ink);
 }
+.algo-save .set-bar-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.algo-save button { padding: 2px 12px; }
 .algo-save.is-dirty .set-bar-state { color: var(--amber); }
 .algo-save .settings-msg { flex: 1 1 220px; min-width: 0; min-height: 1.35em; margin: 0; }
 .algo-save button:disabled { opacity: 0.5; cursor: default; }
 
 @media (max-width: 1440px) {
-  .algo-shell { grid-template-columns: 184px minmax(0, 1fr) 288px; }
+  .algo-shell { --palette-w: 172px; --inspector-w: 288px; }
 }
 @media (max-width: 1100px) {
-  .algo-shell { grid-template-columns: 160px minmax(0, 1fr) 256px; }
+  .algo-shell { --palette-w: 156px; --inspector-w: 256px; }
   .algo-lead { display: none; }
 }
