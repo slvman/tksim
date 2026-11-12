@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=553a">
   <link rel="stylesheet" href="/static/settings.css?v=s1">
-  <link rel="stylesheet" href="/static/algorithm.css?v=a2">
+  <link rel="stylesheet" href="/static/algorithm.css?v=a3">
 </head>
 <body class="algo-page">
   <header class="top">
@@ -60,6 +60,7 @@
         </svg>
         <div id="algo-nodes"></div>
       </div>
+      <div class="algo-lasso" id="algo-lasso" hidden></div>
       <div class="algo-zoom" role="group" aria-label="Масштаб">
         <button type="button" data-zoom="out" title="Мельче">−</button>
         <output id="algo-zoom-value">100 %</output>
@@ -68,7 +69,7 @@
         <button type="button" data-zoom="undo" title="Отменить действие (Ctrl+Z)">↶</button>
         <button type="button" data-zoom="redo" title="Вернуть действие (Ctrl+Shift+Z)">↷</button>
       </div>
-      <p class="algo-help" id="algo-help">Тяните блок, чтобы переставить. Тяните от точки выхода к другому блоку, чтобы связать. Delete удаляет выбранный блок или связь.</p>
+      <p class="algo-help" id="algo-help">Тяните блок, чтобы переставить; от точки выхода к другому блоку — чтобы связать. Несколько блоков: Ctrl или Shift + клик по блоку либо Ctrl или Shift + рамка по пустому месту. Delete удаляет выбранное.</p>
       <ul class="algo-issues" id="algo-issues" aria-live="polite"></ul>
     </main>
 
@@ -99,6 +100,6 @@
       <button type="button" class="btn-primary" id="algo-submit" title="Ctrl+S">Сохранить</button>
     </div>
   </footer>
-  <script src="/static/algorithm.js?v=a3"></script>
+  <script src="/static/algorithm.js?v=a4"></script>
 </body>
 </html>

@@ -145,6 +145,15 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
   touch-action: none;
 }
 .algo-stage.is-panning { cursor: grabbing; }
+.algo-stage.is-lasso { cursor: crosshair; }
+.algo-lasso {
+  position: absolute;
+  border: 1px dashed var(--amber);
+  border-radius: 3px;
+  background: rgba(240, 180, 41, 0.1);
+  pointer-events: none;
+}
+.algo-lasso[hidden] { display: none; }
 .algo-stage.is-linking { cursor: crosshair; }
 .algo-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .algo-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
