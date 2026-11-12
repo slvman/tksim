@@ -248,10 +248,19 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="cancel-penalty">Штраф за отмену</label>
-                  <p class="field-hint">Рейтинг контрагента у этой компании = (готовые − штраф × отмены) / запросы. Столько «готовых» отнимает одна его отмена предварительной сделки.</p>
+                  <p class="field-hint">Столько «готовых» отнимает одна отмена предварительной сделки контрагентом. Доля готовности со штрафом не опускается ниже нуля; прибавка за доставки считается отдельно.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="cancel-penalty" name="cancel-penalty" type="number" min="0" step="any" data-key="cancel_rating_penalty" data-type="float" required><i>«готовых»</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="delivery-increment">Приращение рейтинга за доставку</label>
+                  <p class="field-hint">Каждая завершённая перевозка с другой фирмой добавляет столько баллов к её рейтингу у этой компании. Свой парк не учитывается. 0 отключает прибавку. Изменение пересчитывает рейтинг по всем выполненным доставкам.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="delivery-increment" name="delivery-increment" type="number" min="0" step="any" data-key="delivery_rating_increment" data-type="float" required><i>баллов</i></span>
                 </div>
               </div>
             </div>

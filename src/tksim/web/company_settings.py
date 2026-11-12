@@ -35,6 +35,7 @@ _FORWARDER_FIELDS = (
     "fanout_local",
     "fanout_panda",
     "cancel_rating_penalty",
+    "delivery_rating_increment",
     "forwarder_collect_min",
     "forwarder_collect_floor_real_s",
     "forwarder_deal_wait_min",
@@ -61,6 +62,7 @@ class CompanyPatch:
     fanout_local: int
     fanout_panda: int
     cancel_rating_penalty: float
+    delivery_rating_increment: float
     forwarder_collect_min: int
     forwarder_collect_floor_real_s: int
     forwarder_deal_wait_min: int
@@ -86,6 +88,7 @@ class CompanyPatch:
             "fanout_local": self.fanout_local,
             "fanout_panda": self.fanout_panda,
             "cancel_rating_penalty": self.cancel_rating_penalty,
+            "delivery_rating_increment": self.delivery_rating_increment,
             "forwarder_collect_min": self.forwarder_collect_min,
             "forwarder_collect_floor_real_s": self.forwarder_collect_floor_real_s,
             "forwarder_deal_wait_min": self.forwarder_deal_wait_min,
@@ -124,6 +127,7 @@ def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
         fanout_local=policy.fanout_local,
         fanout_panda=policy.fanout_panda,
         cancel_rating_penalty=policy.cancel_rating_penalty,
+        delivery_rating_increment=policy.delivery_rating_increment,
         forwarder_collect_min=policy.forwarder_collect_min,
         forwarder_collect_floor_real_s=policy.forwarder_collect_floor_real_s,
         forwarder_deal_wait_min=policy.forwarder_deal_wait_min,
@@ -173,6 +177,7 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         fanout_local=_int(data["fanout_local"], "ТК в очереди раунда", minimum=0),
         fanout_panda=_int(data["fanout_panda"], "Ширина рассылки Panda", minimum=0),
         cancel_rating_penalty=_float(data["cancel_rating_penalty"], "Штраф рейтинга за отмену"),
+        delivery_rating_increment=_float(data["delivery_rating_increment"], "Приращение рейтинга за доставку"),
         forwarder_collect_min=_int(data["forwarder_collect_min"], "Окно сбора ответов", minimum=0),
         forwarder_collect_floor_real_s=_int(
             data["forwarder_collect_floor_real_s"],
@@ -228,6 +233,7 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
             fanout_local=patch.fanout_local,
             fanout_panda=patch.fanout_panda,
             cancel_rating_penalty=patch.cancel_rating_penalty,
+            delivery_rating_increment=patch.delivery_rating_increment,
             forwarder_collect_min=patch.forwarder_collect_min,
             forwarder_collect_floor_real_s=patch.forwarder_collect_floor_real_s,
             forwarder_deal_wait_min=patch.forwarder_deal_wait_min,
@@ -277,6 +283,9 @@ def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
             company = scenario.find_company(company_id)
         except KeyError as exc:
             raise SettingsError(f"В файле настроек нет такой компании: {company_id}") from exc
+        # Старые оверлеи не содержат приращение: сохраняем значение из сценария.
+        if isinstance(payload, dict):
+            payload = {"delivery_rating_increment": company.policy.delivery_rating_increment, **payload}
         patch = parse_company_patch(payload, kind=company.kind, cities=cities)
         scenario = apply_company_patch(scenario, company_id, patch)
     return scenario

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from tksim.scenario import Scenario, load_scenario
+from tksim.scenario import Scenario, ScenarioError, load_scenario
 
 # Дорожные километры ATI.SU (trace.ati.su), проверено 2026-11-10. Ключ — (откуда, куда).
 ROAD_KM = {
@@ -179,6 +181,7 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert policy.fanout_local == 5
     assert policy.fanout_panda == 3
     assert policy.cancel_rating_penalty == 1.0
+    assert policy.delivery_rating_increment == 1.0
     assert not hasattr(policy, "home_min_profit_pct")
     assert not hasattr(policy, "return_min_profit_pct")
     assert not hasattr(policy, "round_min_profit_pct")
@@ -298,3 +301,18 @@ def test_start_trucks_is_random_by_default_and_validated(tmp_path) -> None:
     for bad in ('start_trucks = "everywhere"', "start_trucks = 1", 'start_trucks = "Home"'):
         with pytest.raises(ScenarioError):
             load_scenario(_policy_variant(tmp_path, line, bad))
+
+
+@pytest.mark.parametrize("setting,expected", [("", 1.0), ("0", 0.0), ("0.25", 0.25), ("2", 2.0)])
+def test_delivery_rating_increment_from_scenario(tmp_path: Path, setting: str, expected: float) -> None:
+    replacement = f"delivery_rating_increment = {setting}" if setting else ""
+    scenario = load_scenario(_policy_variant(tmp_path, "delivery_rating_increment = 1", replacement))
+    assert scenario.policy.delivery_rating_increment == expected
+    assert all(company.policy.delivery_rating_increment == expected for company in scenario.companies)
+
+
+@pytest.mark.parametrize("bad", ["-1", "nan", "inf", "-inf", "true", '"0.5"'])
+def test_delivery_rating_increment_scenario_rejects_invalid_values(tmp_path: Path, bad: str) -> None:
+    path = _policy_variant(tmp_path, "delivery_rating_increment = 1", f"delivery_rating_increment = {bad}")
+    with pytest.raises(ScenarioError, match="delivery_rating_increment"):
+        load_scenario(path)

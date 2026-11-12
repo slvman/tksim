@@ -55,6 +55,8 @@ fanout_local = 5
 fanout_panda = 3
 # Сколько «готовых» отнимает одна отмена предварительной сделки (proposed/agreed) в _score.
 cancel_rating_penalty = 1
+# Прибавка к рейтингу контрагента за доставку между фирмами; 0 отключает прибавку.
+delivery_rating_increment = 1
 # Порог ставки ТК этими ключами не задаётся: маржа считается по машине
 # (направление, простой, цепочка). Старые ключи home_min_profit_pct,
 # return_min_profit_pct, round_min_profit_pct, instant_accept_profit_pct загрузчик не читает.

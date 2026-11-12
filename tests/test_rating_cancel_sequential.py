@@ -1,12 +1,14 @@
 """Отмена предварительной сделки роняет рейтинг; опрос экспедитора по грузу — по одной ТК.
 
-Завершённая перевозка между двумя фирмами поднимает рейтинг контрагента на 1.
+Завершённая перевозка поднимает рейтинг на приращение из настроек наблюдателя.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from test_booking_flow import _negotiation, _ready_offer, _sim
@@ -171,7 +173,16 @@ def test_own_fleet_delivery_does_not_change_rating(engine: WorldEngine) -> None:
     assert sim._score("ТК1", "ТК1") == 0.0
 
 
-def test_delivery_adds_one_on_top_of_request_score(engine: WorldEngine) -> None:
+@pytest.mark.parametrize("increment", [0.0, 0.25, 1.0, 2.0])
+def test_delivery_adds_company_increment_on_top_of_request_score(engine: WorldEngine, increment: float) -> None:
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(
+            replace(company, policy=replace(company.policy, delivery_rating_increment=increment))
+            if company.company_id == "Эксп1" else company
+            for company in engine.scenario.companies
+        ),
+    )
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     cargo = _cargo(engine.clock.now, cargo_id="C-MIX", price_rub=40_000.0)
     sim.add_cargo(cargo)
@@ -184,7 +195,7 @@ def test_delivery_adds_one_on_top_of_request_score(engine: WorldEngine) -> None:
     assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=12_000, offer_id=None)
     engine.advance_to(plan.unload_end)
     sim._refresh()
-    assert sim._score("Эксп1", "ТК1") == 2.0
+    assert sim._score("Эксп1", "ТК1") == 1.0 + increment
     assert sim._score("ТК1", "Эксп1") == 1.0
 
 

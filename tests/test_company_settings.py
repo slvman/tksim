@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.ledger import daily_fixed_rub
-from tksim.scenario import scenario_path
+from tksim.scenario import load_scenario, scenario_path
 from tksim.sim.planner import _free_slot
 from tksim.web.app import create_app
+from tksim.web.company_settings import load_company_overlay, patch_from_company
 from tksim.web.session import LiveSession
 from tksim.world.engine import Binding
 
 
-def _app(tmp_path: Path):
+def _app(tmp_path: Path, db: str = "web.sqlite"):
     return create_app(
-        db_path=tmp_path / "web.sqlite",
+        db_path=tmp_path / db,
         seed=4,
         autostart=False,
         settings_path=tmp_path / "system.json",
@@ -52,6 +55,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["margin_pct"] == 15
         assert carrier["fanout_panda"] == 3
         assert carrier["cancel_rating_penalty"] == 1
+        assert carrier["delivery_rating_increment"] == 1
         assert carrier["carrier_offer_window_min"] == 0
         assert carrier["carrier_offer_window_max"] == 20
         assert carrier["carrier_stall_max_min"] == 40
@@ -60,6 +64,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert "fleet_size" not in forwarder
         assert forwarder["home"] == "yar"
         assert forwarder["fixed_cost_rub_per_month"] == 600_000
+        assert forwarder["delivery_rating_increment"] == 1
 
 
 def test_save_changes_one_company_and_survives_restart(tmp_path: Path) -> None:
@@ -134,6 +139,62 @@ def test_invalid_company_settings_do_not_write(tmp_path: Path) -> None:
         carrier["carrier_offer_window_max"] = 3
         assert client.post("/api/companies/ТК1/settings", json=carrier).status_code == 422
         assert client.app.state.session.engine.scenario.find_company("Эксп1").policy.margin_pct == 15
+    assert not (tmp_path / "companies.json").exists()
+
+
+@pytest.mark.parametrize("company_id,other_id", [("Эксп1", "ТК1"), ("ТК1", "Эксп1")])
+@pytest.mark.parametrize("increment", [0.0, 0.25])
+def test_delivery_increment_updates_live_rating_and_survives_restart(
+    tmp_path: Path, company_id: str, other_id: str, increment: float
+) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        sim = client.app.state.session.sim
+        sim._rating(company_id, other_id).delivered.update({"C-1", "C-2"})
+        sim._rating(other_id, company_id).delivered.update({"C-1", "C-2"})
+        assert sim._score(company_id, other_id) == 2.0
+        body = _body(client, company_id)
+        body["delivery_rating_increment"] = increment
+        saved = client.post(f"/api/companies/{company_id}/settings", json=body)
+        assert saved.status_code == 200
+        assert saved.json()["delivery_rating_increment"] == increment
+        assert sim._score(company_id, other_id) == 2 * increment
+        assert sim._score(other_id, company_id) == 2.0
+        assert client.get(f"/api/companies/{company_id}/settings/defaults").json()["delivery_rating_increment"] == 1
+        system = client.get("/api/settings").json()
+        assert client.post("/api/settings", json=system).status_code == 200
+        assert _body(client, company_id)["delivery_rating_increment"] == increment
+
+    with TestClient(_app(tmp_path, "again.sqlite")) as client:
+        assert _body(client, company_id)["delivery_rating_increment"] == increment
+        assert _body(client, other_id)["delivery_rating_increment"] == 1
+
+
+def test_legacy_company_overlay_keeps_delivery_increment_from_scenario(tmp_path: Path) -> None:
+    scenario = load_scenario()
+    scenario = replace(
+        scenario,
+        companies=tuple(
+            replace(company, policy=replace(company.policy, delivery_rating_increment=0.5))
+            for company in scenario.companies
+        ),
+    )
+    body = patch_from_company(scenario, "ТК1").to_dict()
+    body.pop("delivery_rating_increment")
+    body["margin_pct"] = 18
+    path = tmp_path / "companies.json"
+    path.write_text(json.dumps({"ТК1": body}), encoding="utf-8")
+    restored = load_company_overlay(scenario, path).find_company("ТК1")
+    assert restored.policy.delivery_rating_increment == 0.5
+    assert restored.policy.margin_pct == 18
+
+
+@pytest.mark.parametrize("bad", [-1, True, "0.5", None])
+def test_invalid_delivery_increment_does_not_change_company(tmp_path: Path, bad: object) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        body = _body(client, "Эксп1")
+        body["delivery_rating_increment"] = bad
+        assert client.post("/api/companies/Эксп1/settings", json=body).status_code == 422
+        assert _body(client, "Эксп1")["delivery_rating_increment"] == 1
     assert not (tmp_path / "companies.json").exists()
 
 
