@@ -129,8 +129,10 @@ function summarizeAnswer() {
 
 function summarizeRating() {
   const penalty = numberAt(form, "cancel_rating_penalty");
+  const increment = numberAt(form, "delivery_rating_increment");
   setSum("#sum-rating", [
     penalty != null ? ["отмена контрагента — ", `−${number(penalty)} «готов»`, " в его рейтинге у этой компании"] : null,
+    increment != null ? ["доставка — ", `+${number(increment)}`, " к его рейтингу"] : null,
   ]);
 }
 

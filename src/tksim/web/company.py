@@ -176,7 +176,7 @@ def _company_ratings(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
     for (observer, subject), rating in sorted(sim.ratings.items()):
         if observer != company_id:
             continue
-        if rating.requests == 0 and not rating.cancels:
+        if rating.requests == 0 and not rating.cancels and not rating.delivered:
             continue
         rows.append(
             {
@@ -184,6 +184,7 @@ def _company_ratings(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
                 "requests": rating.requests,
                 "accepted": rating.accepted,
                 "cancels": len(rating.cancels),
+                "delivered": len(rating.delivered),
                 "score": sim._score(observer, subject),
             }
         )

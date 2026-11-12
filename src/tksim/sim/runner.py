@@ -759,6 +759,7 @@ class WorldSim:
         cargo.close_reason = None
         self._mark_cargo(cargo, plan.unload_end)
         self._recognize_profit(cargo)
+        self._note_delivery(cargo.cargo_id)
 
     def _recognize_profit(self, cargo: Cargo) -> None:
         deal = self.deals.get(cargo.cargo_id)
@@ -1104,18 +1105,28 @@ class WorldSim:
         """Отмена предварительной сделки: рейтинг отменяющего падает в глазах другой стороны."""
         self._rating(other, canceller).cancels.add(cargo_id)
 
+    def _note_delivery(self, cargo_id: str) -> None:
+        """Завершённая перевозка между двумя фирмами учитывается в рейтинге у каждой стороны."""
+        deal = self.deals.get(cargo_id)
+        if deal is None or deal.customer_id == deal.carrier_id:
+            return
+        self._rating(deal.customer_id, deal.carrier_id).delivered.add(cargo_id)
+        self._rating(deal.carrier_id, deal.customer_id).delivered.add(cargo_id)
+
     def _score(self, observer_id: str, subject_id: str) -> float:
-        """Рейтинг субъекта в глазах наблюдателя: (готовые − штраф × отмены) / запросы.
+        """Рейтинг: доля готовности со штрафом за отмены + приращение × доставки.
 
         Запросы и «Готов» копит экспедитор по ТК. Отмены предварительной сделки пишет
-        пострадавшая сторона. Доставки балл не добавляют. Чужой наблюдатель этот счёт не видит.
+        пострадавшая сторона. Приращение за доставку берётся из настроек наблюдателя.
+        Чужой наблюдатель этот счёт не видит.
         """
         rating = self._rating(observer_id, subject_id)
+        policy = self._company(observer_id).policy
+        delivery_bonus = policy.delivery_rating_increment * len(rating.delivered)
         if rating.requests == 0:
-            return 0.0
-        penalty = self._company(observer_id).policy.cancel_rating_penalty
-        effective = rating.accepted - penalty * len(rating.cancels)
-        return max(0.0, effective / rating.requests)
+            return delivery_bonus
+        effective = rating.accepted - policy.cancel_rating_penalty * len(rating.cancels)
+        return max(0.0, effective / rating.requests) + delivery_bonus
 
     def _schedule_stamp_now(self) -> tuple[object, ...]:
         scenario = self.engine.scenario

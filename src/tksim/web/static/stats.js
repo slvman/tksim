@@ -1020,7 +1020,7 @@ function pairsHtml(stats) {
       }
       const share = row.accepted / row.requests;
       const step = Math.min(HEAT_RAMP.length - 1, Math.round((share / max) * (HEAT_RAMP.length - 1)));
-      const tip = `<b>${esc(fwd)} о ${esc(car)}</b><br>запросов ${row.requests}, «готов» ${row.accepted}, отмен ${row.cancels}<br>рейтинг ${row.score.toFixed(3).replace(".", ",")}`;
+      const tip = `<b>${esc(fwd)} о ${esc(car)}</b><br>запросов ${row.requests}, «готов» ${row.accepted}, отмен ${row.cancels}, доставок ${row.delivered || 0}<br>рейтинг ${row.score.toFixed(3).replace(".", ",")}`;
       html += `<span class="cell" style="background:${HEAT_RAMP[step]};color:${step >= 4 ? "#0b121a" : CH.text}" data-tip="${esc(tip)}"><b>${pctText(share * 100, 1)}</b><span>${row.accepted} из ${row.requests}</span></span>`;
     }
   }

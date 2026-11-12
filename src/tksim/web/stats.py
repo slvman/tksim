@@ -213,7 +213,7 @@ def _conversation_refusal(offers: list[Offer]) -> str | None:
 def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
     rows = []
     for (observer, subject), rating in sorted(sim.ratings.items()):
-        if rating.requests == 0 and not rating.cancels:
+        if rating.requests == 0 and not rating.cancels and not rating.delivered:
             continue
         rows.append(
             {
@@ -222,6 +222,7 @@ def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
                 "requests": rating.requests,
                 "accepted": rating.accepted,
                 "cancels": len(rating.cancels),
+                "delivered": len(rating.delivered),
                 "score": sim._score(observer, subject),
             }
         )
