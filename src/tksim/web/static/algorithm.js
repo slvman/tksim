@@ -137,7 +137,7 @@
         const out = { id: node.id, type: node.type, x: node.x, y: node.y };
         const title = node.title.trim();
         if (title && title !== block(node).title) out.title = title;
-        if (node.flip && block(node).ports.length === 2) out.flip = true;
+        if (node.flip && flippable(node)) out.flip = true;
         if (block(node).params.length) {
           out.params = Object.fromEntries(block(node).params.map((spec) => [spec.key, node.params[spec.key]]));
         }
@@ -339,10 +339,19 @@
 
   /* ---------- Геометрия ---------- */
 
+  /** Сторону выходов можно менять у проверки и у блока с выходом «далее» («Ожидание», «Отказ»), кроме входа. */
+  function flippable(node) {
+    const type = block(node);
+    return !type.entry && (type.ports.length === 1 || type.ports.length === 2);
+  }
+
   function portSide(node, port) {
-    // Цепочка за отказом идёт вправо: проверка причины и встречная стоят в его ряду.
-    if (node.type === "decline") return "right";
-    if (port === "next") return "down";
+    if (port === "next") {
+      if (block(node).entry) return "down";
+      // Цепочка за отказом обычно идёт вправо: проверка причины и встречная стоят в его ряду.
+      // За ожиданием — вниз. flip разворачивает выход в другую сторону.
+      return (node.type === "decline") !== Boolean(node.flip) ? "right" : "down";
+    }
     return (port === "yes") !== node.flip ? "down" : "right";
   }
 
@@ -928,6 +937,27 @@
       flip.title = "Поменять выходы местами на рисунке. На решение не влияет";
       flip.addEventListener("click", () => mutate(() => (node.flip = !node.flip)));
       actions.append(flip);
+    } else if (flippable(node)) {
+      const side = el("div", "algo-field");
+      const caption = el("label", "", "Выход «далее»");
+      caption.htmlFor = "algo-exit-side";
+      side.append(caption);
+      const select = el("select");
+      select.id = "algo-exit-side";
+      for (const [value, text] of [["down", "вниз"], ["right", "вправо"]]) {
+        const option = el("option", "", text);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = portSide(node, "next");
+      select.title = "Куда на рисунке смотрит выход блока. На решение не влияет";
+      select.addEventListener("change", () =>
+        mutate(() => {
+          if (select.value !== portSide(node, "next")) node.flip = !node.flip;
+        }),
+      );
+      side.append(select);
+      holder.append(side);
     }
     const remove = el("button", "btn-ghost algo-danger", "Удалить блок");
     remove.type = "button";
