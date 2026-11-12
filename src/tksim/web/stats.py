@@ -263,6 +263,8 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
     «С грузом» — уже пройденные гружёные километры к сумме гружёных и порожних.
     Простой в эту долю не входит. Если машина ещё не ехала, доля 0.
     Машина уже в городе погрузки выезжает в начале погрузки: arrive_pickup у неё раньше depart_at.
+    У плеча кругорейса — ``pair_cargo_id`` и общий отрезок пары ``round_from``–``round_to``;
+    отрезок целый, даже если второе плечо вне окна.
     """
     window_from = now - FLEET_BACK
     window_to = now + FLEET_AHEAD
@@ -280,9 +282,18 @@ def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
             continue
         if plan.unload_end < window_from or plan.depart_at > window_to:
             continue
+        # Кругорейс: второе плечо той же машины и общий отрезок пары — рамка на диаграмме.
+        deal = sim.deals.get(cargo_id)
+        pair_id = None if deal is None else deal.pair_cargo_id
+        pair_plan = sim.plans.get(pair_id) if pair_id else None
+        if pair_plan is not None and pair_plan.truck_id != plan.truck_id:
+            pair_plan = None
         trips.setdefault(plan.truck_id, []).append(
             {
                 "cargo_id": cargo_id,
+                "pair_cargo_id": None if pair_plan is None else pair_id,
+                "round_from": None if pair_plan is None else min(plan.depart_at, pair_plan.depart_at).isoformat(),
+                "round_to": None if pair_plan is None else max(plan.unload_end, pair_plan.unload_end).isoformat(),
                 "origin": cargo.origin,
                 "dest": cargo.dest,
                 "from_city": plan.origin_city,

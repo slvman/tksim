@@ -371,6 +371,17 @@ def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) ->
     company_trip = next(item for item in company["trips"] if item["cargo_id"] == "C-BACK")
     assert company_trip["pair_cargo_id"] == "C-OUT"
 
+    # «Парк» на главной: оба плеча на одной машине, с одной рамкой круга на двоих.
+    fleet = snap["stats"]["fleet"]["trucks"]
+    legs = {trip["cargo_id"]: trip for truck in fleet for trip in truck["trips"]}
+    out_plan, back_plan = sim.plans["C-OUT"], sim.plans["C-BACK"]
+    assert legs["C-OUT"]["pair_cargo_id"] == "C-BACK" and legs["C-BACK"]["pair_cargo_id"] == "C-OUT"
+    for leg in (legs["C-OUT"], legs["C-BACK"]):
+        assert leg["round_from"] == min(out_plan.depart_at, back_plan.depart_at).isoformat()
+        assert leg["round_to"] == max(out_plan.unload_end, back_plan.unload_end).isoformat()
+    owner = [truck["id"] for truck in fleet if {"C-OUT", "C-BACK"} <= {trip["cargo_id"] for trip in truck["trips"]}]
+    assert owner == [out_plan.truck_id]
+
 
 def _missed_pickup(cargo, now) -> None:
     """Срок снятия уже прошёл. Окна погрузки больше нет: край считает ``created_at``."""
