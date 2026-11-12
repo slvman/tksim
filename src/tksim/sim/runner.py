@@ -1054,16 +1054,17 @@ class WorldSim:
         return rubles(rate * km)
 
     def _empty_cost(self, carrier_id: str, deadhead_km: int) -> int | None:
-        """Порожний пробег: empty_cost_rub_per_km × километры. Ноль километров — 0 ₽.
+        """Порожний пробег: empty_cost_rub_per_km этой ТК × километры. Ноль километров — 0 ₽.
 
-        Ставка абсолютная и общая для всех ТК, не доля от ₽/км гружёного этой ТК.
+        Ставка абсолютная у каждой ТК, не доля от её ₽/км гружёного.
         У экспедитора себестоимости рейса нет.
         """
-        if self._company(carrier_id).cost_rub_per_km is None:
+        rate = self._company(carrier_id).empty_cost_rub_per_km
+        if rate is None:
             return None
         if deadhead_km <= 0:
             return 0
-        return rubles(self.engine.scenario.empty_cost_rub_per_km * deadhead_km)
+        return rubles(rate * deadhead_km)
 
     def _trip_cost(self, cargo: Cargo, carrier_id: str, deadhead_km: int) -> int | None:
         """Гружёное плечо плюс порожний подгон. Каждая сумма округляется отдельно, затем они складываются."""

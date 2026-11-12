@@ -6,7 +6,7 @@
   <title>tksim · компания</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=553a">
-  <link rel="stylesheet" href="/static/settings.css?v=s2">
+  <link rel="stylesheet" href="/static/settings.css?v=s3">
 </head>
 <body class="settings-page">
   <header class="top">
@@ -68,10 +68,19 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="rub-km">Себестоимость гружёного рейса</label>
-                  <p class="field-hint">Рубли за километр с грузом у этой ТК. Порожний пробег считается отдельно, по ставке из общих настроек.</p>
+                  <p class="field-hint">Рубли за километр с грузом у этой ТК. Порожний пробег считается отдельно, своим полем ниже.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="rub-km" name="rub-km" type="number" min="0.01" step="any" data-key="cost_rub_per_km" data-type="float" data-carrier data-unit="₽/км" required><i>₽/км</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="empty-cost">Себестоимость порожнего пробега</label>
+                  <p class="field-hint">Рубли за километр без груза до погрузки у этой ТК. В городе погрузки подгона нет. Ноль выключает надбавку.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="empty-cost" name="empty-cost" type="number" min="0" step="any" data-key="empty_cost_rub_per_km" data-type="float" data-carrier data-unit="₽/км" required><i>₽/км</i></span>
                 </div>
               </div>
               <div class="field">
@@ -282,7 +291,7 @@
       </div>
     </main>
   </div>
-  <script src="/static/settings-kit.js?v=s2"></script>
-  <script src="/static/company-settings.js?v=s2"></script>
+  <script src="/static/settings-kit.js?v=s3"></script>
+  <script src="/static/company-settings.js?v=s3"></script>
 </body>
 </html>

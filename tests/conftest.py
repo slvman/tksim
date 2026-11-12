@@ -47,17 +47,18 @@ LOGIC_EMPTY_RUB_PER_KM = 0.8 * LOGIC_RUB_PER_KM
 def home_start(scenario: Scenario) -> Scenario:
     """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽.
 
-    Порожний километр — те же 80 % логической ставки, но уже абсолютными ₽/км.
+    Порожний километр — те же 80 % логической ставки, уже абсолютными ₽/км у каждой ТК.
     """
     companies = tuple(
-        replace(company, cost_rub_per_km=LOGIC_RUB_PER_KM) if company.kind == "carrier" else company
+        replace(company, cost_rub_per_km=LOGIC_RUB_PER_KM, empty_cost_rub_per_km=LOGIC_EMPTY_RUB_PER_KM)
+        if company.kind == "carrier"
+        else company
         for company in scenario.companies
     )
     return replace(
         scenario,
         policy=replace(scenario.policy, start_trucks="home"),
         companies=companies,
-        empty_cost_rub_per_km=LOGIC_EMPTY_RUB_PER_KM,
     )
 
 

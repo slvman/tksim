@@ -6,11 +6,6 @@ const match = location.pathname.match(/^\/company\/(.+)\/settings\/?$/);
 let companyId = match ? decodeURIComponent(match[1]) : "";
 let navBuilt = false;
 
-const INACTIVE = {
-  carrier: "Не действует у ТК: это сторона экспедитора. Значения хранятся у компании.",
-  forwarder: "Не действует у экспедитора: это сторона ТК. Значения хранятся у компании.",
-};
-
 /** Части через « · »; часть-массив — [до, жирное, после]. */
 function setSum(id, parts) {
   const node = document.querySelector(id);
@@ -44,11 +39,13 @@ function summarizeCompany() {
 function summarizeFleet() {
   const trucks = numberAt(form, "fleet_size");
   const cost = numberAt(form, "cost_rub_per_km");
+  const empty = numberAt(form, "empty_cost_rub_per_km");
   const trips = numberAt(form, "max_open_trips");
   const isCarrier = !form.querySelector("[data-key='fleet_size']").disabled;
   setSum("#sum-fleet", [
     isCarrier && trucks != null ? ["", String(trucks), ` ${plural(trucks, "машина", "машины", "машин")} в парке`] : null,
-    isCarrier && cost != null ? ["", `${number(cost)} ₽/км`] : null,
+    isCarrier && cost != null ? ["гружёный ", `${number(cost)} ₽/км`] : null,
+    isCarrier && empty != null ? ["порожний ", `${number(empty)} ₽/км`] : null,
     trips != null ? ["до ", String(trips), " незавершённых рейсов на машину"] : null,
   ]);
 }
@@ -181,9 +178,10 @@ function applyKind(kind) {
     input.disabled = !isCarrier;
     input.closest(".field").hidden = !isCarrier;
   }
+  // Разделы другой роли не показываем: поля остаются в форме, чтобы сохранение
+  // по-прежнему отдавало полный payload API (числа хранятся у компании).
   for (const card of form.querySelectorAll(".set-card[data-for]")) {
-    const off = card.dataset.for !== kind;
-    page.setInactive(card, off, off ? INACTIVE[kind] : "");
+    card.hidden = card.dataset.for !== kind;
   }
 }
 
