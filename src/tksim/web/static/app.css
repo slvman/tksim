@@ -508,13 +508,15 @@ dialog.sheet {
 #dialogs li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #cargo-events { list-style: none; margin: 0; padding: 0; }
 #cargo-events li { padding: 3px 2px; border-top: 1px solid var(--line); }
-#cargo-events li.journal-date {
+#cargo-events li.journal-date,
+.chat-log li.journal-date {
   color: var(--muted);
   font-size: 12px;
   border-top: 0;
   padding: 8px 2px 0;
 }
-#cargo-events li.journal-date:hover { background: transparent; }
+#cargo-events li.journal-date:hover,
+.chat-log li.journal-date:hover { background: transparent; }
 #cargo-events .cargo-round ul { list-style: none; }
 #cargo-dialog h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
 #cargo-events li:hover { background: var(--panel-2); }

@@ -64,3 +64,7 @@ def test_dialog_messages_carry_envelope_for_panel(tmp_path):
             assert "ETK/1" not in message["text"]
             assert message["envelope"]["type"] and message["envelope"]["run"]
         assert messages[0]["envelope"]["type"] == "ask_price"
+        assert "погрузка до " in messages[0]["text"]
+        for message in messages:
+            assert message["card_date"] and message["card_time"]
+            assert len(message["card_time"]) == 5

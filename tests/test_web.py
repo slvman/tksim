@@ -1024,8 +1024,12 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
         assert card["ready"] == [] and card["deal"]["carrier_id"] == "ТК1"
         dialog = next(row for row in client.get("/api/dialogs", params={"cargo": "C-WEB"}).json())
         assert dialog["last_type"] == "scheduled"
-        texts = [m["text"] for m in client.get(f"/api/dialogs/{dialog['id']}").json()["messages"]]
+        messages = client.get(f"/api/dialogs/{dialog['id']}").json()["messages"]
+        texts = [m["text"] for m in messages]
         assert texts[0].startswith("Груз C-WEB ") and "какая ставка" in texts[0]
+        assert "погрузка до " in texts[0]
+        assert all("card_date" in row and "card_time" in row for row in messages)
+        assert messages[0]["card_time"] and len(messages[0]["card_time"]) == 5
         assert texts[1].startswith("Готов от ")
         assert texts[2].startswith("Моя ставка ")
         assert texts[3].startswith("Готов, машина ТК1-")

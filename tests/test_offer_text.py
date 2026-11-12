@@ -50,6 +50,7 @@ def test_follow_up_offers_carry_only_the_change(scenario: Scenario, tmp_path) ->
         assert cargo_id in head and f"{origin} → {dest}" in head
         if first.envelope["type"] == "ask_price":
             assert "какая ставка" in head
+            assert "погрузка до " in head
             assert ASK_FIELDS <= set(first.envelope)
             assert "rate_rub" not in first.envelope
         else:

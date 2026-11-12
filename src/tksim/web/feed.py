@@ -71,12 +71,16 @@ def dialog_detail(sim: WorldSim, conversation_id: str) -> dict[str, Any] | None:
         return None
     messages = []
     for message in _messages(sim, conversation_id):
+        sim_at = None if message.sim_at is None else message.sim_at.isoformat()
+        card_date, card_time = ("", "") if sim_at is None else _card_clock(sim_at)
         messages.append(
             {
                 "id": message.message_id,
                 "sender": message.sender,
                 "recipient": message.recipient,
-                "sim_at": None if message.sim_at is None else message.sim_at.isoformat(),
+                "sim_at": sim_at,
+                "card_date": card_date,
+                "card_time": card_time,
                 "text": _human(message.text),
                 "envelope": message.envelope,
                 "acked": message.acked,

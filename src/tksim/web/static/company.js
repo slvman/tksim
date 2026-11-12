@@ -693,9 +693,12 @@ function chatText(text) {
 function renderChat(list, conversationId, messages, me) {
   const stick = list.dataset.id !== conversationId || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
   list.dataset.id = conversationId;
+  let index = 0;
   list.replaceChildren(
-    ...messages.map((message, index) => {
-      const n = dialogReplyNo(index);
+    ...journalPieces(messages, false).map((piece) => {
+      if (piece.kind === "date") return journalDateItem(piece.text);
+      const message = piece.row;
+      const n = dialogReplyNo(index++);
       const item = document.createElement("li");
       item.className = message.sender === me ? "bubble out" : "bubble in";
       item.id = `reply-${n}`;
@@ -717,7 +720,8 @@ function renderChat(list, conversationId, messages, me) {
         setEntityLink("dialog", conversationId, { replace: true, reply: n });
         focusChatReply(list, n);
       });
-      meta.append(num, document.createTextNode(` · ${message.sender} · ${message.sim_at ? when(message.sim_at) : ""}`));
+      const stamp = message.card_time || (message.sim_at ? when(message.sim_at) : "");
+      meta.append(num, document.createTextNode(` · ${message.sender} · ${stamp}`));
       item.append(text, meta);
       return item;
     }),
