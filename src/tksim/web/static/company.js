@@ -264,7 +264,8 @@ function renderRating(row) {
     `${row.company_id}: рейтинг ${score}` +
     ` · запросов ${row.requests}` +
     ` · готов ${row.accepted}` +
-    ` · отмен ${row.cancels}`;
+    ` · отмен ${row.cancels}` +
+    ` · доставок ${row.delivered ?? 0}`;
   return item;
 }
 
