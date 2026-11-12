@@ -46,6 +46,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         carrier = client.get("/api/companies/ТК1/settings").json()
         assert carrier["home"] == "msk"
         assert carrier["cost_rub_per_km"] == 75
+        assert carrier["empty_cost_rub_per_km"] == 60
         assert carrier["fleet_size"] == 5
         assert carrier["fixed_cost_rub_per_month"] == 600_000
         assert carrier["max_open_trips"] == 2
@@ -55,8 +56,10 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["carrier_offer_window_min"] == 0
         assert carrier["carrier_offer_window_max"] == 20
         assert carrier["carrier_stall_max_min"] == 40
+        assert "Себестоимость порожнего пробега" in page.text
         forwarder = client.get("/api/companies/Эксп2/settings").json()
         assert "cost_rub_per_km" not in forwarder
+        assert "empty_cost_rub_per_km" not in forwarder
         assert "fleet_size" not in forwarder
         assert forwarder["home"] == "yar"
         assert forwarder["fixed_cost_rub_per_month"] == 600_000

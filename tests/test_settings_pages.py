@@ -58,7 +58,7 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
         forwarder = set(client.get("/api/companies/Эксп1/settings").json()) - META
         assert _keys(page) == carrier
         carrier_only = set(re.findall(r'data-key="([^"]+)"[^>]*data-carrier', page))
-        assert carrier_only == carrier - forwarder == {"cost_rub_per_km", "fleet_size"}
+        assert carrier_only == carrier - forwarder == {"cost_rub_per_km", "empty_cost_rub_per_km", "fleet_size"}
         assert page.index("/static/settings-kit.js") < page.index("/static/company-settings.js")
         # Разделы одной стороны сделки помечены, чтобы у другой их свернуть.
         assert 'id="sec-margin" data-for="forwarder"' in page
@@ -97,8 +97,11 @@ def test_company_defaults_stay_at_scenario_after_save(tmp_path: Path) -> None:
         assert client.post("/api/companies/ТК2/settings", json=body).status_code == 200
         assert client.get("/api/companies/ТК2/settings/defaults").json() == defaults
         assert defaults["cost_rub_per_km"] == 77
+        assert defaults["empty_cost_rub_per_km"] == 61.6
         forwarder = client.get("/api/companies/Эксп1/settings/defaults").json()
-        assert "cost_rub_per_km" not in forwarder and "fleet_size" not in forwarder
+        assert "cost_rub_per_km" not in forwarder
+        assert "empty_cost_rub_per_km" not in forwarder
+        assert "fleet_size" not in forwarder
         assert client.get("/api/companies/нет-такой/settings/defaults").status_code == 404
 
 

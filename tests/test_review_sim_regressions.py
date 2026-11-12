@@ -127,8 +127,7 @@ def test_delivered_cost_and_profit_survive_live_cost_change(engine, start_city):
     before = sim.deal_money(cargo.cargo_id)
     empty_cost = sim._empty_cost("ТК1", plan.deadhead_km)
     assert before[0]["profit_rub"] == 2000 - empty_cost
-    _change_company(engine, cost_rub_per_km=25)
-    engine.scenario = replace(engine.scenario, empty_cost_rub_per_km=0.2)
+    _change_company(engine, cost_rub_per_km=25, empty_cost_rub_per_km=0.2)
     assert sim.deal_money(cargo.cargo_id) == before
     view = company_view(sim, engine.clock.now)
     assert view["deals"][0]["loaded_cost_rub"] == 10000

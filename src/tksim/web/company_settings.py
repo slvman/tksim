@@ -44,7 +44,7 @@ _FORWARDER_FIELDS = (
     "carrier_stall_max_min",
     "carrier_stall_floor_real_s",
 )
-_CARRIER_FIELDS = (*_FORWARDER_FIELDS, "cost_rub_per_km", "fleet_size")
+_CARRIER_FIELDS = (*_FORWARDER_FIELDS, "cost_rub_per_km", "empty_cost_rub_per_km", "fleet_size")
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +70,7 @@ class CompanyPatch:
     carrier_stall_max_min: int
     carrier_stall_floor_real_s: int
     cost_rub_per_km: float | None
+    empty_cost_rub_per_km: float | None
     fleet_size: int | None
 
     def to_dict(self) -> dict[str, Any]:
@@ -97,6 +98,8 @@ class CompanyPatch:
         }
         if self.cost_rub_per_km is not None:
             payload["cost_rub_per_km"] = self.cost_rub_per_km
+        if self.empty_cost_rub_per_km is not None:
+            payload["empty_cost_rub_per_km"] = self.empty_cost_rub_per_km
         if self.fleet_size is not None:
             payload["fleet_size"] = self.fleet_size
         return payload
@@ -133,6 +136,7 @@ def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
         carrier_stall_max_min=policy.carrier_stall_max_min,
         carrier_stall_floor_real_s=policy.carrier_stall_floor_real_s,
         cost_rub_per_km=company.cost_rub_per_km,
+        empty_cost_rub_per_km=company.empty_cost_rub_per_km,
         fleet_size=None if company.kind != "carrier" else company.fleet_size,
     )
 
@@ -151,8 +155,10 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
     missing = [key for key in allowed if key not in data]
     if missing:
         raise SettingsError(f"Нет поля «{missing[0]}»")
-    if kind != "carrier" and ("cost_rub_per_km" in data or "fleet_size" in data):
-        raise SettingsError("У экспедитора нет себестоимости гружёного рейса и парка")
+    if kind != "carrier" and (
+        "cost_rub_per_km" in data or "empty_cost_rub_per_km" in data or "fleet_size" in data
+    ):
+        raise SettingsError("У экспедитора нет себестоимости рейса и парка")
     home = data["home"]
     if not isinstance(home, str) or home not in cities:
         raise SettingsError("Домашний город: нет такого города в сценарии")
@@ -194,6 +200,9 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         cost_rub_per_km=None
         if kind != "carrier"
         else _float(data["cost_rub_per_km"], "Себестоимость гружёного рейса, ₽/км", positive=True),
+        empty_cost_rub_per_km=None
+        if kind != "carrier"
+        else _float(data["empty_cost_rub_per_km"], "Себестоимость порожнего пробега, ₽/км"),
         fleet_size=None if kind != "carrier" else _int(data["fleet_size"], "Машин в парке", minimum=1),
     )
 
@@ -207,10 +216,16 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
         current = scenario.find_company(company_id)
     except KeyError as exc:
         raise SettingsError("Нет такой компании") from exc
-    if current.kind == "carrier" and (patch.cost_rub_per_km is None or patch.fleet_size is None):
-        raise SettingsError("У ТК нужны себестоимость гружёного рейса и число машин")
-    if current.kind != "carrier" and (patch.cost_rub_per_km is not None or patch.fleet_size is not None):
-        raise SettingsError("У экспедитора нет себестоимости гружёного рейса и парка")
+    if current.kind == "carrier" and (
+        patch.cost_rub_per_km is None or patch.empty_cost_rub_per_km is None or patch.fleet_size is None
+    ):
+        raise SettingsError("У ТК нужны себестоимость гружёного и порожнего пробега и число машин")
+    if current.kind != "carrier" and (
+        patch.cost_rub_per_km is not None
+        or patch.empty_cost_rub_per_km is not None
+        or patch.fleet_size is not None
+    ):
+        raise SettingsError("У экспедитора нет себестоимости рейса и парка")
     city = scenario.city(patch.home)
     companies = []
     for company in scenario.companies:
@@ -246,6 +261,9 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
                 policy=policy,
                 fixed_cost_rub_per_month=patch.fixed_cost_rub_per_month,
                 cost_rub_per_km=company.cost_rub_per_km if company.kind != "carrier" else patch.cost_rub_per_km,
+                empty_cost_rub_per_km=company.empty_cost_rub_per_km
+                if company.kind != "carrier"
+                else patch.empty_cost_rub_per_km,
                 fleet_size=0 if company.kind != "carrier" else int(patch.fleet_size or 0),
             )
         )
@@ -277,6 +295,14 @@ def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
             company = scenario.find_company(company_id)
         except KeyError as exc:
             raise SettingsError(f"В файле настроек нет такой компании: {company_id}") from exc
+        # Старый оверлей без порожнего ₽/км: подставить значение сценария этой ТК.
+        if (
+            company.kind == "carrier"
+            and isinstance(payload, dict)
+            and "empty_cost_rub_per_km" not in payload
+            and company.empty_cost_rub_per_km is not None
+        ):
+            payload = {**cast(dict[str, Any], payload), "empty_cost_rub_per_km": company.empty_cost_rub_per_km}
         patch = parse_company_patch(payload, kind=company.kind, cities=cities)
         scenario = apply_company_patch(scenario, company_id, patch)
     return scenario

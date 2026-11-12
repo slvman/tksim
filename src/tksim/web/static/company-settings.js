@@ -44,11 +44,13 @@ function summarizeCompany() {
 function summarizeFleet() {
   const trucks = numberAt(form, "fleet_size");
   const cost = numberAt(form, "cost_rub_per_km");
+  const empty = numberAt(form, "empty_cost_rub_per_km");
   const trips = numberAt(form, "max_open_trips");
   const isCarrier = !form.querySelector("[data-key='fleet_size']").disabled;
   setSum("#sum-fleet", [
     isCarrier && trucks != null ? ["", String(trucks), ` ${plural(trucks, "машина", "машины", "машин")} в парке`] : null,
-    isCarrier && cost != null ? ["", `${number(cost)} ₽/км`] : null,
+    isCarrier && cost != null ? ["гружёный ", `${number(cost)} ₽/км`] : null,
+    isCarrier && empty != null ? ["порожний ", `${number(empty)} ₽/км`] : null,
     trips != null ? ["до ", String(trips), " незавершённых рейсов на машину"] : null,
   ]);
 }

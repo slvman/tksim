@@ -50,19 +50,19 @@ def test_settings_wait_does_not_block_health_or_snapshots(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "1e309"])
 @pytest.mark.parametrize(
-    "field", ["cost_rub_per_km", "margin_pct", "cancel_rating_penalty", "empty_cost_rub_per_km", "carrier_per_day"]
+    "field", ["cost_rub_per_km", "empty_cost_rub_per_km", "margin_pct", "cancel_rating_penalty", "carrier_per_day"]
 )
 def test_nonfinite_json_rejected_without_mutating_file_or_world(tmp_path, field, bad):
     app = _app(tmp_path)
     with TestClient(app) as client:
-        company = field in {"cost_rub_per_km", "margin_pct", "cancel_rating_penalty"}
+        company = field in {"cost_rub_per_km", "empty_cost_rub_per_km", "margin_pct", "cancel_rating_penalty"}
         path = "/api/companies/ТК1/settings" if company else "/api/settings"
         body = _body(client, "ТК1") if company else client.get(path).json()
         assert client.post(path, json=body).status_code == 200
         setting_file = tmp_path / ("companies.json" if company else "system.json")
         before = setting_file.read_bytes()
         scenario = app.state.session.engine.scenario
-        target = body if company else body["movement" if field == "empty_cost_rub_per_km" else "cargo"]
+        target = body if company else body["cargo"]
         target[field] = "BAD_NUMBER"
         raw = json.dumps(body).replace('"BAD_NUMBER"', bad)
         response = client.post(path, content=raw, headers={"content-type": "application/json"})
