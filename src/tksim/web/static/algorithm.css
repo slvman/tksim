@@ -226,6 +226,8 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
 .algo-port:hover,
 .algo-port.is-armed { background: var(--amber); border-color: var(--amber); color: var(--ink); }
 .algo-port.is-free { border-color: var(--danger); color: var(--danger); }
+/* Пустой выход за отказом — не ошибка: диалог закрыт. */
+.algo-port.is-open { border-style: dashed; color: var(--muted); }
 .algo-port.is-free:hover,
 .algo-port.is-free.is-armed { color: var(--ink); }
 .algo-port[data-side="down"] { left: 50%; bottom: 0; transform: translate(-50%, 50%); }
