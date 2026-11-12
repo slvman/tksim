@@ -405,8 +405,7 @@ const SettingsKit = (() => {
     }
 
     function cards() {
-      const list = [...form.querySelectorAll(".set-card[id]")];
-      return [...list.filter((card) => !card.classList.contains("is-inactive")), ...list.filter((card) => card.classList.contains("is-inactive"))];
+      return [...form.querySelectorAll(".set-card[id]")].filter((card) => !card.hidden);
     }
 
     function sectionList() {
@@ -415,14 +414,9 @@ const SettingsKit = (() => {
         const link = el("a");
         link.href = `#${card.id}`;
         link.dataset.section = card.id;
-        link.classList.toggle("is-off", card.classList.contains("is-inactive"));
-        if (card.classList.contains("is-inactive")) link.title = "У компании этого типа не действует";
         const badge = el("i", "set-nav-dirty");
         badge.hidden = true;
         link.append(el("span", "set-nav-name", card.querySelector("h2").textContent), badge);
-        link.addEventListener("click", () => {
-          if (card.classList.contains("is-inactive")) setOpen(card, true);
-        });
         const item = el("li");
         item.append(link);
         list.append(item);
