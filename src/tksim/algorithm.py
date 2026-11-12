@@ -7,6 +7,10 @@
 - «Экспедитор назвал ставку» — пришёл опрос со ставкой;
 - «Экспедитор предложил сделку» — пришло предложение сделки после «Готов».
 
+Отказ закрывает диалог, но у блока «Отказ» есть выход: за ним схема решает, что уйдёт
+вместе с отказом. Проверка «Причина — низкая ставка?» и блок «Встречная „Готов от“»:
+встречная прикладывается, только если решение дошло до этого блока.
+
 Агент ТК (``tksim.agents.carrier``) идёт от входа по связям до блока-исхода. Проверка
 выбирает выход «да» или «нет», ответ закрывает проход. Блок «Ожидание» останавливает
 проход, а когда ждать больше нечего, решение идёт дальше по его выходу: что стоит после
@@ -28,7 +32,8 @@ from functools import lru_cache
 from typing import Any, cast
 
 # 2 — в схеме есть вход «Экспедитор запросил ставку». Файл версии 1 его получает при чтении.
-VERSION = 2
+# 3 — встречная «Готов от» стоит на схеме блоком за отказом. Файл версии 1–2 получает эти блоки при чтении.
+VERSION = 3
 MAX_NODES = 120
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
 NODE_ID = re.compile(r"[A-Za-z0-9_]{1,40}")
@@ -38,11 +43,16 @@ ARRIVAL = "arrival"
 # Стадия без своего входа: в неё решение попадает по выходу ожидания опроса.
 WINDOW = "window"
 DEAL = "deal"
+# Стадии за выходом блока «Отказ»: что уйдёт вместе с отказом. Вторая — причина уже «низкая ставка».
+DECLINED = "declined"
+LOW_RATE = "low_rate"
 STAGE_RU = {
     ASK: "после запроса ставки",
     ARRIVAL: "после ставки экспедитора",
     WINDOW: "после окна ожидания",
     DEAL: "после предложения сделки",
+    DECLINED: "после отказа",
+    LOW_RATE: "после отказа «низкая ставка»",
 }
 
 # Блок «Ожидание» один, а чего ТК ждёт — его настройка. От неё зависит, где блок может стоять.
@@ -150,6 +160,8 @@ class BlockType:
             "stages": list(self.stages),
             "params": [spec.to_dict() for spec in self.params],
             "entry": self.opens is not None,
+            # Выходы можно не подключать: за отказом пустой выход значит «диалог закрыт».
+            "open": self.key == "decline" or set(self.stages) <= {DECLINED, LOW_RATE},
             "stages_by": None
             if self.stages_by is None
             else {"key": self.stages_by[0], "stages": {value: list(stages) for value, stages in self.stages_by[1]}},
@@ -384,8 +396,10 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "decline",
         "Отказ",
         "answer",
-        "ТК отказывает и закрывает диалог. К «низкой ставке» прикладывается встречная «Готов от». "
-        "«По ситуации» — причина по фактам: нет машины, не успеть, машина занята или низкая ставка.",
+        "ТК отказывает и закрывает диалог. «По ситуации» — причина по фактам: нет машины, не успеть, "
+        "машина занята или низкая ставка. Что уйдёт вместе с отказом, решают блоки за выходом: "
+        "«Причина — низкая ставка?» и «Встречная „Готов от“». Выход пуст — отказ без встречной.",
+        ports=_NEXT,
         stages=_ANY_STAGE,
         params=(
             ParamSpec(
@@ -396,6 +410,24 @@ BLOCK_LIST: tuple[BlockType, ...] = (
                 choices=REASON_CHOICES,
             ),
         ),
+    ),
+    BlockType(
+        "is_low_rate",
+        "Причина — низкая ставка?",
+        "check",
+        "Стоит за блоком «Отказ». «Да», если причина отказа — низкая ставка: названная в блоке или "
+        "вышедшая «по ситуации». Выход можно не подключать: тогда отказ уходит как есть.",
+        ports=_YES_NO,
+        stages=(DECLINED, LOW_RATE),
+    ),
+    BlockType(
+        "counter",
+        "Встречная «Готов от»",
+        "answer",
+        "К отказу «низкая ставка» ТК прикладывает встречную «Готов от»: меньшую из прямой ставки "
+        "ближайшей машины и ставки круга. Назвать нечем — отказ уходит без неё. Работает только "
+        "там, где причина уже известна: за отказом «низкая ставка» или за «да» проверки причины.",
+        stages=(LOW_RATE,),
     ),
 )
 BLOCKS: dict[str, BlockType] = {block.key: block for block in BLOCK_LIST}
@@ -757,6 +789,7 @@ def _upgrade(raw_nodes: Any, raw_edges: Any) -> tuple[Any, Any]:
                 {"from": check, "port": "yes", "to": yes},
                 {"from": check, "port": "no", "to": no},
             ]
+            _counter_chain(nodes, edges, nodes[-1], taken)
     return nodes, edges
 
 
@@ -924,11 +957,24 @@ def _check_flow(algorithm: Algorithm) -> None:
         )
 
 
-def stage_after(node: Node, stage: str) -> str:
-    """Стадия за выходом блока. Её меняет только ожидание опроса: дальше — «после окна ожидания»."""
+def stage_after(node: Node, stage: str, port: str = "next") -> str:
+    """Стадия за выходом ``port`` блока.
+
+    Её меняют ожидание опроса (дальше — «после окна ожидания»), отказ (дальше — «после отказа»,
+    а с причиной «низкая ставка» — сразу «после отказа „низкая ставка“») и проверка причины.
+    """
     if node.type == WAIT and node.param("mode") == WAIT_WINDOW:
         return WINDOW
+    if node.type == "decline":
+        return LOW_RATE if node.param("reason") == "low_rate" else DECLINED
+    if node.type == "is_low_rate":
+        return LOW_RATE if port == "yes" else DECLINED
     return stage
+
+
+def open_ended(node: Node) -> bool:
+    """Выходы блока можно не подключать: за отказом пустой выход значит «диалог закрыт»."""
+    return node.type == "decline" or set(node.block.stages) <= {DECLINED, LOW_RATE}
 
 
 @lru_cache(maxsize=64)
@@ -1093,12 +1139,13 @@ def _walk(algorithm: Algorithm, entry: Node, stage: str) -> set[str]:
                 f"Блок «{node.label}» стоит {STAGE_RU[stage]}, а работает только {allowed}"
             )
         path.append(node.node_id)
-        after = stage_after(node, stage)
         for port, label in node.block.ports:
             target = algorithm.follow(node, port)
             if target is None:
+                if open_ended(node):
+                    continue
                 raise AlgorithmError(f"У блока «{node.label}» не подключён выход «{label}»")
-            visit(target, after)
+            visit(target, stage_after(node, stage, port))
         path.pop()
         done.add((node.node_id, stage))
 
@@ -1123,6 +1170,62 @@ def _node(
     return payload
 
 
+def _counter_chain(
+    nodes: list[Any],
+    edges: list[Any],
+    decline: dict[str, Any],
+    taken: set[str],
+) -> None:
+    """Поставить за отказом то, что раньше делал код: «низкая ставка» — со встречной «Готов от».
+
+    Причина «по ситуации» — через проверку причины, «низкая ставка» — сразу встречная, у остальных
+    причин встречной не было. Блоки встают справа от отказа, на первое свободное место в его ряду.
+    """
+    params = decline.get("params")
+    reason = params.get("reason", AUTO_REASON) if isinstance(params, dict) else AUTO_REASON
+    if reason not in {AUTO_REASON, "low_rate"}:
+        return
+
+    def number(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    def fresh(base: str) -> str:
+        unique, index = base, 2
+        while unique in taken:
+            unique = f"{base[:36]}_{index}"
+            index += 1
+        taken.add(unique)
+        return unique
+
+    y = number(decline.get("y"))
+    x = number(decline.get("x"))
+
+    def place() -> float:
+        nonlocal x
+        for _ in range(MAX_NODES):
+            x += 280
+            if not any(
+                isinstance(item, dict) and abs(number(item.get("x")) - x) < 240 and abs(number(item.get("y")) - y) < 90
+                for item in nodes
+            ):
+                break
+        return x
+
+    source, port = str(decline["id"]), "next"
+    if reason == AUTO_REASON:
+        check = fresh(f"{source[:36]}_low")
+        nodes.append({"id": check, "type": "is_low_rate", "x": place(), "y": y, "flip": True})
+        edges.append({"from": source, "port": port, "to": check})
+        source, port = check, "yes"
+    counter = fresh(f"{str(decline['id'])[:35]}_from")
+    nodes.append({"id": counter, "type": "counter", "x": place(), "y": y})
+    edges.append({"from": source, "port": port, "to": counter})
+
+
+# Ширина встроенной цепочки запроса ставки: четыре колонки блоков по 220 с шагом 280.
+_ASK_BRANCH_WIDTH = 1060
+
+
 def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     """Встроенная цепочка от входа «Экспедитор запросил ставку»; левый верхний угол — (left, top)."""
     side = left + 280
@@ -1133,8 +1236,13 @@ def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[s
         _node("ask_poll", "poll_round_leg", left, top + 240, flip=True),
         _node("ask_wait", "await_leg", side, top + 240),
         _node("ask_quote", "quote", left, top + 360),
+        # За отказом: причина — низкая ставка? да — встречная «Готов от».
+        _node("ask_time_low", "is_low_rate", side + 280, top + 120, flip=True),
+        _node("ask_time_from", "counter", side + 560, top + 120),
     ]
     links = [
+        ("ask_time_no", "next", "ask_time_low"),
+        ("ask_time_low", "yes", "ask_time_from"),
         ("ask", "next", "ask_time"),
         ("ask_time", "yes", "ask_poll"),
         ("ask_time", "no", "ask_time_no"),
@@ -1145,9 +1253,12 @@ def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[s
 
 
 def upgrade_document(payload: Any) -> Any:
-    """Схема, сохранённая до входа «Экспедитор запросил ставку», получает его встроенную цепочку.
+    """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
 
-    Цепочка встаёт слева от блоков схемы. Документ версии 2 не меняется: там вход убран намеренно.
+    Версия 1 — встроенную цепочку входа «Экспедитор запросил ставку»: она встаёт слева от блоков
+    схемы. Версии 1 и 2 — блоки за каждым отказом, которые повторяют прежнее поведение: к «низкой
+    ставке» прикладывается встречная «Готов от». Документ нынешней версии не меняется: если входа
+    или встречной в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -1159,40 +1270,46 @@ def upgrade_document(payload: Any) -> Any:
     if not isinstance(nodes, list) or not all(isinstance(item, dict) for item in nodes):
         return payload
     upgraded = {**data, "version": VERSION}
-    if any(item.get("type") == "price_request" for item in nodes):
-        return upgraded
+    raw_edges = data.get("edges", [])
+    all_nodes: list[Any] = list(nodes)
+    all_edges: list[Any] = list(raw_edges) if isinstance(raw_edges, list) else []
+    taken = {str(item.get("id")) for item in nodes}
 
     def number(item: dict[str, Any], key: str) -> float:
         value = item.get(key)
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
-    left = int(min((number(item, "x") for item in nodes), default=40.0)) - 560
-    top = int(min((number(item, "y") for item in nodes), default=40.0))
-    added, links = _ask_branch(left, top)
-    taken = {str(item.get("id")) for item in nodes}
-    rename: dict[str, str] = {}
-    for item in added:
-        node_id = str(item["id"])
-        unique = node_id
-        index = 2
-        while unique in taken:
-            unique = f"{node_id}_{index}"
-            index += 1
-        taken.add(unique)
-        rename[node_id] = unique
-        item["id"] = unique
-    edges = data.get("edges", [])
-    upgraded["nodes"] = [*nodes, *added]
-    upgraded["edges"] = [
-        *(edges if isinstance(edges, list) else []),
-        *({"from": rename[source], "port": port, "to": rename[target]} for source, port, target in links),
-    ]
+    if version < 2 and not any(item.get("type") == "price_request" for item in nodes):
+        left = int(min((number(item, "x") for item in nodes), default=40.0)) - _ASK_BRANCH_WIDTH - 120
+        top = int(min((number(item, "y") for item in nodes), default=40.0))
+        added, links = _ask_branch(left, top)
+        rename: dict[str, str] = {}
+        for item in added:
+            node_id = str(item["id"])
+            unique = node_id
+            index = 2
+            while unique in taken:
+                unique = f"{node_id}_{index}"
+                index += 1
+            taken.add(unique)
+            rename[node_id] = unique
+            item["id"] = unique
+        all_nodes += added
+        all_edges += [{"from": rename[source], "port": port, "to": rename[target]} for source, port, target in links]
+
+    wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
+    for item in list(all_nodes):
+        if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
+            _counter_chain(all_nodes, all_edges, item, taken)
+    upgraded["nodes"] = all_nodes
+    upgraded["edges"] = all_edges
     return upgraded
 
 
 def default_document() -> dict[str, Any]:
     """Встроенная схема: тот же порядок шагов, что раньше был зашит в агенте ТК."""
-    ask_nodes, ask_links = _ask_branch(-520, 40)
+    ask_nodes, ask_links = _ask_branch(40 - _ASK_BRANCH_WIDTH - 120, 40)
+    deal = 1500
     nodes = [
         # Экспедитор запросил ставку.
         *ask_nodes,
@@ -1200,47 +1317,66 @@ def default_document() -> dict[str, Any]:
         _node("start", "start", 40, 40),
         _node("quote", "covers_quote", 40, 160),
         _node("quote_no", "decline", 320, 160, reason=AUTO_REASON),
+        _node("quote_low", "is_low_rate", 600, 160, flip=True),
+        _node("quote_from", "counter", 880, 160),
         _node("instant", "covers_margin", 40, 280, extra=5.0),
         _node("ready", "ready", 40, 400),
         # Ставка не берётся сразу: ждём опрос дороже или круг, потом решаем заново.
         _node("wait", WAIT, 320, 280, mode=WAIT_WINDOW),
         _node("passes", "passes_threshold", 320, 400),
         _node("passes_no", "decline", 600, 400, reason=AUTO_REASON),
+        _node("passes_low", "is_low_rate", 880, 400, flip=True),
+        _node("passes_from", "counter", 1160, 400),
         _node("ready_late", "ready", 320, 520),
         # Экспедитор предложил сделку.
-        _node("proposal", "proposal", 940, 40),
-        _node("round", "round_named", 940, 160, flip=True),
-        _node("leg", "close_round_leg", 1220, 160, flip=True),
-        _node("leg_yes", "confirm", 1500, 160),
-        _node("leg_no", "decline", 1220, 280, reason="low_rate"),
-        _node("recheck", "passes_threshold", 940, 400),
-        _node("recheck_no", "decline", 1220, 400, reason=AUTO_REASON),
+        _node("proposal", "proposal", deal, 40),
+        _node("round", "round_named", deal, 160, flip=True),
+        _node("leg", "close_round_leg", deal + 280, 160, flip=True),
+        _node("leg_yes", "confirm", deal + 560, 160),
+        # Ставка круга без второго плеча — всегда «низкая ставка»: встречная стоит сразу за отказом.
+        _node("leg_no", "decline", deal + 280, 280, reason="low_rate"),
+        _node("leg_from", "counter", deal + 560, 280),
+        _node("recheck", "passes_threshold", deal, 400),
+        _node("recheck_no", "decline", deal + 280, 400, reason=AUTO_REASON),
+        _node("recheck_low", "is_low_rate", deal + 560, 400, flip=True),
+        _node("recheck_from", "counter", deal + 840, 400),
         # Пока по машине жив диалог выгоднее, ждём его исход; нет такого — блок проходится сразу.
-        _node("stall", WAIT, 940, 520, mode=WAIT_RIVAL),
-        _node("after", "passes_threshold", 940, 640),
-        _node("after_no", "decline", 1220, 640, reason=AUTO_REASON),
-        _node("confirm", "confirm", 940, 760),
+        _node("stall", WAIT, deal, 520, mode=WAIT_RIVAL),
+        _node("after", "passes_threshold", deal, 640),
+        _node("after_no", "decline", deal + 280, 640, reason=AUTO_REASON),
+        _node("after_low", "is_low_rate", deal + 560, 640, flip=True),
+        _node("after_from", "counter", deal + 840, 640),
+        _node("confirm", "confirm", deal, 760),
     ]
     links = [
         *ask_links,
         ("start", "next", "quote"),
         ("quote", "yes", "instant"),
         ("quote", "no", "quote_no"),
+        ("quote_no", "next", "quote_low"),
+        ("quote_low", "yes", "quote_from"),
         ("instant", "yes", "ready"),
         ("instant", "no", "wait"),
         ("wait", "next", "passes"),
         ("passes", "yes", "ready_late"),
         ("passes", "no", "passes_no"),
+        ("passes_no", "next", "passes_low"),
+        ("passes_low", "yes", "passes_from"),
         ("proposal", "next", "round"),
         ("round", "yes", "leg"),
         ("round", "no", "recheck"),
         ("leg", "yes", "leg_yes"),
         ("leg", "no", "leg_no"),
+        ("leg_no", "next", "leg_from"),
         ("recheck", "yes", "stall"),
         ("recheck", "no", "recheck_no"),
+        ("recheck_no", "next", "recheck_low"),
+        ("recheck_low", "yes", "recheck_from"),
         ("stall", "next", "after"),
         ("after", "yes", "confirm"),
         ("after", "no", "after_no"),
+        ("after_no", "next", "after_low"),
+        ("after_low", "yes", "after_from"),
     ]
     return {
         "version": VERSION,

@@ -45,6 +45,10 @@ class SettingsError(ValueError):
     pass
 
 
+class ModelBusy(Exception):
+    """Идёт вызов модели: страницу настроек сейчас нельзя сохранить."""
+
+
 @dataclass(frozen=True, slots=True)
 class SystemSettings:
     day_start: str

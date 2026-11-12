@@ -160,18 +160,22 @@ const page = SettingsKit.create({ form, onChange: summarize });
 page.setSaveUrl("/api/settings");
 
 async function load() {
+  const token = page.beginRead();
   const [settings, defaults, list] = await Promise.all([
     fetch("/api/settings").catch(() => null),
     fetch("/api/settings/defaults").catch(() => null),
     fetch("/api/companies").catch(() => null),
   ]);
+  if (!page.isCurrent(token)) return;
   if (list && list.ok) companies = await list.json();
+  if (!page.isCurrent(token)) return;
   page.buildNav("system", companies);
   if (!settings || !settings.ok) {
     page.setMessage("Не удалось прочитать настройки", "err");
     return;
   }
   page.fill(await settings.json());
+  if (!page.isCurrent(token)) return;
   if (defaults && defaults.ok) page.setDefaults(await defaults.json());
 }
 

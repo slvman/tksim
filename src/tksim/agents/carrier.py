@@ -446,7 +446,7 @@ class CarrierAgent:
                     return parked
                 node = algorithm.follow(node, "next")
             else:
-                return self._finish(flow, node)
+                return self._finish(flow, algorithm, node)
         # Оборванная цепочка: молчать нельзя, экспедитор ждёт ответа.
         self._decline(flow.offer, self._auto_reason(flow))
         return True
@@ -521,7 +521,7 @@ class CarrierAgent:
         self._join_window(flow, node)
         return True
 
-    def _finish(self, flow: _Flow, node: Node) -> bool:
+    def _finish(self, flow: _Flow, algorithm: Algorithm, node: Node) -> bool:
         offer = flow.offer
         kind = node.type
         if kind == "await_leg":
@@ -539,7 +539,9 @@ class CarrierAgent:
             return self._ready(offer, plan)
         if kind == "decline":
             reason = str(node.param("reason"))
-            self._decline(offer, self._auto_reason(flow) if reason == AUTO_REASON else reason)
+            if reason == AUTO_REASON:
+                reason = self._auto_reason(flow)
+            self._decline(offer, reason, counter=self._names_counter(algorithm, node, reason))
             return True
         if kind == "confirm":
             plan = flow.plan or self._unchecked_plan(flow)
@@ -549,6 +551,20 @@ class CarrierAgent:
                 self._confirm_carriage(offer, plan)
             return True
         raise ValueError(f"unknown outcome block: {kind}")
+
+    @staticmethod
+    def _names_counter(algorithm: Algorithm, decline: Node, reason: str) -> bool:
+        """Доходит ли решение за блоком «Отказ» до блока «Встречная „Готов от“».
+
+        За отказом стоят только проверка причины и встречная. Пустой выход — диалог закрыт без неё.
+        """
+        low = reason == "low_rate"
+        node = algorithm.follow(decline, "next")
+        for _ in range(len(algorithm.nodes)):
+            if node is None or node.type != "is_low_rate":
+                break
+            node = algorithm.follow(node, "yes" if low else "no")
+        return low and node is not None and node.type == "counter"
 
     def _quote(self, flow: _Flow) -> bool:
         """«Готов от»: меньшая из прямой ставки и ставки круга. Назвать нечем — отказ по ситуации."""
@@ -2281,7 +2297,13 @@ class CarrierAgent:
         )
         return True
 
-    def _decline(self, offer: Offer, reason: str) -> None:
+    def _decline(self, offer: Offer, reason: str, *, counter: bool | None = None) -> None:
+        """Отказ закрывает диалог. ``counter`` — приложить ли встречную «Готов от».
+
+        Отказ по блоку схемы передаёт то, что решили блоки за ним. None — отказ вне схемы
+        (оборванная цепочка, машину забрали, ставка ниже уже названной): к «низкой ставке»
+        встречная прикладывается всегда.
+        """
         if offer.state not in {"sent", "quoted"} | LIVE_STATES:
             return
         self._stop_stall(offer)
@@ -2289,7 +2311,7 @@ class CarrierAgent:
         self.world._offer_epoch += 1
         offer.reason = reason
         fields: dict[str, Any] = {"reason": reason}
-        if reason == "low_rate":
+        if reason == "low_rate" and counter is not False:
             cargo = self.world.cargos.get(offer.cargo_id)
             detail = self._min_rate_detail(offer.carrier_id, cargo) if cargo is not None else None
             if detail is not None:

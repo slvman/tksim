@@ -22,7 +22,7 @@ from pydantic import BaseModel
 
 from tksim.web.algorithm import AlgorithmConflict
 from tksim.web.session import LiveSession
-from tksim.web.settings import SettingsError
+from tksim.web.settings import ModelBusy, SettingsError
 
 STATIC = Path(__file__).resolve().parent / "static"
 # Часы и машины браузер ведёт сам от якоря снимка, поэтому кадра в секунду хватает.
@@ -31,6 +31,10 @@ FRAME_SECONDS = 1.0
 
 class SpeedIn(BaseModel):
     accel: int
+
+
+class EditingIn(BaseModel):
+    held: bool
 
 
 def create_app(
@@ -178,6 +182,8 @@ def create_app(
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
             return await asyncio.to_thread(session.update_system, payload)
+        except ModelBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SettingsError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -203,6 +209,8 @@ def create_app(
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
             return await asyncio.to_thread(session.update_company, company_id, payload)
+        except ModelBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="company not found") from exc
         except SettingsError as exc:
@@ -296,6 +304,8 @@ def create_app(
                     "lite": True,
                     "sim_now": clock.get("sim_now") if isinstance(clock, dict) else None,
                     "error": payload.get("error") if isinstance(payload, dict) else None,
+                    # Страницы настроек по этому полю закрывают редактор, пока модель пишет параметры.
+                    "daily_call": payload.get("daily_call") if isinstance(payload, dict) else None,
                 }
             )
 
@@ -330,6 +340,12 @@ def create_app(
     @app.post("/api/sim/pause")
     def pause() -> dict[str, Any]:
         session.pause()
+        clock: dict[str, Any] = session.snapshot()["clock"]
+        return clock
+
+    @app.post("/api/sim/editing")
+    def editing(body: EditingIn) -> dict[str, Any]:
+        session.set_editing(body.held)
         clock: dict[str, Any] = session.snapshot()["clock"]
         return clock
 
