@@ -572,6 +572,10 @@ def test_company_page_and_api(tmp_path):
             "earned_rub" in row and "expected_rub" in row and "dialogs_in" in row and "dialogs_out" in row
             for row in listing
         )
+        morning = client.get("/api/companies/ТК2").json()
+        assert morning["company"]["earned_rub"] == 0
+        assert morning["money"]["history"] == []
+        client.app.state.session.engine.advance_to(datetime.fromisoformat("2026-11-02T18:00:00+03:00"))
         detail = client.get("/api/companies/ТК2").json()
         assert detail["company"]["id"] == "ТК2"
         assert detail["company"]["home"] == "vlg"

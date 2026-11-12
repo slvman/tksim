@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from heapq import heappop, heappush
 from typing import Any
 
@@ -122,7 +122,7 @@ class WorldSim:
         self._schedule_stamp: tuple[object, ...] | None = None
         # Живые ставки опросов. Круг читает их пачкой; номер растёт при смене опроса.
         self._offer_epoch = 0
-        # Текущий день симуляции списывается сразу — даже без единого рейса.
+        # Утро ещё не кончилось: постоянные расходы этого дня спишутся в его конце.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
             city.city_id for city in engine.scenario.cities
@@ -190,6 +190,8 @@ class WorldSim:
             if moment > self.engine.clock.now:
                 self.engine.advance_to(moment)
             self._refresh()
+            # Конец дня уже наступил: списание этого дня до того, как агент читает итог.
+            self._accrue_fixed_costs()
             self._interrupt_dialogs(moment)
             # Настенные часы ждут ответ только в день вызова (раз в every_n_days).
             # Симулированное время стоит на конце дня; новые параметры — после прыжка на утро.
@@ -832,16 +834,21 @@ class WorldSim:
         return sum(entry.profit_rub for entry in self.ledger if entry.company_id == company_id and entry.recognized)
 
     def _accrue_fixed_costs(self) -> None:
-        """Списать дневную долю фиксированных расходов за каждый день МСК от старта до сегодня включительно.
+        """Списать дневную долю фиксированных расходов за каждый день, который уже кончился.
 
-        День = месячная сумма / число дней этого месяца. Дни до старта часов не списываются.
-        Уже записанный день не дублируется и не пересчитывается. Нулевая сумма проводок не пишет.
+        День кончается в ``day_end``. Пока часы не дошли до конца дня, этот день не списан.
+        Дни до старта часов не списываются. Уже записанный день не дублируется и не пересчитывается.
+        Нулевая сумма проводок не пишет.
         """
         start = self.engine.clock.start.astimezone(MSK)
         now = self.engine.clock.now.astimezone(MSK)
         if now < start:
             now = start
-        for day in _calendar_days(start.date(), now.date()):
+        day_end = self.engine.scenario.day_end
+        last = _last_closed_day(now, day_end)
+        if last < start.date():
+            return
+        for day in _calendar_days(start.date(), last):
             for company in self.engine.scenario.companies:
                 monthly = company.fixed_cost_rub_per_month
                 key = (company.company_id, day.year, day.month, day.day)
@@ -852,7 +859,7 @@ class WorldSim:
                 if amount <= 0:
                     continue
                 stamp = f"{day:%Y-%m-%d}"
-                when = start if day == start.date() else datetime(day.year, day.month, day.day, tzinfo=MSK)
+                when = datetime.combine(day, day_end, tzinfo=MSK)
                 self._ledger_seq += 1
                 entry = LedgerEntry(
                     entry_id=f"L-{self._ledger_seq:04d}",
@@ -1230,6 +1237,15 @@ class WorldSim:
                 deadhead += clipped(plan.depart_at, plan.arrive_pickup)
         loaded = min(loaded, span)
         return loaded, min(deadhead, span - loaded), span
+
+
+def _last_closed_day(now: datetime, day_end: time) -> date:
+    """Последний календарный день МСК, чей конец уже наступил. Ровно ``day_end`` день закрывает."""
+    now = now.astimezone(MSK)
+    close = datetime.combine(now.date(), day_end, tzinfo=MSK)
+    if now >= close:
+        return now.date()
+    return now.date() - timedelta(days=1)
 
 
 def _calendar_days(start: date, end: date) -> list[date]:

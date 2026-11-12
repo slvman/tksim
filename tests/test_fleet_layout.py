@@ -69,30 +69,35 @@ document.title = JSON.stringify(results);
     )
     target = tmp_path / "fleet.html"
     target.write_text(page, encoding="utf-8")
-    process = subprocess.Popen(
-        [
-            CHROME or "google-chrome",
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-gpu",
-            "--disable-dev-shm-usage",
-            "--no-first-run",
-            f"--user-data-dir={tmp_path / 'chrome'}",
-            f"--window-size={window_size}",
-            "--virtual-time-budget=4000",
-            "--dump-dom",
-            target.as_uri(),
-        ],
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        dumped, error = process.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        dumped, error = process.communicate()
+    dumped = error = ""
+    # Первый холодный Chrome на занятом раннере иногда не успевает отдать DOM.
+    for attempt in range(2):
+        process = subprocess.Popen(
+            [
+                CHROME or "google-chrome",
+                "--headless=new",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--no-first-run",
+                f"--user-data-dir={tmp_path / f'chrome-{attempt}'}",
+                f"--window-size={window_size}",
+                "--virtual-time-budget=4000",
+                "--dump-dom",
+                target.as_uri(),
+            ],
+            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            dumped, error = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            dumped, error = process.communicate()
+        if re.search(r"<title>\[", dumped):
+            break
     title = re.search(r"<title>(.*?)</title>", dumped)
     assert title is not None and title.group(1).startswith("["), error
     results = json.loads(html.unescape(title.group(1)))
