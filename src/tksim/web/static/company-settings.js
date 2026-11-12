@@ -6,11 +6,6 @@ const match = location.pathname.match(/^\/company\/(.+)\/settings\/?$/);
 let companyId = match ? decodeURIComponent(match[1]) : "";
 let navBuilt = false;
 
-const INACTIVE = {
-  carrier: "Не действует у ТК: это сторона экспедитора. Значения хранятся у компании.",
-  forwarder: "Не действует у экспедитора: это сторона ТК. Значения хранятся у компании.",
-};
-
 /** Части через « · »; часть-массив — [до, жирное, после]. */
 function setSum(id, parts) {
   const node = document.querySelector(id);
@@ -179,9 +174,10 @@ function applyKind(kind) {
     input.disabled = !isCarrier;
     input.closest(".field").hidden = !isCarrier;
   }
+  // Разделы другой роли не показываем: поля остаются в форме, чтобы сохранение
+  // по-прежнему отдавало полный payload API (числа хранятся у компании).
   for (const card of form.querySelectorAll(".set-card[data-for]")) {
-    const off = card.dataset.for !== kind;
-    page.setInactive(card, off, off ? INACTIVE[kind] : "");
+    card.hidden = card.dataset.for !== kind;
   }
 }
 
