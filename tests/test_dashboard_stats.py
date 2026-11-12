@@ -6,7 +6,7 @@ import json
 import shutil
 import subprocess
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -64,8 +64,16 @@ def test_company_money_matches_ledger(ran: WorldSim) -> None:
         assert row["cum_rub"][-1] == row["earned_rub"] == ran.earned_profit(row["id"])
         assert row["margin_rub"] == row["revenue_rub"] - row["cost_rub"]
         assert row["earned_rub"] == row["margin_rub"] - row["fixed_rub"]
+        now = ran.engine.clock.now.astimezone(MSK)
+        day_end = ran.engine.scenario.day_end
+        closed = [
+            day
+            for day in days
+            if now >= datetime.combine(date.fromisoformat(day), day_end, tzinfo=MSK)
+        ]
+        assert closed and closed[-1] != days[-1]
         expected_fixed = sum(
-            daily_fixed_rub(company.fixed_cost_rub_per_month, int(day[:4]), int(day[5:7])) for day in days
+            daily_fixed_rub(company.fixed_cost_rub_per_month, int(day[:4]), int(day[5:7])) for day in closed
         )
         assert row["fixed_rub"] == expected_fixed
     # У всех компаний одинаковые постоянные — линия «только постоянные» сходится с их суммой.
@@ -80,7 +88,10 @@ def test_fixed_reference_absent_when_costs_differ(scenario: Scenario, tmp_path: 
     )
     engine = WorldEngine(replace(scenario, companies=companies), seed=7, db_path=tmp_path / "fixed.sqlite")
     try:
-        stats = build_stats(_sim(engine), engine.clock.now)
+        sim = _sim(engine)
+        start = engine.clock.start.astimezone(MSK)
+        engine.advance_to(datetime.combine(start.date(), engine.scenario.day_end, tzinfo=MSK))
+        stats = build_stats(sim, engine.clock.now)
     finally:
         engine.close()
     assert stats["fixed_ref_rub"] is None
@@ -94,6 +105,9 @@ def test_fixed_reference_preserves_posted_days(engine: WorldEngine, before: int,
     )
     sim = _sim(engine)
     start = engine.clock.start.astimezone(MSK)
+    assert build_stats(sim, engine.clock.now)["fixed_ref_rub"] == [0]
+    close = datetime.combine(start.date(), engine.scenario.day_end, tzinfo=MSK)
+    engine.advance_to(close)
     opening = -daily_fixed_rub(before, start.year, start.month)
     assert build_stats(sim, engine.clock.now)["fixed_ref_rub"] == [opening]
 
@@ -103,6 +117,8 @@ def test_fixed_reference_preserves_posted_days(engine: WorldEngine, before: int,
     )
     assert build_stats(sim, engine.clock.now)["fixed_ref_rub"] == [opening]
     engine.advance_to(start + timedelta(days=1))
+    assert build_stats(sim, engine.clock.now)["fixed_ref_rub"] == [opening, opening]
+    engine.advance_to(close + timedelta(days=1))
     today = engine.clock.now.astimezone(MSK)
     stats = build_stats(sim, engine.clock.now)
     expected = [opening, opening - daily_fixed_rub(after, today.year, today.month)]
@@ -118,11 +134,14 @@ def test_fixed_reference_absent_when_histories_differ_despite_equal_totals(engin
         companies=(replace(companies[0], fixed_cost_rub_per_month=300_000), *companies[1:]),
     )
     sim = _sim(engine)
+    start = engine.clock.start.astimezone(MSK)
+    engine.advance_to(datetime.combine(start.date(), engine.scenario.day_end, tzinfo=MSK))
+    sim._accrue_fixed_costs()
     engine.scenario = replace(
         engine.scenario,
         companies=(replace(companies[0], fixed_cost_rub_per_month=900_000), *companies[1:]),
     )
-    engine.advance_to(engine.clock.start + timedelta(days=1))
+    engine.advance_to(engine.clock.now + timedelta(days=1))
     sim.earned_profit(companies[0].company_id)
     engine.scenario = replace(engine.scenario, companies=companies)
 

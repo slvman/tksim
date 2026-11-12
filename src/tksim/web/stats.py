@@ -82,7 +82,7 @@ def _company_series(sim: WorldSim, index: dict[date, int], size: int) -> list[di
     """Накопленный итог на конец дня и разбивка признанной прибыли: выручка, себестоимость, постоянные."""
     rows = []
     for company in sim.engine.scenario.companies:
-        # earned_profit сначала списывает постоянные расходы за сегодня — ряд с ним сходится.
+        # earned_profit дописывает постоянные за уже кончившиеся дни — ряд с ним сходится.
         earned = sim.earned_profit(company.company_id)
         daily = [0] * size
         revenue = cost = fixed = 0
@@ -118,7 +118,7 @@ def _company_series(sim: WorldSim, index: dict[date, int], size: int) -> list[di
 
 def _fixed_reference(sim: WorldSim, index: dict[date, int], size: int) -> list[int] | None:
     """Только списанные постоянные расходы. Общая линия есть лишь при одинаковой истории компаний."""
-    # _company_series уже начислил расходы за сегодня; настройки не меняют прошлые проводки.
+    # Проводка появляется в конце дня; незакрытый день в линии не падает. Настройки прошлые дни не меняют.
     daily = {company.company_id: [0] * size for company in sim.engine.scenario.companies}
     for entry in sim.ledger:
         if not entry.recognized or entry.cost_kind != "fixed_day" or entry.company_id not in daily:

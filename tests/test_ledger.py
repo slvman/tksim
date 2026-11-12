@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from tksim.cargo.ladder import Ladder
@@ -100,9 +101,9 @@ def test_expired_cargo_gives_no_profit(scenario: Scenario, tmp_path) -> None:
     )
     assert sim.deal_money(cargo.cargo_id) == []
     assert sim.expected_profit("Эксп1") == 0
-    assert sim.earned_profit("Эксп1") == -20_000
+    assert sim.earned_profit("Эксп1") == 0
     assert sim.expected_profit("ТК1") == 0
-    assert sim.earned_profit("ТК1") == -20_000
+    assert sim.earned_profit("ТК1") == 0
     engine.close()
 
 
@@ -163,6 +164,7 @@ def test_delivery_recognizes_profit_and_stores_sqlite(scenario: Scenario, tmp_pa
     )
     carrier = next(company for company in scenario.companies if company.company_id == "ТК1")
     cost = rubles(carrier.cost_rub_per_km * scenario.lane("msk", "vrn").km)
+    engine.advance_to(datetime.fromisoformat("2026-11-02T18:00:00+03:00"))
     assert sim.expected_profit("ТК1") == 15_000 - cost
     assert sim.earned_profit("ТК1") == -20_000
     cargo.state = "delivered"
