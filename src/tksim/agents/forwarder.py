@@ -24,8 +24,9 @@ from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo
 from tksim.money import rubles
 from tksim.rates.quote import LADDER_TONNAGE_T
-from tksim.sim.planner import TripPlan
+from tksim.sim.planner import TripPlan, load_deadline
 from tksim.sim.types import LIVE_STATES, Negotiation, Offer, _money
+from tksim.world.clock import MSK
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
@@ -615,7 +616,9 @@ class ForwarderAgent:
             "round": negotiation.round,
         }
         route = self.world._route(cargo.origin, cargo.dest)
-        text = render(f"Груз {cargo.cargo_id} {route}, какая ставка на перевозку?", envelope)
+        # Те же «даты погрузки», что в шапке карточки груза: окна нет — «погрузка до» срока снятия.
+        load = f"погрузка до {load_deadline(self.world.engine, cargo).astimezone(MSK):%d.%m}"
+        text = render(f"Груз {cargo.cargo_id} {route}, {load}, какая ставка на перевозку?", envelope)
         self.world._post_message(
             conversation_id=conversation_id,
             sender=forwarder_id,

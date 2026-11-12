@@ -9,7 +9,9 @@ from tksim.agents.rules import minimum_combined_rate, minimum_rate, offer_rate
 from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
+from tksim.sim.planner import load_deadline
 from tksim.sim.runner import WorldSim
+from tksim.world.clock import MSK
 from tksim.world.engine import WorldEngine
 
 
@@ -54,8 +56,9 @@ def test_ask_price_then_accept_carrier_quote_and_close_deal(engine: WorldEngine)
     ask = sim.offers["O-C-ASK-1-1"]
     assert ask.ask_price and ask.state == "released" and ask.rate_rub == 0
     assert ask.counter_rate_rub == 11_200
+    load = f"погрузка до {load_deadline(engine, cargo).astimezone(MSK):%d.%m}"
     assert _dialog(sim, ask.conversation_id)[:2] == [
-        ("ask_price", None, "Груз C-ASK Москва → Казань, какая ставка на перевозку?"),
+        ("ask_price", None, f"Груз C-ASK Москва → Казань, {load}, какая ставка на перевозку?"),
         ("quote", 11_200, "Готов от 11\u00a0200 ₽."),
     ]
 

@@ -159,6 +159,64 @@ def test_multiday_cargo_card_shows_date_for_past_days(tmp_path):
             assert "clockTime(row.sim_at)} ${cityText(row.card_title" not in js
         css = client.get("/static/app.css").text
         assert ".journal-date" in css and "var(--muted)" in css
+        assert ".chat-log li.journal-date" in css
+        for page in ("/static/app.js", "/static/company.js"):
+            js = client.get(page).text
+            assert "journalPieces(messages, false)" in js
+            assert "journalDateItem(piece.text)" in js
+            assert "message.card_time" in js
+            assert "when(message.sim_at)" not in js or "message.card_time ||" in js
+
+
+CHAT_DATE_HARNESS = r"""
+const fs = require("fs");
+function el(tag) {
+  return {
+    tag,
+    className: "",
+    textContent: "",
+    id: "",
+    dataset: {},
+    children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    addEventListener() {},
+    setAttribute() {},
+  };
+}
+const document = { createElement: (tag) => el(tag) };
+eval(fs.readFileSync(process.argv[2], "utf8"));
+const messages = [
+  { id: "m1", sender: "Эксп1", card_date: "04.11", card_time: "17:37", text: "Груз C-1", envelope: { type: "ask_price" } },
+  { id: "m2", sender: "ТК1", card_date: "05.11", card_time: "08:00", text: "Готов от 10 000 ₽.", envelope: { type: "quote" } },
+  { id: "m3", sender: "Эксп1", card_date: "05.11", card_time: "08:05", text: "Моя ставка 10 000 ₽.", envelope: { type: "offer" } },
+];
+const pieces = journalPieces(messages, false);
+const lines = pieces.map((piece) => {
+  if (piece.kind === "date") return { kind: "date", className: journalDateItem(piece.text).className, text: piece.text };
+  return { kind: "row", text: `${piece.row.card_time} ${piece.row.sender}`, reply: true };
+});
+console.log(JSON.stringify(lines));
+"""
+
+
+@needs_node
+def test_dialog_chat_gray_date_separator_when_the_day_changes(tmp_path):
+    path = tmp_path / "chat-dates.js"
+    path.write_text(CHAT_DATE_HARNESS, encoding="utf-8")
+    out = subprocess.run(
+        ["node", str(path), str(STATIC / "format.js")],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    lines = json.loads(out.stdout)
+    assert [line["kind"] for line in lines] == ["date", "row", "date", "row", "row"]
+    assert lines[0] == {"kind": "date", "className": "journal-date", "text": "04.11"}
+    assert lines[2] == {"kind": "date", "className": "journal-date", "text": "05.11"}
+    assert lines[1]["text"] == "17:37 Эксп1"
+    assert lines[3]["text"] == "08:00 ТК1"
+    assert lines[4]["text"] == "08:05 Эксп1"
 
 
 @needs_node
