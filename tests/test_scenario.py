@@ -168,8 +168,14 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert not hasattr(scenario, "load_hours")
     assert not hasattr(scenario, "unload_hours")
     assert scenario.load_unload_hours == 2
-    # Фикстура тестов логики держит порожний как 0,80 от логической ₽/км, уже абсолютом.
-    assert scenario.empty_cost_rub_per_km == pytest.approx(0.8 * 10_000 / 830)
+    # Фикстура тестов логики держит порожний как 0,80 от логической ₽/км, уже абсолютом у каждой ТК.
+    empty = {c.company_id: c.empty_cost_rub_per_km for c in scenario.companies if c.kind == "carrier"}
+    assert empty == {
+        "ТК1": pytest.approx(0.8 * 10_000 / 830),
+        "ТК2": pytest.approx(0.8 * 10_000 / 830),
+        "ТК3": pytest.approx(0.8 * 10_000 / 830),
+    }
+    assert not hasattr(scenario, "empty_cost_rub_per_km")
     assert scenario.flags.subcontract is False
     assert scenario.flags.reposition_empty is False
     policy = scenario.policy

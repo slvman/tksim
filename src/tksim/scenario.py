@@ -110,6 +110,8 @@ class Company:
     home_city_id: int
     ati_id: str
     cost_rub_per_km: float | None
+    # Абсолютные ₽/км порожнего подгона этой ТК. У экспедитора нет.
+    empty_cost_rub_per_km: float | None
     policy: Policy
     fixed_cost_rub_per_month: int = 0
     fleet_size: int = 0
@@ -188,8 +190,6 @@ class Scenario:
     speed_kmh: int
     # Рабочие часы стоянки на погрузке и отдельно столько же на выгрузке. 0 — мгновенно.
     load_unload_hours: float
-    # Абсолютные ₽/км порожнего пробега, одна ставка на все ТК.
-    empty_cost_rub_per_km: float
 
     def city(self, sim_code: str) -> City:
         for city in self.cities:
@@ -295,9 +295,6 @@ def load_scenario(path: Path | None = None) -> Scenario:
         dialog_cutoff_min=dialog_cutoff_min,
         speed_kmh=_speed_kmh(raw),
         load_unload_hours=_non_negative_float(raw["movement"]["load_unload_hours"], "movement.load_unload_hours"),
-        empty_cost_rub_per_km=_non_negative_float(
-            raw["movement"]["empty_cost_rub_per_km"], "movement.empty_cost_rub_per_km"
-        ),
     )
 
 
@@ -446,10 +443,18 @@ def _companies(
             if "cost_rub_per_km" not in row:
                 raise ScenarioError(f"{company_id}.cost_rub_per_km is missing")
             cost_rub_per_km = _positive_float(row["cost_rub_per_km"], f"{company_id}.cost_rub_per_km")
+            if "empty_cost_rub_per_km" not in row:
+                raise ScenarioError(f"{company_id}.empty_cost_rub_per_km is missing")
+            empty_cost_rub_per_km = _non_negative_float(
+                row["empty_cost_rub_per_km"], f"{company_id}.empty_cost_rub_per_km"
+            )
         else:
             if "cost_rub_per_km" in row:
                 raise ScenarioError(f"{company_id} is a forwarder and has no cost_rub_per_km")
+            if "empty_cost_rub_per_km" in row:
+                raise ScenarioError(f"{company_id} is a forwarder and has no empty_cost_rub_per_km")
             cost_rub_per_km = None
+            empty_cost_rub_per_km = None
         fixed_cost = _non_negative_int(
             row.get("fixed_cost_rub_per_month", 0),
             f"{company_id}.fixed_cost_rub_per_month",
@@ -464,6 +469,7 @@ def _companies(
                 home_city_id=cities[home].city_id,
                 ati_id=str(row.get("ati_id") or ""),
                 cost_rub_per_km=cost_rub_per_km,
+                empty_cost_rub_per_km=empty_cost_rub_per_km,
                 policy=policy,
                 fixed_cost_rub_per_month=fixed_cost,
                 fleet_size=per_carrier if kind == "carrier" else 0,

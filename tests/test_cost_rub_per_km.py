@@ -97,7 +97,7 @@ def test_two_carriers_cost_the_same_lane_by_their_own_rub_per_km(tmp_path: Path)
         assert sim.offers["low-1"].counter_rate_rub == minimum_rate(75 * MSK_KZN_KM, 12)
         away = scenario.lane("vlg", "msk").km
         empty = sim._empty_cost("ТК2", away)
-        assert empty == rubles(scenario.empty_cost_rub_per_km * away)
+        assert empty == rubles(scenario.find_company("ТК2").empty_cost_rub_per_km * away)
         assert sim.offers["low-2"].counter_rate_rub == minimum_rate(80 * MSK_KZN_KM + empty, 10)
 
         price = 70_000.0

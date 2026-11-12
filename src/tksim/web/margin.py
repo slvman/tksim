@@ -54,7 +54,6 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
         "movement": {
             "speed_kmh": scenario.speed_kmh,
             "load_unload_hours": scenario.load_unload_hours,
-            "empty_cost_rub_per_km": scenario.empty_cost_rub_per_km,
         },
         "cargo": {
             "ladder_step_hours": scenario.cargo.ladder_step_hours,
@@ -95,6 +94,7 @@ def _company(company: Company) -> dict[str, Any]:
         "color": company.color,
         "home": company.home_city,
         "cost_rub_per_km": company.cost_rub_per_km,
+        "empty_cost_rub_per_km": company.empty_cost_rub_per_km,
         "fixed_cost_rub_per_month": company.fixed_cost_rub_per_month,
         "policy": {
             "margin_pct": policy.margin_pct,

@@ -98,7 +98,12 @@ def test_margin_model_carries_live_inputs(tmp_path, monkeypatch):
     assert forwarder["policy"]["margin_lift_max_pct"] == 20
     assert model["movement"]["speed_kmh"] == 70
     assert model["movement"]["load_unload_hours"] == 2
-    assert model["movement"]["empty_cost_rub_per_km"] == 60
+    assert "empty_cost_rub_per_km" not in model["movement"]
+    assert {key: row["empty_cost_rub_per_km"] for key, row in carriers.items()} == {
+        "ТК1": 60,
+        "ТК2": 61.6,
+        "ТК3": 63.2,
+    }
     assert model["day"] == {"start": "08:00", "end": "18:00", "dialog_cutoff_min": 20}
     assert model["constants"] == {
         "instant_margin_extra": 5.0,
