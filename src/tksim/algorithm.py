@@ -147,6 +147,11 @@ class BlockType:
     params: tuple[ParamSpec, ...] = ()
     # Вход: стадия, которую он открывает.
     opens: str | None = None
+
+    @property
+    def flippable(self) -> bool:
+        """Сторону выходов на рисунке можно менять: у проверки и у блока с выходом «далее», кроме входа."""
+        return self.opens is None and len(self.ports) in (1, 2)
     # (ключ настройки, значение → стадии): место блока зависит от его настройки.
     stages_by: tuple[str, tuple[tuple[str, tuple[str, ...]], ...]] | None = None
 
@@ -606,7 +611,8 @@ class Node:
     x: float
     y: float
     title: str = ""
-    # Проверка: «да» вниз и «нет» вправо. flip меняет выходы местами — только для рисунка.
+    # Только для рисунка. Проверка: «да» вниз и «нет» вправо, flip меняет выходы местами.
+    # «Ожидание» и «Отказ»: выход «далее» у ожидания вниз, у отказа вправо, flip — в другую сторону.
     flip: bool = False
     params: tuple[tuple[str, ParamValue], ...] = ()
 
@@ -831,7 +837,7 @@ def _parse_nodes(raw: Any) -> tuple[Node, ...]:
                 x=_coordinate(data.get("x"), title or block.title),
                 y=_coordinate(data.get("y"), title or block.title),
                 title="" if title == block.title else title,
-                flip=flip and len(block.ports) == 2,
+                flip=flip and block.flippable,
                 params=_node_params(block, raw_params, title or block.title),
             )
         )

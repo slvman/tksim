@@ -105,6 +105,26 @@ def test_scheme_survives_json_round_trip_with_titles_and_flips() -> None:
     assert leg is not None and leg.flip
 
 
+def test_wait_and_decline_keep_the_side_of_their_exit() -> None:
+    """Выход «далее» у «Ожидания» и «Отказа» можно развернуть: это рисунок, на решение не влияет."""
+    document = default_document()
+    for node_id in ("wait", "stall", "quote_no", "start", "ready"):
+        _node(document, node_id)["flip"] = True
+    algorithm = parse_algorithm(document)
+    for node_id in ("wait", "stall", "quote_no"):
+        node = algorithm.node(node_id)
+        assert node is not None and node.flip and node.to_dict()["flip"] is True
+    # У входа и у ответа без выхода разворачивать нечего.
+    for node_id in ("start", "ready"):
+        node = algorithm.node(node_id)
+        assert node is not None and not node.flip and "flip" not in node.to_dict()
+    assert parse_algorithm(algorithm.to_dict()) == algorithm
+    plain = parse_algorithm(default_document())
+    assert [(edge.source, edge.port, edge.target) for edge in algorithm.edges] == [
+        (edge.source, edge.port, edge.target) for edge in plain.edges
+    ]
+
+
 def _with_rival_check(document: dict[str, Any], on_rival: str) -> None:
     """Проверка «Есть диалог выгоднее?» после порога: да — к блоку ``on_rival``, нет — подтвердить."""
     document["nodes"].append({"id": "rival", "type": "rival_better", "x": 1220, "y": 520, "flip": True})
