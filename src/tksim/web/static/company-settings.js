@@ -214,17 +214,21 @@ function show(data) {
 
 async function load(id) {
   page.setSaveUrl(`/api/companies/${encodeURIComponent(id)}/settings`);
+  const token = page.beginRead();
   const [settings, defaults] = await Promise.all([
     fetch(`/api/companies/${encodeURIComponent(id)}/settings`).catch(() => null),
     fetch(`/api/companies/${encodeURIComponent(id)}/settings/defaults`).catch(() => null),
   ]);
+  if (!page.isCurrent(token)) return;
   if (!settings || !settings.ok) {
     page.setMessage(settings ? "Компания не найдена" : "Сервер недоступен", "err");
     return;
   }
   const data = await settings.json();
+  if (!page.isCurrent(token)) return;
   show(data);
   page.fill(data);
+  if (!page.isCurrent(token)) return;
   if (defaults && defaults.ok) page.setDefaults(await defaults.json());
   const note = pendingNote(data);
   if (note) page.setMessage(note, "info");

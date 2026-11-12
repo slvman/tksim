@@ -47,6 +47,7 @@ from tksim.web.feed import cargo_card, dialog_detail, dialogs_seq, list_dialogs
 from tksim.web.margin import build_margin_model
 from tksim.web.pulse import DialogPulse
 from tksim.web.settings import (
+    ModelBusy,
     SystemSettings,
     apply_system_settings,
     load_system_settings,
@@ -145,6 +146,9 @@ class LiveSession:
         self._bus_seen: set[str] = set()
         self._parameter_seen: set[int] = set()
         self.error: str | None = None
+        # Пауза кнопкой или «Шагом» — отдельно от паузы на время несохранённой правки настроек.
+        self._user_paused = False
+        self._edit_hold = False
         self.pulse.reset()
         self._remember()
 
@@ -210,6 +214,8 @@ class LiveSession:
                 return False
             was_paused = self.engine.clock.paused
             self.engine.pause()
+            # «Шаг» оставляет прогон стоять: это пауза пользователя, сохранение настроек её не снимет.
+            self._user_paused = True
             moved = self.sim.step()
             self._capture()
             self._index_cargo_rows()
@@ -219,10 +225,15 @@ class LiveSession:
 
     def reset(self) -> None:
         with self._exclusive():
+            editing = self._edit_hold
             self.engine.close()
             for suffix in ("", "-wal", "-shm", "-journal"):
                 Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
             self._boot()
+            if editing:
+                self._edit_hold = True
+                self.engine.pause()
+                self._append("clock", [], "Пауза", {"paused": True})
             self._append("clock", [], "Сброс прогона", {"seed": self.seed})
 
     def snapshot(self) -> dict[str, Any]:
@@ -322,6 +333,7 @@ class LiveSession:
 
     def pause(self) -> None:
         with self._exclusive():
+            self._user_paused = True
             self.engine.pause()
             self._append("clock", [], "Пауза", {"paused": True})
 
@@ -329,8 +341,38 @@ class LiveSession:
         with self._exclusive():
             if self.error:
                 return
+            self._user_paused = False
+            # Несохранённая правка держит паузу: «Пуск» запоминает желание ехать, но часы не трогает.
+            if self._edit_hold:
+                return
             self.engine.resume()
             self._append("clock", [], "Пуск", {"paused": False})
+
+    def set_editing(self, held: bool) -> None:
+        """Пауза на время несохранённой правки настроек. Снятие возвращает состояние до неё.
+
+        Уже стоявший прогон (кнопка «Пауза», «Шаг», ошибка) сохранение не запускает.
+        Повтор того же флага ничего не пишет в журнал.
+        """
+        with self._exclusive():
+            if held == self._edit_hold:
+                return
+            self._edit_hold = held
+            if held:
+                if not self.engine.clock.paused:
+                    self.engine.pause()
+                    self._append("clock", [], "Пауза", {"paused": True})
+                return
+            if self._user_paused or self.error is not None or not self.engine.clock.paused:
+                return
+            self.engine.resume()
+            self._append("clock", [], "Пуск", {"paused": False})
+
+    def _reject_if_model(self) -> None:
+        """Пока модель отвечает, снимок уже отпущен: отказ не ждёт конца вызова."""
+        with self._lock:
+            if self.sim.daily_call is not None:
+                raise ModelBusy("Модель переписывает параметры: сохранение откроется, когда она закончит.")
 
     def system_payload(self) -> dict[str, Any]:
         with self._lock:
@@ -338,6 +380,7 @@ class LiveSession:
 
     def update_system(self, payload: Any) -> dict[str, Any]:
         """Проверить, применить к живому миру и записать оверлей. При ошибке файл не трогаем."""
+        self._reject_if_model()
         with self._exclusive():
             settings = SystemSettings.parse(
                 payload,
@@ -384,6 +427,7 @@ class LiveSession:
 
     def update_company(self, company_id: str, payload: Any) -> dict[str, Any]:
         """Проверить, применить к живому миру и дописать оверлей этой компании."""
+        self._reject_if_model()
         with self._exclusive():
             try:
                 company = self.engine.scenario.find_company(company_id)

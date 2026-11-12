@@ -134,6 +134,8 @@ body.settings-page { overflow: hidden; }
 
 /* ---------- Карточки разделов ---------- */
 .set-form { display: flex; flex-direction: column; gap: 14px; }
+.set-form.is-model-lock .field-control,
+.set-form.is-model-lock .set-bar-actions { opacity: 0.55; }
 .set-card {
   scroll-margin-top: 14px;
   background: var(--panel);
