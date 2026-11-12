@@ -685,6 +685,21 @@ function fleetSvg(w, fleet, now) {
     const hatch = `url(#fleet-h${colors.indexOf(truck.company_id)})`;
     s += `<text x="${x0 - 6}" y="${f1(rowY + rowH / 2 + 4)}" text-anchor="end" class="lb"${fontStyle}>${esc(truck.id)}</text>`;
     s += `<rect x="${x0}" y="${f1(rowY + rowH * 0.2)}" width="${f1(x1 - x0)}" height="${f1(rowH * 0.6)}" rx="2" fill="${CH.track}"/>`;
+    // Кругорейс: рамка вокруг обоих плеч одной машины, одна на пару.
+    const rounds = new Set();
+    for (const trip of truck.trips) {
+      if (!trip.pair_cargo_id || !trip.round_from || !trip.round_to) continue;
+      const key = [trip.cargo_id, trip.pair_cargo_id].sort().join("+");
+      if (rounds.has(key)) continue;
+      rounds.add(key);
+      const a = Math.max(Date.parse(trip.round_from), from);
+      const b = Math.min(Date.parse(trip.round_to), to);
+      if (b <= a) continue;
+      // Край, обрезанный окном, остаётся открытым: рамка уходит за шкалу.
+      const xa = X(a) - (a > from ? 1.5 : 0);
+      const xb = X(b) + (b < to ? 1.5 : 0);
+      s += `<rect class="fleet-round" data-round="${esc(key)}" x="${f1(xa)}" y="${f1(rowY + 0.5)}" width="${f1(Math.max(3, xb - xa))}" height="${f1(rowH - 1)}" rx="3"/>`;
+    }
     for (const trip of truck.trips) {
       const depart = Date.parse(trip.depart_at);
       const pickup = Date.parse(trip.arrive_pickup);
@@ -713,9 +728,13 @@ function fleetSvg(w, fleet, now) {
         `<span class="t-mu">порожний</span> ${absNum(trip.deadhead_km)} км · <span class="t-mu">гружёный</span> ${absNum(trip.loaded_km)} км`,
         `<span class="t-mu">выезд</span> ${when(trip.depart_at)} · <span class="t-mu">погрузка</span> ${when(trip.load_start)}`,
         `<span class="t-mu">выгрузка до</span> ${when(trip.unload_end)} · ${esc(label(trip.state))}`,
+        trip.pair_cargo_id ? `<span class="t-mu">кругорейс с</span> ${esc(trip.pair_cargo_id)}` : "",
         future ? '<span class="t-mu">запланирован · клик — карточка рейса</span>' : '<span class="t-mu">клик — карточка рейса</span>',
-      ].join("<br>");
-      s += `<g class="fleet-trip" data-trip="${esc(trip.cargo_id)}" data-tip="${esc(tip)}">${marks}</g>`;
+      ]
+        .filter(Boolean)
+        .join("<br>");
+      const round = trip.pair_cargo_id ? ` data-round="${esc([trip.cargo_id, trip.pair_cargo_id].sort().join("+"))}"` : "";
+      s += `<g class="fleet-trip" data-trip="${esc(trip.cargo_id)}"${round} data-tip="${esc(tip)}">${marks}</g>`;
     }
     const util = Math.max(0, Math.min(100, truck.utilization_pct || 0));
     const dead = Math.max(0, Math.min(100 - util, truck.deadhead_time_pct || 0));
@@ -749,6 +768,16 @@ function renderFleet() {
   const now = nowMs();
   if (unchanged("fleet", [state.stats.fleet, Math.round(now / 300000), width, fleetRowHeight(), dayStartSec, dayEndSec])) return;
   fleetEl.innerHTML = state.stats.fleet.trucks.length ? fleetSvg(width, state.stats.fleet, now) : '<p class="freight-empty">Машин нет</p>';
+  markFleetRound(fleetRound);
+}
+
+/** Наведение на плечо кругорейса подсвечивает оба плеча и рамку; переживает перерисовку. */
+let fleetRound = null;
+
+function markFleetRound(key) {
+  fleetRound = key || null;
+  if (!fleetEl) return;
+  for (const node of fleetEl.querySelectorAll("[data-round]")) node.classList.toggle("is-round", node.dataset.round === fleetRound);
 }
 
 if (fleetEl) {
@@ -757,6 +786,12 @@ if (fleetEl) {
     if (!hit || typeof openTrip !== "function") return;
     openTrip(hit.dataset.trip, { getIds: fleetTripIds });
   });
+  fleetEl.addEventListener("mouseover", (event) => {
+    const hit = event.target.closest(".fleet-trip");
+    const key = hit ? hit.dataset.round || null : null;
+    if (key !== fleetRound) markFleetRound(key);
+  });
+  fleetEl.addEventListener("mouseleave", () => markFleetRound(null));
 }
 
 /* ---------- вкладка «Итоги» ---------- */

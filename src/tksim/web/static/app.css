@@ -1241,6 +1241,9 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 #fleet svg { display: block; }
 #fleet .fleet-trip { cursor: pointer; }
 #fleet .fleet-trip:hover rect { stroke: var(--text); stroke-width: 1; }
+#fleet .fleet-round { fill: none; stroke: var(--text); stroke-opacity: 0.6; stroke-width: 1; pointer-events: none; }
+#fleet .fleet-round.is-round { stroke-opacity: 1; stroke-width: 1.5; }
+#fleet .fleet-trip.is-round rect { stroke: var(--text); stroke-width: 1; }
 
 /* ---------- Состав грузов («Грузы») ---------- */
 .funnel-head {
