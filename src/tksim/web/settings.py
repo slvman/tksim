@@ -37,8 +37,6 @@ JOURNAL_LIMIT = 100
 JOURNAL_LIMIT_MAX = 500
 JOURNAL_CAP = 2000
 SIM_HOUR_SECONDS = 3600
-# Старый empty_cost_factor был долей от ₽/км гружёного. Дефолт ТК1 — 75, поэтому 0,80 читается как 60 ₽/км.
-_LEGACY_LOADED_RUB_PER_KM = 75.0
 
 
 class SettingsError(ValueError):
@@ -57,7 +55,6 @@ class SystemSettings:
     default_local: int
     speed_kmh: int
     load_unload_hours: float
-    empty_cost_rub_per_km: float
     open_dialogs_max: int
     carrier_per_day: float
     forwarder_per_day: float
@@ -93,7 +90,6 @@ class SystemSettings:
             default_local=scenario.speed.default_local,
             speed_kmh=scenario.speed_kmh,
             load_unload_hours=scenario.load_unload_hours,
-            empty_cost_rub_per_km=scenario.empty_cost_rub_per_km,
             open_dialogs_max=scenario.policy.open_dialogs_max,
             carrier_per_day=cargo.carrier_per_day,
             forwarder_per_day=cargo.forwarder_per_day,
@@ -174,7 +170,6 @@ class SystemSettings:
             default_local=default_local,
             speed_kmh=_truck_speed(movement),
             load_unload_hours=_load_unload_hours(movement),
-            empty_cost_rub_per_km=_empty_cost_rub_per_km(movement),
             open_dialogs_max=_positive_int(
                 _need(policy, "open_dialogs_max", "Открытых диалогов"),
                 "Открытых диалогов",
@@ -254,7 +249,6 @@ class SystemSettings:
             "movement": {
                 "speed_kmh": self.speed_kmh,
                 "load_unload_hours": self.load_unload_hours,
-                "empty_cost_rub_per_km": self.empty_cost_rub_per_km,
             },
             "policy": {
                 "open_dialogs_max": self.open_dialogs_max,
@@ -357,7 +351,6 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         dialog_cutoff_min=settings.dialog_cutoff_min,
         speed_kmh=settings.speed_kmh,
         load_unload_hours=settings.load_unload_hours,
-        empty_cost_rub_per_km=settings.empty_cost_rub_per_km,
     )
 
 
@@ -381,19 +374,6 @@ def _load_unload_hours(movement: dict[str, Any]) -> float:
     if "load_unload_hours" not in movement:
         return 2.0
     return _non_negative_float(movement["load_unload_hours"], "Длительность погрузки/разгрузки, ч")
-
-
-def _empty_cost_rub_per_km(movement: dict[str, Any]) -> float:
-    """₽/км порожнего. Старый ключ empty_cost_factor — доля от 75 ₽/км (дефолт ТК1)."""
-    if "empty_cost_rub_per_km" in movement:
-        return _non_negative_float(
-            movement["empty_cost_rub_per_km"],
-            "Себестоимость порожнего пробега, ₽/км",
-        )
-    if "empty_cost_factor" in movement:
-        factor = _non_negative_float(movement["empty_cost_factor"], "Себестоимость порожнего пробега, ₽/км")
-        return factor * _LEGACY_LOADED_RUB_PER_KM
-    raise SettingsError("Нет поля «Себестоимость порожнего пробега, ₽/км»")
 
 
 def _truck_speed(movement: dict[str, Any]) -> int:
