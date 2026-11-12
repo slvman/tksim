@@ -213,8 +213,8 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "on_time",
         "Успевает к погрузке?",
         "check",
-        "«Да», если хотя бы одна машина встаёт под погрузку до снятия груза и не превышает "
-        "лимит незавершённых рейсов.",
+        "«Да», если хотя бы одна свободная машина встаёт под погрузку до снятия груза и не превышает "
+        "лимит незавершённых рейсов. Свободная — не удержанная под свой груз ТК в городе, откуда она поедет.",
         ports=_YES_NO,
         stages=_ANY_STAGE,
     ),
@@ -223,7 +223,8 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "Машина свободна от своего груза?",
         "check",
         "«Да», если среди успевающих машин есть не удержанная под свой груз ТК в городе, "
-        "откуда она поедет.",
+        "откуда она поедет. После «Успевает к погрузке?» всегда «да»: та проверка уже смотрит "
+        "только свободные машины.",
         ports=_YES_NO,
         stages=_ANY_STAGE,
     ),
@@ -1232,27 +1233,19 @@ def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[s
         _node("ask", "price_request", left, top),
         _node("ask_time", "on_time", left, top + 120),
         _node("ask_time_no", "decline", side, top + 120, reason=AUTO_REASON),
-        _node("ask_free", "not_held", left, top + 240),
-        _node("ask_free_no", "decline", side, top + 240, reason=AUTO_REASON),
-        _node("ask_poll", "poll_round_leg", left, top + 360, flip=True),
-        _node("ask_wait", "await_leg", side, top + 360),
-        _node("ask_quote", "quote", left, top + 480),
+        _node("ask_poll", "poll_round_leg", left, top + 240, flip=True),
+        _node("ask_wait", "await_leg", side, top + 240),
+        _node("ask_quote", "quote", left, top + 360),
         # За отказом: причина — низкая ставка? да — встречная «Готов от».
         _node("ask_time_low", "is_low_rate", side + 280, top + 120, flip=True),
         _node("ask_time_from", "counter", side + 560, top + 120),
-        _node("ask_free_low", "is_low_rate", side + 280, top + 240, flip=True),
-        _node("ask_free_from", "counter", side + 560, top + 240),
     ]
     links = [
         ("ask_time_no", "next", "ask_time_low"),
         ("ask_time_low", "yes", "ask_time_from"),
-        ("ask_free_no", "next", "ask_free_low"),
-        ("ask_free_low", "yes", "ask_free_from"),
         ("ask", "next", "ask_time"),
-        ("ask_time", "yes", "ask_free"),
+        ("ask_time", "yes", "ask_poll"),
         ("ask_time", "no", "ask_time_no"),
-        ("ask_free", "yes", "ask_poll"),
-        ("ask_free", "no", "ask_free_no"),
         ("ask_poll", "yes", "ask_wait"),
         ("ask_poll", "no", "ask_quote"),
     ]
