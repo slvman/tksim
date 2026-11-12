@@ -1,11 +1,17 @@
-"""Алгоритм ответа ТК экспедитору: блоки, связи и числа одной компании.
+"""Алгоритм ТК в переговорах с экспедитором: блоки, связи и числа одной компании.
 
-Схема — три входа и цепочки блоков от каждого:
+Схема — входы и цепочки блоков от каждого. Три входа — ответ на ход экспедитора:
 
 - «Экспедитор запросил ставку» — пришёл запрос цены без ставки экспедитора
   (сюда же решение возвращается, когда пришёл ответ по плечу круга);
 - «Экспедитор назвал ставку» — пришёл опрос со ставкой;
 - «Экспедитор предложил сделку» — пришло предложение сделки после «Готов».
+
+Два входа — диалог, который начинает сама ТК:
+
+- «У ТК свой груз или общий лот» — груз ждёт машину; ТК может собрать его в круг с грузом,
+  который экспедитор ей уже предлагал, и сама спрашивает: «груз ещё в силе? какая ставка?»;
+- «Экспедитор ответил на вопрос ТК» — пришёл ответ; ТК закрывает круг и сама предлагает сделку.
 
 Отказ закрывает диалог, но у блока «Отказ» есть выход: за ним схема решает, что уйдёт
 вместе с отказом. Проверка «Причина — низкая ставка?» и блок «Встречная „Готов от“»:
@@ -16,7 +22,7 @@
 проход, а когда ждать больше нечего, решение идёт дальше по его выходу: что стоит после
 ожидания, то и решает. Встроенная схема повторяет порядок шагов, который раньше был зашит в коде.
 Вход «Экспедитор запросил ставку» необязателен: схема без него отвечает на запрос
-цены по встроенной цепочке.
+цены по встроенной цепочке. Так же необязательны оба входа диалога от ТК.
 
 Здесь только модель: разбор, проверка и запись в JSON. Файл с вариантами компаний и
 правка живого прогона — в ``tksim.web.algorithm``.
@@ -33,7 +39,8 @@ from typing import Any, cast
 
 # 2 — в схеме есть вход «Экспедитор запросил ставку». Файл версии 1 его получает при чтении.
 # 3 — встречная «Готов от» стоит на схеме блоком за отказом. Файл версии 1–2 получает эти блоки при чтении.
-VERSION = 3
+# 4 — на схеме стоят цепочки диалога, который начинает ТК. Файл версии 1–3 получает их при чтении.
+VERSION = 4
 MAX_NODES = 120
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
 NODE_ID = re.compile(r"[A-Za-z0-9_]{1,40}")
@@ -46,6 +53,9 @@ DEAL = "deal"
 # Стадии за выходом блока «Отказ»: что уйдёт вместе с отказом. Вторая — причина уже «низкая ставка».
 DECLINED = "declined"
 LOW_RATE = "low_rate"
+# Диалог, который начинает ТК: решение по своему грузу или общему лоту и разбор ответа экспедитора.
+OWN = "own"
+ANSWER = "answer"
 STAGE_RU = {
     ASK: "после запроса ставки",
     ARRIVAL: "после ставки экспедитора",
@@ -53,6 +63,8 @@ STAGE_RU = {
     DEAL: "после предложения сделки",
     DECLINED: "после отказа",
     LOW_RATE: "после отказа «низкая ставка»",
+    OWN: "в решении по своему грузу",
+    ANSWER: "после ответа на вопрос ТК",
 }
 
 # Блок «Ожидание» один, а чего ТК ждёт — его настройка. От неё зависит, где блок может стоять.
@@ -139,7 +151,8 @@ class ParamSpec:
 class BlockType:
     key: str
     title: str
-    # entry — вход, check — проверка «да / нет», wait — ожидание с выходом «далее», answer — ответ экспедитору.
+    # entry — вход, check — проверка «да / нет», wait — ожидание с выходом «далее», answer — ответ экспедитору,
+    # action — ход самой ТК в диалоге, который она начала.
     group: str
     hint: str
     ports: tuple[tuple[str, str], ...] = ()
@@ -433,6 +446,109 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "ближайшей машины и ставки круга. Назвать нечем — отказ уходит без неё. Работает только "
         "там, где причина уже известна: за отказом «низкая ставка» или за «да» проверки причины.",
         stages=(LOW_RATE,),
+    ),
+    BlockType(
+        "own_cargo",
+        "У ТК свой груз или общий лот",
+        "entry",
+        "Вход диалога от ТК: свой груз ТК или общий лот ждёт машину и сделки по нему ещё нет. ТК решает "
+        "заново на каждом шаге прогона, пока по этому грузу не ждёт ответа экспедитора.",
+        ports=_NEXT,
+        stages=(OWN,),
+        opens=OWN,
+    ),
+    BlockType(
+        "leg_answer",
+        "Экспедитор ответил на вопрос ТК",
+        "entry",
+        "Вход диалога от ТК: экспедитор ответил на вопрос «груз ещё в силе? какая ставка?», который ТК "
+        "задала ради круга со своим грузом или общим лотом.",
+        ports=_NEXT,
+        stages=(ANSWER,),
+        opens=ANSWER,
+    ),
+    BlockType(
+        "close_known_pair",
+        "Круг по подтверждённой ставке закрыт?",
+        "check",
+        "ТК ищет в памяти груз, ставку которого экспедитор уже подтвердил ответом «в силе», и закрывает "
+        "с ним круг без нового вопроса: предлагает сделку в диалоге того груза, оба рейса бронируются. "
+        "«Да» — круг закрыт. «Нет» — такого груза нет или пара на нём не собралась.",
+        ports=_YES_NO,
+        stages=(OWN,),
+    ),
+    BlockType(
+        "ask_leg",
+        "Спросить «ещё в силе?»",
+        "check",
+        "ТК ищет в памяти предложение экспедитора, с которым этот груз собирает круг: одна машина, два "
+        "рейса подряд, общая маржа пары выше порога круга. Нашла — пишет экспедитору первой: «Груз ещё "
+        "в силе? Какая ставка?». «Да» — вопрос ушёл или по тому же грузу уже ждёт ответа. «Нет» — пары "
+        "нет или диалог открыть не удалось.",
+        ports=_YES_NO,
+        stages=(OWN,),
+    ),
+    BlockType(
+        "leg_valid",
+        "Груз ещё в силе?",
+        "check",
+        "«Да», если экспедитор ответил, что груз в силе, и назвал ставку.",
+        ports=_YES_NO,
+        stages=(ANSWER,),
+    ),
+    BlockType(
+        "close_pair",
+        "Круг закрыт?",
+        "check",
+        "ТК закрывает круг по названной ставке: сама предлагает сделку в диалоге запомненного груза, "
+        "экспедитор подтверждает, оба рейса бронируются. Сначала машина из вопроса, затем другая машина "
+        "ТК. «Да» — обе сделки есть. «Нет» — пара не собралась.",
+        ports=_YES_NO,
+        stages=(ANSWER,),
+    ),
+    BlockType(
+        "await_answer",
+        "Ждать ответ экспедитора",
+        "wait",
+        "ТК ждёт ответа на свой вопрос, груз пока никуда не едет. С ответом решение идёт от входа "
+        "«Экспедитор ответил на вопрос ТК». Если вопроса в пути нет, груз решается заново на "
+        "следующем шаге.",
+        stages=(OWN,),
+    ),
+    BlockType(
+        "propose_known",
+        "Предложить сделки по подтверждённым ставкам",
+        "action",
+        "По другим запомненным грузам: если экспедитор уже подтвердил ставку и она проходит порог одного "
+        "рейса, ТК сама предлагает сделку в диалоге того груза, не дожидаясь нового вопроса. Решение по "
+        "этому грузу идёт дальше.",
+        ports=_NEXT,
+        stages=(OWN,),
+    ),
+    BlockType(
+        "own_trip",
+        "Везти своей машиной",
+        "action",
+        "Без круга: свой груз ТК ставит на лучшую свободную машину, на общий лот подаёт заявку — лот "
+        "получает ТК с самой ранней подачей. Машины нет — груз ждёт следующего шага.",
+        stages=(OWN,),
+    ),
+    BlockType(
+        "propose_solo",
+        "Предложить сделку одним рейсом",
+        "action",
+        "Круг не собрался, но названная ставка проходит порог одного рейса: ТК сама предлагает сделку по "
+        "запомненному грузу. Если реплики сделки по кругу уже ушли, второй раз не предлагает. Груз, "
+        "которому искали пару, дальше идёт одним рейсом.",
+        stages=(ANSWER,),
+    ),
+    BlockType(
+        "done",
+        "Закончить",
+        "action",
+        "ТК больше ничего не делает. Если круг не закрыт, груз, которому искали пару, дальше идёт "
+        "одним рейсом.",
+        stages=(OWN, ANSWER),
     ),
 )
 BLOCKS: dict[str, BlockType] = {block.key: block for block in BLOCK_LIST}
@@ -1258,13 +1374,55 @@ def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[s
     return nodes, links
 
 
+# От левого края цепочки своего груза до цепочки ответа экспедитора: во встроенной схеме она встаёт под входом «Экспедитор назвал ставку».
+_INITIATIVE_GAP = 1180
+
+
+def _initiative_branches(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
+    """Встроенные цепочки диалога, который начинает ТК: свой груз и ответ экспедитора на её вопрос."""
+    side = left + 280
+    back = left + _INITIATIVE_GAP
+    nodes = [
+        # У ТК свой груз или общий лот.
+        _node("own", "own_cargo", left, top),
+        _node("own_known", "close_known_pair", left, top + 120, flip=True),
+        _node("own_known_done", "done", side, top + 120),
+        _node("own_solos", "propose_known", left, top + 240),
+        _node("own_ask", "ask_leg", left, top + 360, flip=True),
+        _node("own_wait", "await_answer", side, top + 360),
+        _node("own_trip", "own_trip", left, top + 480),
+        # Экспедитор ответил на вопрос ТК.
+        _node("answer", "leg_answer", back, top),
+        _node("answer_valid", "leg_valid", back, top + 120),
+        _node("answer_gone", "done", back + 280, top + 120),
+        _node("answer_pair", "close_pair", back, top + 240),
+        _node("answer_solo", "propose_solo", back + 280, top + 240),
+        _node("answer_done", "done", back, top + 360),
+    ]
+    links = [
+        ("own", "next", "own_known"),
+        ("own_known", "yes", "own_known_done"),
+        ("own_known", "no", "own_solos"),
+        ("own_solos", "next", "own_ask"),
+        ("own_ask", "yes", "own_wait"),
+        ("own_ask", "no", "own_trip"),
+        ("answer", "next", "answer_valid"),
+        ("answer_valid", "yes", "answer_pair"),
+        ("answer_valid", "no", "answer_gone"),
+        ("answer_pair", "yes", "answer_done"),
+        ("answer_pair", "no", "answer_solo"),
+    ]
+    return nodes, links
+
+
 def upgrade_document(payload: Any) -> Any:
     """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
 
     Версия 1 — встроенную цепочку входа «Экспедитор запросил ставку»: она встаёт слева от блоков
     схемы. Версии 1 и 2 — блоки за каждым отказом, которые повторяют прежнее поведение: к «низкой
-    ставке» прикладывается встречная «Готов от». Документ нынешней версии не меняется: если входа
-    или встречной в нём нет, их убрали намеренно.
+    ставке» прикладывается встречная «Готов от». Версии 1–3 — цепочки диалога, который начинает ТК:
+    они встают под блоками схемы. Документ нынешней версии не меняется: если входа или встречной
+    в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -1285,10 +1443,7 @@ def upgrade_document(payload: Any) -> Any:
         value = item.get(key)
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
-    if version < 2 and not any(item.get("type") == "price_request" for item in nodes):
-        left = int(min((number(item, "x") for item in nodes), default=40.0)) - _ASK_BRANCH_WIDTH - 120
-        top = int(min((number(item, "y") for item in nodes), default=40.0))
-        added, links = _ask_branch(left, top)
+    def add(added: list[dict[str, Any]], links: list[tuple[str, str, str]]) -> None:
         rename: dict[str, str] = {}
         for item in added:
             node_id = str(item["id"])
@@ -1300,8 +1455,19 @@ def upgrade_document(payload: Any) -> Any:
             taken.add(unique)
             rename[node_id] = unique
             item["id"] = unique
-        all_nodes += added
-        all_edges += [{"from": rename[source], "port": port, "to": rename[target]} for source, port, target in links]
+        all_nodes.extend(added)
+        all_edges.extend({"from": rename[source], "port": port, "to": rename[target]} for source, port, target in links)
+
+    if version < 2 and not any(item.get("type") == "price_request" for item in nodes):
+        left = int(min((number(item, "x") for item in nodes), default=40.0)) - _ASK_BRANCH_WIDTH - 120
+        top = int(min((number(item, "y") for item in nodes), default=40.0))
+        add(*_ask_branch(left, top))
+
+    if version < 4 and not any(item.get("type") in {"own_cargo", "leg_answer"} for item in nodes):
+        # Отказы новых цепочек нет: блоки за отказом ниже их не трогают.
+        left = int(min((number(item, "x") for item in all_nodes), default=40.0))
+        top = int(max((number(item, "y") for item in all_nodes), default=40.0)) + 200
+        add(*_initiative_branches(left, top))
 
     wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
     for item in list(all_nodes):
@@ -1316,6 +1482,7 @@ def default_document() -> dict[str, Any]:
     """Встроенная схема: тот же порядок шагов, что раньше был зашит в агенте ТК."""
     ask_nodes, ask_links = _ask_branch(40 - _ASK_BRANCH_WIDTH - 120, 40)
     deal = 1500
+    own_nodes, own_links = _initiative_branches(40 - _ASK_BRANCH_WIDTH - 120, 960)
     nodes = [
         # Экспедитор запросил ставку.
         *ask_nodes,
@@ -1353,6 +1520,8 @@ def default_document() -> dict[str, Any]:
         _node("after_low", "is_low_rate", deal + 560, 640, flip=True),
         _node("after_from", "counter", deal + 840, 640),
         _node("confirm", "confirm", deal, 760),
+        # Диалог, который начинает ТК: свой груз или общий лот и ответ экспедитора на её вопрос.
+        *own_nodes,
     ]
     links = [
         *ask_links,
@@ -1383,6 +1552,7 @@ def default_document() -> dict[str, Any]:
         ("after", "no", "after_no"),
         ("after_no", "next", "after_low"),
         ("after_low", "yes", "after_from"),
+        *own_links,
     ]
     return {
         "version": VERSION,

@@ -9,6 +9,7 @@ body.algo-page {
   --node-h: 72px;
   --check: var(--blue);
   --wait: #c79bf2;
+  --action: #4fc3c7;
 }
 /* Шапка в одну низкую строку: вкладки ТК стоят рядом с навигацией, а не отдельной полосой. */
 body.algo-page .top { flex: none; flex-wrap: wrap; gap: 2px 12px; height: auto; min-height: 34px; padding: 3px 12px; }
@@ -129,6 +130,7 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
 .algo-chip[data-group="check"] { border-left-color: var(--check); }
 .algo-chip[data-group="wait"] { border-left-color: var(--wait); }
 .algo-chip[data-group="answer"] { border-left-color: var(--good); }
+.algo-chip[data-group="action"] { border-left-color: var(--action); }
 .algo-chip[data-type="decline"] { border-left-color: var(--danger); }
 
 /* ---------- Холст ---------- */
@@ -183,6 +185,7 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
 .algo-node[data-group="check"] { --kind: var(--check); }
 .algo-node[data-group="wait"] { --kind: var(--wait); }
 .algo-node[data-group="answer"] { --kind: var(--good); }
+.algo-node[data-group="action"] { --kind: var(--action); }
 .algo-node[data-type="decline"] { --kind: var(--danger); }
 .algo-node { border-left-color: var(--kind, var(--line)); }
 .algo-node.is-selected {

@@ -22,11 +22,13 @@ from tksim.agents.rules import (
     round_pair_allowed,
 )
 from tksim.algorithm import (
+    ANSWER,
     ARRIVAL,
     ASK,
     AUTO_REASON,
     DEAL,
     DEFAULT_ALGORITHM,
+    OWN,
     WAIT,
     WAIT_RIVAL,
     WAIT_WINDOW,
@@ -126,11 +128,36 @@ class _Flow:
     plan: TripPlan | None = None
 
 
+@dataclass(slots=True)
+class _Initiative:
+    """Один проход схемы по диалогу, который начинает сама ТК.
+
+    Стадия «свой груз» — решение по своему грузу или общему лоту: закрыть круг, спросить экспедитора
+    «ещё в силе?» или везти своей машиной. Стадия «ответ» — разбор ответа экспедитора на этот вопрос.
+    """
+
+    carrier_id: str
+    stage: str
+    # Свой груз или общий лот, которому ищут пару. В проходе по ответу не нужен.
+    cargo: Cargo | None = None
+    inquiry: _RoundInquiry | None = None
+    # Ответ экспедитора: груз в силе и ставка названа.
+    valid: bool = False
+    rate: float = 0.0
+    # Чем кончилось закрытие круга: closed / voiced / miss. Пусто — круг не закрывали.
+    status: str = ""
+    changed: bool = False
+    # Проход дошёл до блока «Везти своей машиной».
+    carry: bool = False
+
+
 class CarrierAgent:
     """Решения перевозчика. Публикует: quote, ready, decline, propose_deal, deal_confirm, round_ask.
 
     Ответ на запрос цены и на ставку экспедитора идёт по схеме компании (``tksim.algorithm``):
-    от входа по связям до блока-исхода. Свой груз, общий лот и память предложений — в коде.
+    от входа по связям до блока-исхода. По той же схеме идёт диалог, который ТК начинает сама:
+    свой груз или общий лот в круг с запомненным предложением и разбор ответа экспедитора.
+    Как ищется пара в памяти и как она бронируется — в коде.
     """
 
     def __init__(self, world: WorldSim) -> None:
@@ -161,15 +188,9 @@ class CarrierAgent:
                     continue
                 if self._pair_waiting(company.company_id, cargo.cargo_id):
                     continue
-                if self._ask_memory_pair(
-                    company.company_id,
-                    cargo,
-                    None if cargo.price_rub is None else float(cargo.price_rub),
-                    kind="own_fleet",
-                    customer=company.company_id,
-                    offer_id=None,
-                ):
-                    changed = True
+                moved, carry = self._own_initiative(company.company_id, cargo)
+                changed |= moved
+                if not carry:
                     continue
                 plan = self.world._best_plan(company.company_id, cargo, external=False)
                 if plan is None:
@@ -191,15 +212,9 @@ class CarrierAgent:
                     continue
                 if self._pair_waiting(company.company_id, cargo.cargo_id):
                     continue
-                if self._ask_memory_pair(
-                    company.company_id,
-                    cargo,
-                    None if cargo.price_rub is None else float(cargo.price_rub),
-                    kind="own_fleet",
-                    customer=company.company_id,
-                    offer_id=None,
-                ):
-                    changed = True
+                moved, carry = self._own_initiative(company.company_id, cargo)
+                changed |= moved
+                if not carry:
                     continue
                 plan = self.world._best_plan(company.company_id, cargo, external=False)
                 if plan is None:
@@ -1632,6 +1647,75 @@ class CarrierAgent:
         self._pair_scanned = {key: value for key, value in self._pair_scanned.items() if key[0] != carrier_id}
         self._solo_only = {key for key in self._solo_only if key[0] != carrier_id}
 
+    # --- Схема компании: диалог, который начинает ТК ---
+
+    def _initiative_entry(self, carrier_id: str, entry: str) -> tuple[Algorithm, Node | None]:
+        """Вход диалога от ТК в схеме компании. Входа в ней нет — цепочка берётся из встроенной схемы."""
+        algorithm = self.world._company(carrier_id).flow
+        node = algorithm.entry(entry)
+        if node is None:
+            algorithm = DEFAULT_ALGORITHM
+            node = algorithm.entry(entry)
+        return algorithm, node
+
+    def _own_initiative(self, carrier_id: str, cargo: Cargo) -> tuple[bool, bool]:
+        """Свой груз или общий лот: схема компании от входа «У ТК свой груз или общий лот».
+
+        Первое — изменился ли мир: круг закрыт или вопрос экспедитору ушёл. Второе — груз идёт
+        дальше без круга: своей машиной либо заявкой на общий лот.
+        """
+        flow = _Initiative(carrier_id, OWN, cargo=cargo)
+        algorithm, node = self._initiative_entry(carrier_id, "own_cargo")
+        if not self._walk_initiative(flow, algorithm, node):
+            # Оборванная цепочка: груз не должен зависнуть — он едет своей машиной.
+            flow.carry = True
+        return flow.changed, flow.carry
+
+    def _walk_initiative(self, flow: _Initiative, algorithm: Algorithm, node: Node | None) -> bool:
+        """Идти по связям до блока-исхода. False — цепочка оборвалась, исхода нет."""
+        for _ in range(len(algorithm.nodes) + 1):
+            if node is None or flow.stage not in node.stages:
+                return False
+            kind = node.type
+            if node.block.opens is not None:
+                node = algorithm.follow(node, "next")
+            elif node.block.group == "check":
+                node = algorithm.follow(node, "yes" if self._initiative_check(flow, kind) else "no")
+            elif kind == "propose_known":
+                self._propose_confirmed_solos(
+                    flow.carrier_id, except_cargo=None if flow.cargo is None else flow.cargo.cargo_id
+                )
+                node = algorithm.follow(node, "next")
+            else:
+                if kind == "own_trip":
+                    flow.carry = True
+                elif kind == "propose_solo" and flow.valid and flow.status != "voiced" and flow.inquiry is not None:
+                    # Реплики сделки по кругу уже ушли — второй раз в тот же диалог ТК не предлагает.
+                    self._propose_confirmed_solo(
+                        flow.carrier_id, flow.inquiry.memory_offer_id, flow.rate, allow_released=True
+                    )
+                return True
+        return False
+
+    def _initiative_check(self, flow: _Initiative, kind: str) -> bool:
+        carrier_id = flow.carrier_id
+        if kind in {"close_known_pair", "ask_leg"}:
+            cargo = cast(Cargo, flow.cargo)
+            rate = None if cargo.price_rub is None else float(cargo.price_rub)
+            step = self._close_known_pair if kind == "close_known_pair" else self._ask_leg
+            done = step(carrier_id, cargo, rate, kind="own_fleet", customer=carrier_id, offer_id=None)
+            flow.changed |= done
+            return done
+        inquiry = cast(_RoundInquiry, flow.inquiry)
+        if kind == "leg_valid":
+            return flow.valid
+        if kind == "close_pair":
+            if not flow.valid:
+                return False
+            flow.status = self._close_answered_pair(inquiry, flow.rate)
+            return flow.status == "closed"
+        raise ValueError(f"unknown check block: {kind}")
+
     def _ask_memory_pair(
         self,
         carrier_id: str,
@@ -1644,19 +1728,48 @@ class CarrierAgent:
     ) -> bool:
         """Пара по памяти. True — плечо в круге: вопрос ушёл, пара закрыта или ждёт уже заданный вопрос.
 
-        По одному запомненному грузу у этой ТК один вопрос. Пока ответ не пришёл,
-        следующее плечо тот же груз не переспрашивает. Уже подтверждённая ставка
-        повторно не спрашивается: пара закрывается сразу, а если пара не собралась,
-        но ставка проходит порог одного рейса — сделка предлагается.
+        Те же шаги, что во встроенной цепочке «У ТК свой груз или общий лот», но для предложения
+        экспедитора, которое ждало чужой вопрос: его схема не ведёт.
         """
+        if self._close_known_pair(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id):
+            return True
+        self._propose_confirmed_solos(carrier_id, except_cargo=cargo.cargo_id)
+        return self._ask_leg(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id)
+
+    def _close_known_pair(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float | None,
+        *,
+        kind: str,
+        customer: str,
+        offer_id: str | None,
+    ) -> bool:
+        """Уже подтверждённая ставка повторно не спрашивается: пара закрывается сразу."""
         confirmed = self._best_memory_pair(
             carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id, confirmed_only=True,
         )
-        if confirmed is not None:
-            stored = self._held_rate(confirmed.carrier_id, confirmed.memory_offer_id)
-            if stored is not None and self._close_answered_pair(confirmed, stored) != "miss":
-                return True
-        self._propose_confirmed_solos(carrier_id, except_cargo=cargo.cargo_id)
+        if confirmed is None:
+            return False
+        stored = self._held_rate(confirmed.carrier_id, confirmed.memory_offer_id)
+        return stored is not None and self._close_answered_pair(confirmed, stored) != "miss"
+
+    def _ask_leg(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float | None,
+        *,
+        kind: str,
+        customer: str,
+        offer_id: str | None,
+    ) -> bool:
+        """Вопрос «ещё в силе?» по лучшей паре из памяти. True — вопрос ушёл или ждёт уже заданный.
+
+        По одному запомненному грузу у этой ТК один вопрос. Пока ответ не пришёл,
+        следующее плечо тот же груз не переспрашивает.
+        """
         inquiry = self._best_memory_pair(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id)
         if inquiry is None:
             return False
@@ -1936,18 +2049,18 @@ class CarrierAgent:
             return False
         self._pending.pop(inquiry.round_id, None)
         raw = envelope.get("rate_rub")
-        if not envelope.get("valid") or isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            self._give_up(inquiry)
-            return True
-        rate = float(raw)
-        # Экспедитор уже назвал ставку. Пока запрос тот же, второй round_ask не нужен.
-        self._answered[(carrier_id, inquiry.memory_offer_id)] = (True, rate)
-        status = self._close_answered_pair(inquiry, rate)
-        if status != "closed":
-            # Пара не собралась. Та же ставка может проходить порог одного рейса —
-            # тогда сделка предлагается, даже если новый раунд уже успел снять запрос.
-            if status != "voiced":
-                self._propose_confirmed_solo(carrier_id, inquiry.memory_offer_id, rate, allow_released=True)
+        flow = _Initiative(carrier_id, ANSWER, inquiry=inquiry)
+        if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
+            flow.valid = True
+            flow.rate = float(raw)
+            # Экспедитор уже назвал ставку. Пока запрос тот же, второй round_ask не нужен.
+            self._answered[(carrier_id, inquiry.memory_offer_id)] = (True, flow.rate)
+        # Схема компании от входа «Экспедитор ответил на вопрос ТК». Во встроенной цепочке: груз в силе —
+        # закрыть круг; пара не собралась, но та же ставка проходит порог одного рейса — сделка
+        # предлагается, даже если новый раунд уже успел снять запрос.
+        algorithm, node = self._initiative_entry(carrier_id, "leg_answer")
+        self._walk_initiative(flow, algorithm, node)
+        if flow.status != "closed":
             self._give_up(inquiry)
         return True
 
