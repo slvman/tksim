@@ -1771,16 +1771,11 @@ class CarrierAgent:
         for cargo in (*own, *shared):
             if self._pair_waiting(carrier_id, cargo.cargo_id):
                 continue
-            price = None if cargo.price_rub is None else float(cargo.price_rub)
-            if self._close_known_pair(
-                carrier_id,
-                cargo,
-                price,
-                kind="own_fleet",
-                customer=carrier_id,
-                offer_id=None,
-            ):
+            if not self._own_scheme_asks(carrier_id, cargo):
                 continue
+            if not self._answer_scheme_closes(carrier_id):
+                continue
+            price = None if cargo.price_rub is None else float(cargo.price_rub)
             inquiry = self._best_memory_pair(
                 carrier_id,
                 cargo,
@@ -1792,6 +1787,56 @@ class CarrierAgent:
             if inquiry is not None and inquiry.memory_offer_id == offer.offer_id:
                 return inquiry
         return None
+
+    def _own_scheme_asks(self, carrier_id: str, cargo: Cargo) -> bool:
+        """Схема своего груза доходит до «ещё в силе?», а не увозит груз без круга.
+
+        Блок «круг по подтверждённой ставке» исполняется как в обычном проходе: если он
+        закрыл другую пару, до вопроса эта схема не доходит.
+        """
+        algorithm, node = self._initiative_entry(carrier_id, "own_cargo")
+        price = None if cargo.price_rub is None else float(cargo.price_rub)
+        for _ in range(len(algorithm.nodes) + 1):
+            if node is None or OWN not in node.stages:
+                return False
+            kind = node.type
+            if node.block.opens is not None:
+                node = algorithm.follow(node, "next")
+                continue
+            if kind == "close_known_pair":
+                closed = self._close_known_pair(
+                    carrier_id,
+                    cargo,
+                    price,
+                    kind="own_fleet",
+                    customer=carrier_id,
+                    offer_id=None,
+                )
+                node = algorithm.follow(node, "yes" if closed else "no")
+                continue
+            if kind == "propose_known":
+                node = algorithm.follow(node, "next")
+                continue
+            if kind == "ask_leg":
+                return True
+            return False
+        return False
+
+    def _answer_scheme_closes(self, carrier_id: str) -> bool:
+        """Ответ «в силе» по схеме компании закрывает круг, а не откладывает его."""
+        algorithm, node = self._initiative_entry(carrier_id, "leg_answer")
+        for _ in range(len(algorithm.nodes) + 1):
+            if node is None or ANSWER not in node.stages:
+                return False
+            kind = node.type
+            if node.block.opens is not None:
+                node = algorithm.follow(node, "next")
+                continue
+            if kind == "leg_valid":
+                node = algorithm.follow(node, "yes")
+                continue
+            return kind == "close_pair"
+        return False
 
     def _ask_memory_pair(
         self,

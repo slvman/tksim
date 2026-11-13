@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from test_carrier_algorithm import _relink, _use
 from test_phase1_sim import _cargo, _offer
 from tksim.agents.rules import combined_margin_clears, minimum_combined_rate, minimum_rate
+from tksim.algorithm import default_document
 from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -641,6 +643,36 @@ def test_same_tick_shared_round_closes_without_decline_or_ask(engine: WorldEngin
     assert lot.truck_id == back.truck_id
     assert lot.pair_cargo_id == "C-1599" and back.pair_cargo_id == "C-1566"
     _assert_pair_close(sim, "out", offer_rate)
+
+
+def test_same_tick_round_follows_a_scheme_that_never_asks(engine: WorldEngine) -> None:
+    """Схема «свой груз → везти своей машиной» не закрывает круг даже со ставкой этого тика."""
+    document = default_document()
+    _relink(document, "own", "next", "own_trip")
+    _use(engine, "ТК1", document)
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(
+        _flat(
+            now,
+            cargo_id="C-1566",
+            owner_company_id=None,
+            visibility=("ТК1", "ТК2", "ТК3"),
+            shared=True,
+            channel="shared",
+            price_rub=7_001,
+        )
+    )
+    offered = _back(now, cargo_id="C-1599", price_rub=14_000)
+    assert combined_margin_clears(7_001, 14_000, 10_000, 10_000)
+    _offer_to(sim, offered, "out", "ТК1", 14_000)
+    sim._own_and_shared()
+
+    assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
+    assert "C-1599" not in sim.deals
+    assert sim.deals.get("C-1566") is None or sim.deals["C-1566"].pair_cargo_id is None
+    assert _envelopes(sim, "round_ask") == []
+    assert _envelopes(sim, "round_answer") == []
 
 
 def test_shared_round_below_the_offer_still_declines_without_an_ask(engine: WorldEngine) -> None:
