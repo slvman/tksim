@@ -1501,14 +1501,74 @@ def upgrade_document(payload: Any) -> Any:
     return upgraded
 
 
+def _reached_stages(nodes: list[Any], edges: list[Any]) -> dict[str, set[str]]:
+    """Стадии, на которых блок достижим от входов. Кольцо обходится один раз."""
+    by_id = {
+        str(item["id"]): item
+        for item in nodes
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    links: dict[tuple[str, str], str] = {}
+    for edge in edges:
+        if (
+            isinstance(edge, dict)
+            and isinstance(edge.get("from"), str)
+            and isinstance(edge.get("port"), str)
+            and isinstance(edge.get("to"), str)
+        ):
+            links[(edge["from"], edge["port"])] = edge["to"]
+    found: dict[str, set[str]] = {}
+    seen: set[tuple[str, str]] = set()
+
+    def stage_after(node: dict[str, Any], stage: str, port: str) -> str:
+        kind = node.get("type")
+        params = node.get("params") if isinstance(node.get("params"), dict) else {}
+        if kind == WAIT and params.get("mode", WAIT_WINDOW) == WAIT_WINDOW:
+            return WINDOW
+        if kind == "decline":
+            return LOW_RATE if params.get("reason", AUTO_REASON) == "low_rate" else DECLINED
+        if kind == "is_low_rate":
+            return LOW_RATE if port == "yes" else DECLINED
+        return stage
+
+    def visit(node_id: str, stage: str) -> None:
+        if (node_id, stage) in seen:
+            return
+        node = by_id.get(node_id)
+        if node is None:
+            return
+        seen.add((node_id, stage))
+        found.setdefault(node_id, set()).add(stage)
+        kind = node.get("type")
+        block = BLOCKS.get(kind) if isinstance(kind, str) else None
+        if block is None:
+            return
+        for port, _label in block.ports:
+            target = links.get((node_id, port))
+            if target is not None:
+                visit(target, stage_after(node, stage, port))
+
+    for node in by_id.values():
+        kind = node.get("type")
+        block = BLOCKS.get(kind) if isinstance(kind, str) else None
+        if block is not None and block.opens is not None:
+            visit(str(node["id"]), block.opens)
+    return found
+
+
 def _splice_same_tick(nodes: list[Any], edges: list[Any], taken: set[str]) -> None:
     """Перед отказом по «нет» у «Ставка не ниже „Готов от“?» — круг этого тика.
 
     «Да» закрывает пару сразу, «нет» ведёт туда, куда раньше вело «нет» проверки ставки.
-    Блоки встают на первое свободное место справа от проверки, закрытие — под ними.
+    Только проверка, до которой решение доходит после ставки экспедитора: после окна
+    ожидания блок круга этого тика стоять не может. Блоки встают на первое свободное
+    место справа от проверки, закрытие — под ними.
     """
     if any(isinstance(item, dict) and item.get("type") == "same_tick_round" for item in nodes):
         return
+    arrival_only = {
+        node_id for node_id, stages in _reached_stages(nodes, edges).items() if stages == {ARRIVAL}
+    }
 
     def number(value: Any) -> float:
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
@@ -1546,7 +1606,7 @@ def _splice_same_tick(nodes: list[Any], edges: list[Any], taken: set[str]) -> No
             ),
             None,
         )
-        if source is None or not isinstance(edge.get("to"), str):
+        if source is None or not isinstance(edge.get("to"), str) or source_id not in arrival_only:
             continue
         check_x, check_y = place(number(source.get("x")) + 280, number(source.get("y")))
         close_x, close_y = place(check_x, check_y + 120)

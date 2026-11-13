@@ -900,6 +900,32 @@ def test_saved_default_before_the_same_tick_close_gets_the_branch() -> None:
     assert upgrade_document(upgraded) is upgraded
 
 
+def test_quote_check_after_the_window_stays_without_the_same_tick_branch() -> None:
+    """«Готов от» после окна ожидания не получает блок, который там стоять не может."""
+    old = default_document()
+    gone = {node["id"] for node in old["nodes"] if node["type"] in {"same_tick_round", "close_same_tick"}}
+    old["nodes"] = [node for node in old["nodes"] if node["id"] not in gone]
+    old["edges"] = [edge for edge in old["edges"] if edge["from"] not in gone and edge["to"] not in gone]
+    old["edges"].append({"from": "quote", "port": "no", "to": "quote_no"})
+    old["nodes"] += [
+        {"id": "late_quote", "type": "covers_quote", "x": 320, "y": 880},
+        {"id": "late_no", "type": "decline", "x": 600, "y": 880, "params": {"reason": "auto"}},
+    ]
+    _relink(old, "wait", "next", "late_quote")
+    old["edges"] += [
+        {"from": "late_quote", "port": "yes", "to": "passes"},
+        {"from": "late_quote", "port": "no", "to": "late_no"},
+    ]
+    old["version"] = 4
+    upgraded = upgrade_document(old)
+    algorithm = parse_algorithm(upgraded)
+    late = algorithm.node("late_quote")
+    assert late is not None and algorithm.follow(late, "no") is not None
+    assert algorithm.follow(late, "no").type == "decline"  # type: ignore[union-attr]
+    arrival = algorithm.follow(algorithm.node("quote"), "no")
+    assert arrival is not None and arrival.type == "same_tick_round"
+
+
 def test_own_cargo_follows_the_scheme_into_a_round(engine: WorldEngine) -> None:
     sim = _own_and_remembered(engine)
     assert sim._own_and_shared()

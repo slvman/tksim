@@ -1739,9 +1739,11 @@ class CarrierAgent:
         raise ValueError(f"unknown check block: {kind}")
 
     def _close_same_tick_by_scheme(self, offer: Offer, cargo: Cargo) -> bool:
-        """Пройти от входа «Экспедитор назвал ставку» только до «Закрыть пару сразу».
+        """Пройти проверки от входа «Экспедитор назвал ставку» до «Закрыть пару сразу».
 
-        Дальше схема решает как раньше. Блок снят — этот короткий путь не срабатывает.
+        Идут все проверки, которые схема поставила перед этим блоком, а не только
+        «Готов от». Ожидание, отказ и прочие ответы остаются полному проходу: до них
+        опрос чужого плеча ещё может уйти. Блок снят — этот короткий путь не срабатывает.
         """
         algorithm = self.world._company(offer.carrier_id).flow
         node = algorithm.entry("start")
@@ -1755,7 +1757,7 @@ class CarrierAgent:
             if node.block.opens is not None:
                 node = algorithm.follow(node, "next")
                 continue
-            if node.type in {"covers_quote", "same_tick_round"}:
+            if node.block.group == "check":
                 node = algorithm.follow(node, "yes" if self._check(flow, node) else "no")
                 continue
             if node.type == "close_same_tick":

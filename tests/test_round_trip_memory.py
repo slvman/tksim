@@ -598,6 +598,37 @@ def test_offer_that_fails_solo_is_judged_as_a_round_and_books_on_propose(engine:
     assert sim.offers["out"].state == "confirmed"
 
 
+def test_same_tick_close_still_runs_when_another_check_stands_first(engine: WorldEngine) -> None:
+    """Проверка перед «Готов от» не отдаёт ход опросу «ещё в силе?» по чужому плечу."""
+    document = default_document()
+    document["nodes"].append({"id": "fleet", "type": "has_trucks", "x": 40, "y": 100})
+    _relink(document, "start", "next", "fleet")
+    _relink(document, "fleet", "yes", "quote")
+    _relink(document, "fleet", "no", "quote_no")
+    _use(engine, "ТК1", document)
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _flat(now, cargo_id="C-OLD", price_rub=20_000), "old", "ТК1", 20_000)
+    sim.add_cargo(
+        _flat(
+            now,
+            cargo_id="C-1566",
+            owner_company_id=None,
+            visibility=("ТК1", "ТК2", "ТК3"),
+            shared=True,
+            channel="shared",
+            price_rub=7_001,
+        )
+    )
+    offered = _back(now, cargo_id="C-1599", price_rub=14_000)
+    assert combined_margin_clears(7_001, 14_000, 10_000, 10_000)
+    _offer_to(sim, offered, "out", "ТК1", 14_000)
+
+    assert _envelopes(sim, "round_ask") == []
+    assert sim.offers["out"].state == "confirmed"
+    assert set(sim.deals) >= {"C-1566", "C-1599"}
+
+
 def test_same_tick_shared_round_closes_without_decline_or_ask(engine: WorldEngine) -> None:
     """Форма local-15549: общий лот уже есть, оферта ниже названного минимума, но круг этого прохода её держит.
 
