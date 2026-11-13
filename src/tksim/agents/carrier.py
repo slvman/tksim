@@ -361,6 +361,10 @@ class CarrierAgent:
         if cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
             self._decline(offer, "no_truck")
             return True
+        # Ставка уже в руках. Если свой груз или общий лот в этом же проходе закрыл бы
+        # с ней круг, отказ и вопрос «ещё в силе?» не нужны.
+        if self._close_same_tick_round(offer):
+            return True
         if self._defer_rate_polls(offer):
             return True
         return self._settle_priced(offer)
@@ -1715,6 +1719,79 @@ class CarrierAgent:
             flow.status = self._close_answered_pair(inquiry, flow.rate)
             return flow.status == "closed"
         raise ValueError(f"unknown check block: {kind}")
+
+    def _close_same_tick_round(self, offer: Offer) -> bool:
+        """Закрыть круг по ставке, которая только что пришла, если пара этого прохода её уже держит.
+
+        Общий лот до победы в розыгрыше не входит в названный минимум и не снижает
+        встречную чужим запросам. Здесь он учитывается только как плечо, которое
+        ``_own_and_shared`` закрыл бы в этом же ``_settle``: отказ ``low_rate``,
+        ``round_ask`` и повтор той же ставки не уходят.
+        """
+        if offer.ask_price or offer.state != "sent":
+            return False
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if cargo is None:
+            return False
+        carrier_id = offer.carrier_id
+        detail = self._named_rate_detail(carrier_id, cargo)
+        if detail is not None and offer.rate_rub + 1e-6 >= float(detail["rate_rub"]):
+            return False
+        # «Нет машины» и «не успеть» этот круг не отменяет: закрываем только низкую ставку.
+        if self._decide(carrier_id, cargo, offer.rate_rub)[0] != "low_rate":
+            return False
+        inquiry = self._same_tick_complement(offer)
+        if inquiry is None:
+            return False
+        rate = float(offer.rate_rub)
+        status = self._close_answered_pair(inquiry, rate)
+        if status == "miss":
+            return False
+        self._answered[(carrier_id, offer.offer_id)] = (True, rate)
+        return True
+
+    def _same_tick_complement(self, offer: Offer) -> _RoundInquiry | None:
+        """Плечо, которое этот проход закрыл бы с только что запомненным предложением.
+
+        Порядок как у ``_own_and_shared``: сначала свой груз, затем общий лот.
+        Чужое уже подтверждённое плечо этот груз не отнимает.
+        """
+        carrier_id = offer.carrier_id
+        own: list[Cargo] = []
+        shared: list[Cargo] = []
+        for cargo in self.world._visible(carrier_id):
+            if cargo.cargo_id == offer.cargo_id or cargo.cargo_id in self.world.deals:
+                continue
+            if cargo.state not in {"new", "searching"}:
+                continue
+            if not cargo.shared and cargo.owner_company_id == carrier_id:
+                own.append(cargo)
+            elif cargo.shared:
+                shared.append(cargo)
+        for cargo in (*own, *shared):
+            if self._pair_waiting(carrier_id, cargo.cargo_id):
+                continue
+            price = None if cargo.price_rub is None else float(cargo.price_rub)
+            if self._close_known_pair(
+                carrier_id,
+                cargo,
+                price,
+                kind="own_fleet",
+                customer=carrier_id,
+                offer_id=None,
+            ):
+                continue
+            inquiry = self._best_memory_pair(
+                carrier_id,
+                cargo,
+                price,
+                kind="own_fleet",
+                customer=carrier_id,
+                offer_id=None,
+            )
+            if inquiry is not None and inquiry.memory_offer_id == offer.offer_id:
+                return inquiry
+        return None
 
     def _ask_memory_pair(
         self,

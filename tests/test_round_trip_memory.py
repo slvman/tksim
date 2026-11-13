@@ -596,6 +596,85 @@ def test_offer_that_fails_solo_is_judged_as_a_round_and_books_on_propose(engine:
     assert sim.offers["out"].state == "confirmed"
 
 
+def test_same_tick_shared_round_closes_without_decline_or_ask(engine: WorldEngine) -> None:
+    """Форма local-15549: общий лот уже есть, оферта ниже названного минимума, но круг этого прохода её держит.
+
+    Общий лот в названную ставку не входит. В том же тике нет отказа, нет «ещё в силе?»
+    и нет повтора той же ставки: пара закрывается сразу.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    shared_rate = 7_001.0
+    offer_rate = 14_000.0
+    shared = _flat(
+        now,
+        cargo_id="C-1566",
+        owner_company_id=None,
+        visibility=("ТК1", "ТК2", "ТК3"),
+        shared=True,
+        channel="shared",
+        price_rub=shared_rate,
+    )
+    offered = _back(now, cargo_id="C-1599", price_rub=offer_rate)
+    sim.add_cargo(shared)
+    assert sim._decide("ТК1", offered, offer_rate) == ("low_rate", None)
+    loaded = sim._cost(offered, "ТК1")
+    assert loaded == 10_000
+    assert combined_margin_clears(shared_rate, offer_rate, loaded, loaded)
+    named = sim.carrier._named_rate_detail("ТК1", offered)
+    assert named is not None and offer_rate + 1e-6 < float(named["rate_rub"])
+
+    _offer_to(sim, offered, "out", "ТК1", offer_rate)
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+    sim._own_and_shared()
+
+    assert _envelopes(sim, "decline") == []
+    assert _envelopes(sim, "round_ask") == []
+    assert _envelopes(sim, "round_answer") == []
+    assert set(sim.deals) == {"C-1566", "C-1599"}
+    assert sim.offers["out"].state == "confirmed"
+    lot = sim.deals["C-1566"]
+    back = sim.deals["C-1599"]
+    assert lot.kind == "own_fleet" and back.kind == "carriage"
+    assert lot.carrier_rate_rub == shared_rate and back.carrier_rate_rub == offer_rate
+    assert lot.truck_id == back.truck_id
+    assert lot.pair_cargo_id == "C-1599" and back.pair_cargo_id == "C-1566"
+    _assert_pair_close(sim, "out", offer_rate)
+
+
+def test_shared_round_below_the_offer_still_declines_without_an_ask(engine: WorldEngine) -> None:
+    """Общий лот, с которым круг не проходит, не отменяет отказ и не становится названным минимумом."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    shared = _flat(
+        now,
+        cargo_id="C-1566",
+        owner_company_id=None,
+        visibility=("ТК1", "ТК2", "ТК3"),
+        shared=True,
+        channel="shared",
+        price_rub=7_001,
+    )
+    offered = _back(now, cargo_id="C-1599", price_rub=13_999)
+    assert not combined_margin_clears(7_001, 13_999, 10_000, 10_000)
+    named = sim.carrier._named_rate_detail("ТК1", offered)
+    assert named is not None and named["via_round"] is False
+    sim.add_cargo(shared)
+    still = sim.carrier._named_rate_detail("ТК1", offered)
+    assert still is not None and still["rate_rub"] == named["rate_rub"] and still["via_round"] is False
+
+    _offer_to(sim, offered, "out", "ТК1", 13_999)
+    sim._own_and_shared()
+
+    assert sim.deals == {}
+    assert sim.offers["out"].state == "declined" and sim.offers["out"].reason == "low_rate"
+    assert sim.offers["out"].counter_rate_rub == named["rate_rub"]
+    decline = _envelopes(sim, "decline")
+    assert len(decline) == 1 and decline[0]["via_round"] is False
+    assert _envelopes(sim, "round_ask") == []
+
+
 def test_offer_short_of_the_own_round_is_still_refused_without_a_same_tick_ask(engine: WorldEngine) -> None:
     """Ставка ниже круга — отказ. Тот же тик не спрашивает «ещё в силе?» и сделок не открывает."""
     sim = _sim(engine)
