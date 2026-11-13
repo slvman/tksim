@@ -1522,7 +1522,8 @@ def _reached_stages(nodes: list[Any], edges: list[Any]) -> dict[str, set[str]]:
 
     def stage_after(node: dict[str, Any], stage: str, port: str) -> str:
         kind = node.get("type")
-        params = node.get("params") if isinstance(node.get("params"), dict) else {}
+        raw_params = node.get("params")
+        params = cast(dict[str, Any], raw_params) if isinstance(raw_params, dict) else {}
         if kind == WAIT and params.get("mode", WAIT_WINDOW) == WAIT_WINDOW:
             return WINDOW
         if kind == "decline":
