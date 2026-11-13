@@ -229,7 +229,7 @@ def test_file_saved_before_the_price_request_entry_gets_its_chain(tmp_path: Path
         kinds = [node["type"] for node in data["algorithm"]["nodes"]]
         assert kinds.count("price_request") == 1 and "quote" in kinds and "poll_round_leg" in kinds
         assert kinds.count("own_cargo") == 1 and kinds.count("leg_answer") == 1
-        assert data["algorithm"]["version"] == 4 and _instant(data["algorithm"])["params"]["extra"] == 2
+        assert data["algorithm"]["version"] == 5 and _instant(data["algorithm"])["params"]["extra"] == 2
         assert {"price_request", "poll_round_leg", "await_leg", "quote"} <= {
             item["key"] for item in data["catalog"]["blocks"]
         }

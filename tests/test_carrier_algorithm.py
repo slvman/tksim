@@ -844,6 +844,10 @@ def test_builtin_scheme_draws_the_chains_the_carrier_starts() -> None:
     assert step(answer.node_id, "next") == "leg_valid"
     assert step("answer_valid", "yes") == "close_pair" and step("answer_valid", "no") == "done"
     assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "propose_solo"
+    quote_no = algorithm.follow(algorithm.node("quote"), "no")
+    assert quote_no is not None and quote_no.type == "same_tick_round"
+    assert step(quote_no.node_id, "yes") == "close_same_tick"
+    assert step(quote_no.node_id, "no") == "decline"
     # Новые блоки не перекрывают прежние цепочки.
     spots = [(node.x, node.y) for node in algorithm.nodes]
     assert len(set(spots)) == len(spots)
@@ -874,6 +878,26 @@ def test_file_saved_before_the_carrier_dialog_gets_its_chains_once() -> None:
     removed = _without_initiative(default_document())
     assert upgrade_document(removed) is removed
     assert parse_algorithm(removed).entry("own_cargo") is None
+
+
+def test_saved_default_before_the_same_tick_close_gets_the_branch() -> None:
+    """Схема «по умолчанию» версии 4 при чтении получает круг этого тика перед отказом."""
+    old = default_document()
+    gone = {node["id"] for node in old["nodes"] if node["type"] in {"same_tick_round", "close_same_tick"}}
+    old["nodes"] = [node for node in old["nodes"] if node["id"] not in gone]
+    old["edges"] = [edge for edge in old["edges"] if edge["from"] not in gone and edge["to"] not in gone]
+    old["edges"].append({"from": "quote", "port": "no", "to": "quote_no"})
+    old["version"] = 4
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    algorithm = parse_algorithm(upgraded)
+    check = algorithm.follow(algorithm.node("quote"), "no")
+    assert check is not None and check.type == "same_tick_round"
+    closed = algorithm.follow(check, "yes")
+    refused = algorithm.follow(check, "no")
+    assert closed is not None and closed.type == "close_same_tick"
+    assert refused is not None and refused.type == "decline"
+    assert upgrade_document(upgraded) is upgraded
 
 
 def test_own_cargo_follows_the_scheme_into_a_round(engine: WorldEngine) -> None:

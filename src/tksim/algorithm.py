@@ -40,7 +40,8 @@ from typing import Any, cast
 # 2 — в схеме есть вход «Экспедитор запросил ставку». Файл версии 1 его получает при чтении.
 # 3 — встречная «Готов от» стоит на схеме блоком за отказом. Файл версии 1–2 получает эти блоки при чтении.
 # 4 — на схеме стоят цепочки диалога, который начинает ТК. Файл версии 1–3 получает их при чтении.
-VERSION = 4
+# 5 — перед отказом по «нет» у «Ставка не ниже „Готов от“?» стоит круг этого тика. Файл версии 1–4 получает его при чтении.
+VERSION = 5
 MAX_NODES = 120
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
 NODE_ID = re.compile(r"[A-Za-z0-9_]{1,40}")
@@ -264,6 +265,24 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "«Готов от» — меньшая из прямой ставки ближайшей машины и ставки круга. «Нет» — "
         "ставка экспедитора ниже или назвать ставку нечем: нет доступной машины.",
         ports=_YES_NO,
+    ),
+    BlockType(
+        "same_tick_round",
+        "Круг этого тика уже держит ставку?",
+        "check",
+        "«Да», если свой груз или общий лот в этом же проходе уже собирает с только что пришедшей "
+        "ставкой круг выше порога. Пара закрывается сразу: отказа «низкая ставка», вопроса "
+        "«ещё в силе?» и повтора той же ставки нет. «Нет» — такого плеча нет.",
+        ports=_YES_NO,
+        stages=(ARRIVAL,),
+    ),
+    BlockType(
+        "close_same_tick",
+        "Закрыть пару сразу",
+        "answer",
+        "Свой груз или общий лот уже держит эту ставку: оба рейса бронируются сразу. Отказа "
+        "«низкая ставка», вопроса «ещё в силе?» и повтора той же ставки нет.",
+        stages=(ARRIVAL,),
     ),
     BlockType(
         "covers_margin",
@@ -1419,10 +1438,11 @@ def upgrade_document(payload: Any) -> Any:
     """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
 
     Версия 1 — встроенную цепочку входа «Экспедитор запросил ставку»: она встаёт слева от блоков
-    схемы. Версии 1 и 2 — блоки за каждым отказом, которые повторяют прежнее поведение: к «низкой
+    схемы.     Версии 1 и 2 — блоки за каждым отказом, которые повторяют прежнее поведение: к «низкой
     ставке» прикладывается встречная «Готов от». Версии 1–3 — цепочки диалога, который начинает ТК:
-    они встают под блоками схемы. Документ нынешней версии не меняется: если входа или встречной
-    в нём нет, их убрали намеренно.
+    они встают под блоками схемы. Версии 1–4 — перед отказом по «нет» у «Ставка не ниже „Готов от“?»
+    проверка «Круг этого тика уже держит ставку?»: «да» закрывает пару сразу. Документ нынешней
+    версии не меняется: если входа, встречной или этой проверки в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -1469,6 +1489,9 @@ def upgrade_document(payload: Any) -> Any:
         top = int(max((number(item, "y") for item in all_nodes), default=40.0)) + 200
         add(*_initiative_branches(left, top))
 
+    if version < 5:
+        _splice_same_tick(all_nodes, all_edges, taken)
+
     wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
     for item in list(all_nodes):
         if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
@@ -1476,6 +1499,64 @@ def upgrade_document(payload: Any) -> Any:
     upgraded["nodes"] = all_nodes
     upgraded["edges"] = all_edges
     return upgraded
+
+
+def _splice_same_tick(nodes: list[Any], edges: list[Any], taken: set[str]) -> None:
+    """Перед отказом по «нет» у «Ставка не ниже „Готов от“?» — круг этого тика.
+
+    «Да» закрывает пару сразу, «нет» ведёт туда, куда раньше вело «нет» проверки ставки.
+    Блоки встают на первое свободное место справа от проверки, закрытие — под ними.
+    """
+    if any(isinstance(item, dict) and item.get("type") == "same_tick_round" for item in nodes):
+        return
+
+    def number(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    def occupied(x: float, y: float) -> bool:
+        return any(
+            isinstance(item, dict) and abs(number(item.get("x")) - x) < 240 and abs(number(item.get("y")) - y) < 90
+            for item in nodes
+        )
+
+    def fresh(base: str) -> str:
+        unique, index = base, 2
+        while unique in taken:
+            unique = f"{base[:36]}_{index}"
+            index += 1
+        taken.add(unique)
+        return unique
+
+    def place(x: float, y: float) -> tuple[float, float]:
+        for _ in range(MAX_NODES):
+            if not occupied(x, y):
+                return x, y
+            x += 280
+        return x, y
+
+    for edge in list(edges):
+        if not isinstance(edge, dict) or edge.get("port") != "no":
+            continue
+        source_id = edge.get("from")
+        source = next(
+            (
+                item
+                for item in nodes
+                if isinstance(item, dict) and item.get("id") == source_id and item.get("type") == "covers_quote"
+            ),
+            None,
+        )
+        if source is None or not isinstance(edge.get("to"), str):
+            continue
+        check_x, check_y = place(number(source.get("x")) + 280, number(source.get("y")))
+        close_x, close_y = place(check_x, check_y + 120)
+        check_id, close_id = fresh("quote_round"), fresh("quote_close")
+        nodes.append({"id": check_id, "type": "same_tick_round", "x": check_x, "y": check_y})
+        nodes.append({"id": close_id, "type": "close_same_tick", "x": close_x, "y": close_y})
+        target = edge["to"]
+        edge["to"] = check_id
+        edges.append({"from": check_id, "port": "no", "to": target})
+        edges.append({"from": check_id, "port": "yes", "to": close_id})
 
 
 def default_document() -> dict[str, Any]:
@@ -1489,18 +1570,21 @@ def default_document() -> dict[str, Any]:
         # Экспедитор назвал ставку.
         _node("start", "start", 40, 40),
         _node("quote", "covers_quote", 40, 160),
-        _node("quote_no", "decline", 320, 160, reason=AUTO_REASON),
-        _node("quote_low", "is_low_rate", 600, 160, flip=True),
-        _node("quote_from", "counter", 880, 160),
+        # Ставка ниже «Готов от», но свой груз или общий лот этого тика уже держит круг.
+        _node("quote_round", "same_tick_round", 320, 160),
+        _node("quote_close", "close_same_tick", 320, 280),
+        _node("quote_no", "decline", 600, 160, reason=AUTO_REASON),
+        _node("quote_low", "is_low_rate", 880, 160, flip=True),
+        _node("quote_from", "counter", 1160, 160),
         _node("instant", "covers_margin", 40, 280, extra=5.0),
         _node("ready", "ready", 40, 400),
         # Ставка не берётся сразу: ждём опрос дороже или круг, потом решаем заново.
-        _node("wait", WAIT, 320, 280, mode=WAIT_WINDOW),
-        _node("passes", "passes_threshold", 320, 400),
-        _node("passes_no", "decline", 600, 400, reason=AUTO_REASON),
-        _node("passes_low", "is_low_rate", 880, 400, flip=True),
-        _node("passes_from", "counter", 1160, 400),
-        _node("ready_late", "ready", 320, 520),
+        _node("wait", WAIT, 320, 400, mode=WAIT_WINDOW),
+        _node("passes", "passes_threshold", 320, 520),
+        _node("passes_no", "decline", 600, 520, reason=AUTO_REASON),
+        _node("passes_low", "is_low_rate", 880, 520, flip=True),
+        _node("passes_from", "counter", 1160, 520),
+        _node("ready_late", "ready", 320, 640),
         # Экспедитор предложил сделку.
         _node("proposal", "proposal", deal, 40),
         _node("round", "round_named", deal, 160, flip=True),
@@ -1527,7 +1611,9 @@ def default_document() -> dict[str, Any]:
         *ask_links,
         ("start", "next", "quote"),
         ("quote", "yes", "instant"),
-        ("quote", "no", "quote_no"),
+        ("quote", "no", "quote_round"),
+        ("quote_round", "yes", "quote_close"),
+        ("quote_round", "no", "quote_no"),
         ("quote_no", "next", "quote_low"),
         ("quote_low", "yes", "quote_from"),
         ("instant", "yes", "ready"),

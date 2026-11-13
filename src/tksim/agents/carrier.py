@@ -126,6 +126,8 @@ class _Flow:
     candidate_known: bool = False
     # Машина, которую выбрала проверка: её берёт блок «Подтвердить рейс».
     plan: TripPlan | None = None
+    # Плечо, которое проверка «Круг этого тика уже держит ставку?» уже нашла.
+    same_tick: _RoundInquiry | None = None
 
 
 @dataclass(slots=True)
@@ -177,6 +179,8 @@ class CarrierAgent:
         # новое предложение экспедитора или новая цена запускают проверку снова.
         self._pair_scanned: dict[tuple[str, str], tuple[int, float, datetime]] = {}
         self._pair_context: dict[str, tuple[object, ...]] = {}
+        # Один проход «круг этого тика» на предложение: схема читает его и до опроса, и в цепочке.
+        self._same_tick_cache: dict[str, _RoundInquiry | None] = {}
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -361,9 +365,9 @@ class CarrierAgent:
         if cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
             self._decline(offer, "no_truck")
             return True
-        # Ставка уже в руках. Если свой груз или общий лот в этом же проходе закрыл бы
-        # с ней круг, отказ и вопрос «ещё в силе?» не нужны.
-        if self._close_same_tick_round(offer):
+        # Схема «по умолчанию»: свой или общий груз этого тика уже держит ставку — пара
+        # закрывается до отказа и до вопроса «ещё в силе?».
+        if self._close_same_tick_by_scheme(offer, cargo):
             return True
         if self._defer_rate_polls(offer):
             return True
@@ -498,6 +502,9 @@ class CarrierAgent:
         if kind == "covers_quote":
             detail = self._flow_detail(flow)
             return detail is not None and offer.rate_rub + 1e-6 >= float(detail["rate_rub"])
+        if kind == "same_tick_round":
+            flow.same_tick = self._same_tick_inquiry(offer)
+            return flow.same_tick is not None
         if kind == "covers_margin":
             plan = self._flow_candidate(flow)
             if plan is None:
@@ -561,6 +568,17 @@ class CarrierAgent:
             if reason == AUTO_REASON:
                 reason = self._auto_reason(flow)
             self._decline(offer, reason, counter=self._names_counter(algorithm, node, reason))
+            return True
+        if kind == "close_same_tick":
+            inquiry = flow.same_tick if flow.same_tick is not None else self._same_tick_inquiry(offer)
+            if inquiry is None:
+                self._decline(offer, self._auto_reason(flow))
+                return True
+            rate = float(offer.rate_rub)
+            if self._close_answered_pair(inquiry, rate) == "miss":
+                self._decline(offer, "low_rate")
+                return True
+            self._answered[(offer.carrier_id, offer.offer_id)] = (True, rate)
             return True
         if kind == "confirm":
             plan = flow.plan or self._unchecked_plan(flow)
@@ -1720,35 +1738,52 @@ class CarrierAgent:
             return flow.status == "closed"
         raise ValueError(f"unknown check block: {kind}")
 
-    def _close_same_tick_round(self, offer: Offer) -> bool:
-        """Закрыть круг по ставке, которая только что пришла, если пара этого прохода её уже держит.
+    def _close_same_tick_by_scheme(self, offer: Offer, cargo: Cargo) -> bool:
+        """Пройти от входа «Экспедитор назвал ставку» только до «Закрыть пару сразу».
 
-        Общий лот до победы в розыгрыше не входит в названный минимум и не снижает
-        встречную чужим запросам. Здесь он учитывается только как плечо, которое
-        ``_own_and_shared`` закрыл бы в этом же ``_settle``: отказ ``low_rate``,
-        ``round_ask`` и повтор той же ставки не уходят.
+        Дальше схема решает как раньше. Блок снят — этот короткий путь не срабатывает.
+        """
+        algorithm = self.world._company(offer.carrier_id).flow
+        node = algorithm.entry("start")
+        if node is None:
+            algorithm = DEFAULT_ALGORITHM
+            node = algorithm.entry("start")
+        flow = _Flow(offer, cargo, ARRIVAL)
+        for _ in range(len(algorithm.nodes) + 1):
+            if node is None or ARRIVAL not in node.stages:
+                return False
+            if node.block.opens is not None:
+                node = algorithm.follow(node, "next")
+                continue
+            if node.type in {"covers_quote", "same_tick_round"}:
+                node = algorithm.follow(node, "yes" if self._check(flow, node) else "no")
+                continue
+            if node.type == "close_same_tick":
+                return self._finish(flow, algorithm, node)
+            return False
+        return False
+
+    def _same_tick_inquiry(self, offer: Offer) -> _RoundInquiry | None:
+        """Плечо, с которым только что пришедшая ставка уже закрывает круг в этом проходе.
+
+        Общий лот до победы в розыгрыше не входит в названный минимум. Здесь он учитывается
+        только как плечо, которое ``_own_and_shared`` закрыл бы в этом же ``_settle``.
+        Ставка не ниже «Готов от», «нет машины» и «не успеть» сюда не попадают.
         """
         if offer.ask_price or offer.state != "sent":
-            return False
+            return None
+        if offer.offer_id in self._same_tick_cache:
+            return self._same_tick_cache[offer.offer_id]
         cargo = self.world.cargos.get(offer.cargo_id)
-        if cargo is None:
-            return False
-        carrier_id = offer.carrier_id
-        detail = self._named_rate_detail(carrier_id, cargo)
-        if detail is not None and offer.rate_rub + 1e-6 >= float(detail["rate_rub"]):
-            return False
-        # «Нет машины» и «не успеть» этот круг не отменяет: закрываем только низкую ставку.
-        if self._decide(carrier_id, cargo, offer.rate_rub)[0] != "low_rate":
-            return False
-        inquiry = self._same_tick_complement(offer)
-        if inquiry is None:
-            return False
-        rate = float(offer.rate_rub)
-        status = self._close_answered_pair(inquiry, rate)
-        if status == "miss":
-            return False
-        self._answered[(carrier_id, offer.offer_id)] = (True, rate)
-        return True
+        inquiry: _RoundInquiry | None = None
+        if cargo is not None:
+            carrier_id = offer.carrier_id
+            detail = self._named_rate_detail(carrier_id, cargo)
+            if detail is None or offer.rate_rub + 1e-6 < float(detail["rate_rub"]):
+                if self._decide(carrier_id, cargo, offer.rate_rub)[0] == "low_rate":
+                    inquiry = self._same_tick_complement(offer)
+        self._same_tick_cache[offer.offer_id] = inquiry
+        return inquiry
 
     def _same_tick_complement(self, offer: Offer) -> _RoundInquiry | None:
         """Плечо, которое этот проход закрыл бы с только что запомненным предложением.
