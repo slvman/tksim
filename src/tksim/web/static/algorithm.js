@@ -12,11 +12,12 @@
   const GRID = 20;
   const ZOOM_MIN = 0.3;
   const ZOOM_MAX = 1.6;
-  const GROUP_RU = { entry: "вход", check: "проверка", wait: "ожидание", answer: "ответ" };
+  const GROUP_RU = { entry: "вход", check: "проверка", wait: "ожидание", answer: "ответ", action: "ход ТК" };
   const PALETTE_GROUPS = [
     ["check", "Проверки"],
     ["wait", "Ожидание"],
     ["answer", "Ответы"],
+    ["action", "Ходы ТК"],
     ["entry", "Входы"],
   ];
   const SVG_NS = "http://www.w3.org/2000/svg";

@@ -28,6 +28,7 @@ from tksim.algorithm import (
     parse_algorithm,
     upgrade_document,
 )
+from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import CarrierTuning, with_company_algorithm
 from tksim.sim.runner import WorldSim
@@ -734,11 +735,12 @@ def test_price_request_blocks_stay_on_their_stage() -> None:
 
 
 def test_old_scheme_gets_the_price_request_chain_once() -> None:
-    old = _without_ask(default_document())
+    old = _without_initiative(_without_ask(default_document()))
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 8 == len(upgraded["nodes"])
+    # Восемь блоков запроса ставки и тринадцать — диалога, который начинает ТК.
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 8 + 13 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
@@ -774,3 +776,161 @@ def test_wait_for_leg_without_a_question_names_the_rate(engine: WorldEngine) -> 
     _relink(document, "ask", "next", "ask_wait")
     quoted = _asked(engine, document)
     assert quoted.counter_rate_rub == 11_200
+
+
+# --- Диалог, который начинает ТК ---
+
+
+def _without_initiative(document: dict[str, Any]) -> dict[str, Any]:
+    """Схема, какой её сохраняли до цепочек диалога от ТК."""
+    gone = {node["id"] for node in document["nodes"] if node["id"].startswith(("own", "answer"))}
+    document["nodes"] = [node for node in document["nodes"] if node["id"] not in gone]
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] not in gone]
+    return document
+
+
+def _envelopes(sim: WorldSim, kind: str) -> list[dict[str, Any]]:
+    return [
+        message.envelope
+        for message in sim.bus.messages.values()
+        if message.envelope and message.envelope.get("type") == kind
+    ]
+
+
+def _own_and_remembered(
+    engine: WorldEngine,
+    document: dict[str, Any] | None = None,
+    *,
+    back_rate: float = 10_501,
+    own_price: float = 10_501,
+):
+    """ТК1 помнит обратный груз экспедитора, и у неё появляется свой груз в ту сторону, откуда он едет."""
+    if document is not None:
+        _use(engine, "ТК1", document)
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+
+    def flat(**fields: Any):
+        price = float(fields.pop("price_rub", 10_000))
+        ladder = Ladder(average_rub=10_000, step_pct=0, start_rub=price, ceiling_rub=price)
+        return _cargo(now, price_rub=price, ladder=ladder, **fields)
+
+    back = flat(cargo_id="C-BACK", origin="kzn", dest="msk", origin_city_id=80, dest_city_id=3611)
+    sim.add_cargo(back)
+    _send(sim, back, "back", back_rate)
+    sim.add_cargo(flat(cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",), price_rub=own_price))
+    return sim
+
+
+def _answered(sim: WorldSim) -> None:
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+
+def test_builtin_scheme_draws_the_chains_the_carrier_starts() -> None:
+    algorithm = DEFAULT_ALGORITHM
+    own, answer = algorithm.entry("own_cargo"), algorithm.entry("leg_answer")
+    assert own is not None and answer is not None
+
+    def step(node_id: str, port: str) -> str:
+        target = algorithm.follow(algorithm.node(node_id), port)  # type: ignore[arg-type]
+        assert target is not None
+        return target.type
+
+    assert step(own.node_id, "next") == "close_known_pair"
+    assert step("own_known", "yes") == "done" and step("own_known", "no") == "propose_known"
+    assert step("own_solos", "next") == "ask_leg"
+    assert step("own_ask", "yes") == "await_answer" and step("own_ask", "no") == "own_trip"
+    assert step(answer.node_id, "next") == "leg_valid"
+    assert step("answer_valid", "yes") == "close_pair" and step("answer_valid", "no") == "done"
+    assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "propose_solo"
+    # Новые блоки не перекрывают прежние цепочки.
+    spots = [(node.x, node.y) for node in algorithm.nodes]
+    assert len(set(spots)) == len(spots)
+
+
+def test_blocks_of_the_carrier_dialog_stay_on_their_stage() -> None:
+    document = default_document()
+    _relink(document, "own", "next", "ask_quote")
+    with pytest.raises(AlgorithmError, match="в решении по своему грузу"):
+        parse_algorithm(document)
+    document = default_document()
+    _relink(document, "answer", "next", "own_trip")
+    with pytest.raises(AlgorithmError, match="после ответа на вопрос ТК"):
+        parse_algorithm(document)
+    document = default_document()
+    _relink(document, "start", "next", "own_ask")
+    with pytest.raises(AlgorithmError, match="работает только в решении по своему грузу"):
+        parse_algorithm(document)
+
+
+def test_file_saved_before_the_carrier_dialog_gets_its_chains_once() -> None:
+    old = _without_initiative(default_document())
+    old["version"] = 3
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION and parse_algorithm(upgraded) == DEFAULT_ALGORITHM
+    assert upgrade_document(upgraded) is upgraded
+    # Нынешняя версия без входов — их убрали намеренно: решает встроенная цепочка.
+    removed = _without_initiative(default_document())
+    assert upgrade_document(removed) is removed
+    assert parse_algorithm(removed).entry("own_cargo") is None
+
+
+def test_own_cargo_follows_the_scheme_into_a_round(engine: WorldEngine) -> None:
+    sim = _own_and_remembered(engine)
+    assert sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1 and sim.deals == {}
+    _answered(sim)
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+    assert sim.deals["C-OWN"].truck_id == sim.deals["C-BACK"].truck_id
+
+
+def test_scheme_without_the_carrier_entries_decides_by_the_builtin_chains(engine: WorldEngine) -> None:
+    sim = _own_and_remembered(engine, _without_initiative(default_document()))
+    assert sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1
+    _answered(sim)
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+
+
+def test_scheme_that_never_asks_carries_its_cargo_alone(engine: WorldEngine) -> None:
+    document = default_document()
+    _relink(document, "own", "next", "own_trip")
+    sim = _own_and_remembered(engine, document, own_price=30_000)
+    sim._own_and_shared()
+    assert _envelopes(sim, "round_ask") == []
+    assert set(sim.deals) == {"C-OWN"} and sim.deals["C-OWN"].pair_cargo_id is None
+
+
+def test_scheme_that_ignores_the_answer_closes_the_round_on_the_next_step(engine: WorldEngine) -> None:
+    document = default_document()
+    _relink(document, "answer", "next", "answer_gone")
+    sim = _own_and_remembered(engine, document, own_price=30_000)
+    assert sim._own_and_shared()
+    _answered(sim)
+    # Круг по ответу не закрывали: сделок нет. Ставка при этом подтверждена.
+    assert sim.deals == {} and _envelopes(sim, "propose_deal") == []
+    # На следующем шаге цепочка своего груза закрывает круг по подтверждённой ставке, без нового вопроса.
+    sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+
+
+def test_answer_chain_decides_whether_the_single_trip_is_proposed(engine: WorldEngine) -> None:
+    """Пара не собралась, но ставка экспедитора берётся одним рейсом: предлагать ли сделку, решает схема."""
+
+    def run(document: dict[str, Any] | None) -> WorldSim:
+        sim = _own_and_remembered(engine, document, back_rate=30_000)
+        assert sim._own_and_shared() and len(_envelopes(sim, "round_ask")) == 1
+        # Свой груз ушёл другой сделкой, пока ТК ждала ответ: круг уже не собрать.
+        sim.cargos["C-OWN"].state = "delivered"
+        _answered(sim)
+        return sim
+
+    proposed = run(None)
+    assert [item["cargo_id"] for item in _envelopes(proposed, "propose_deal")] == ["C-BACK"]
+    assert set(proposed.deals) == {"C-BACK"}
+    document = default_document()
+    _relink(document, "answer_pair", "no", "answer_gone")
+    silent = run(document)
+    assert _envelopes(silent, "propose_deal") == [] and silent.deals == {}
