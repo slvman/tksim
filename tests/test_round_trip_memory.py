@@ -12,6 +12,7 @@ from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import Scenario
+from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import _money
 from tksim.web.company import build_company
@@ -383,6 +384,41 @@ def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) ->
         assert leg["round_to"] == max(out_plan.unload_end, back_plan.unload_end).isoformat()
     owner = [truck["id"] for truck in fleet if {"C-OUT", "C-BACK"} <= {trip["cargo_id"] for trip in truck["trips"]}]
     assert owner == [out_plan.truck_id]
+
+
+def test_leg_of_a_closed_round_does_not_open_a_second_round(engine: WorldEngine) -> None:
+    """Груз входит только в один круг: взятая пара не становится плечом ещё одной."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", CLEARS)
+    _offer_to(sim, _out(now), "out", "ТК1", CLEARS)
+    _answer(sim)
+    _propose(sim, "out")
+    _scheduled(sim, "out")
+    assert sim.deals["C-OUT"].pair_cargo_id == "C-BACK" and sim.deals["C-BACK"].pair_cargo_id == "C-OUT"
+
+    # Первое плечо доставлено, второе ещё в рейсе — как в «Парке»: место под третий рейс открылось.
+    truck = engine.trucks[sim.plans["C-OUT"].truck_id]
+    first, last = sorted(truck.bindings, key=lambda binding: binding.end)
+    engine.clock.jump_to(first.end + timedelta(minutes=1))
+    now = engine.clock.now
+    assert last.end > now
+    third = _flat(now, cargo_id="C-THIRD", origin=last.dest, dest=last.origin)
+    sim.add_cargo(third)
+    plan = plan_trip(engine, truck, third)
+    assert plan is not None
+    assert sim.carrier._partner_quotes("ТК1", third, plan) == []
+    assert sim.carrier._booked_round_options("ТК1", third) == []
+    assert sim.carrier.dependent_pair_cargo("ТК1", third, 1.0, plan, negotiate=False) is None
+
+    # Даже прямая попытка связать третий груз пару не ломает.
+    assert sim._try_commit(plan, kind="own_fleet", customer="ТК1", rate=None, offer_id=None) is None
+    sim._link_pair("C-THIRD", last.cargo_id)
+    assert sim.deals["C-THIRD"].pair_cargo_id is None
+    assert sim.deals["C-OUT"].pair_cargo_id == "C-BACK" and sim.deals["C-BACK"].pair_cargo_id == "C-OUT"
+    fleet = build_snapshot(sim, pulse=None)["stats"]["fleet"]["trucks"]
+    legs = {trip["cargo_id"]: trip for row in fleet for trip in row["trips"]}
+    assert legs["C-THIRD"]["pair_cargo_id"] is None
 
 
 def _missed_pickup(cargo, now) -> None:
