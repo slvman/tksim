@@ -1441,7 +1441,8 @@ def upgrade_document(payload: Any) -> Any:
     схемы.     Версии 1 и 2 — блоки за каждым отказом, которые повторяют прежнее поведение: к «низкой
     ставке» прикладывается встречная «Готов от». Версии 1–3 — цепочки диалога, который начинает ТК:
     они встают под блоками схемы. Версии 1–4 — перед отказом по «нет» у «Ставка не ниже „Готов от“?»
-    проверка «Круг этого тика уже держит ставку?»: «да» закрывает пару сразу. Документ нынешней
+    проверка «Круг этого тика уже держит ставку?», только если проверка ставки достижима
+    исключительно на стадии прихода ставки: «да» закрывает пару сразу. Документ нынешней
     версии не меняется: если входа, встречной или этой проверки в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
@@ -1492,68 +1493,31 @@ def upgrade_document(payload: Any) -> Any:
     if version < 5:
         _splice_same_tick(all_nodes, all_edges, taken)
 
-    wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
-    for item in list(all_nodes):
-        if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
-            _counter_chain(all_nodes, all_edges, item, taken)
+    if version < 3:
+        wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
+        for item in list(all_nodes):
+            if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
+                _counter_chain(all_nodes, all_edges, item, taken)
     upgraded["nodes"] = all_nodes
     upgraded["edges"] = all_edges
     return upgraded
 
 
 def _reached_stages(nodes: list[Any], edges: list[Any]) -> dict[str, set[str]]:
-    """Стадии, на которых блок достижим от входов. Кольцо обходится один раз."""
-    by_id = {
-        str(item["id"]): item
-        for item in nodes
-        if isinstance(item, dict) and isinstance(item.get("id"), str)
-    }
-    links: dict[tuple[str, str], str] = {}
-    for edge in edges:
-        if (
-            isinstance(edge, dict)
-            and isinstance(edge.get("from"), str)
-            and isinstance(edge.get("port"), str)
-            and isinstance(edge.get("to"), str)
-        ):
-            links[(edge["from"], edge["port"])] = edge["to"]
+    """Стадии, на которых блок достижим от входов, включая прежние вход окна и ожидания."""
+    algorithm = parse_algorithm({"nodes": nodes, "edges": edges})
     found: dict[str, set[str]] = {}
-    seen: set[tuple[str, str]] = set()
-
-    def stage_after(node: dict[str, Any], stage: str, port: str) -> str:
-        kind = node.get("type")
-        raw_params = node.get("params")
-        params = cast(dict[str, Any], raw_params) if isinstance(raw_params, dict) else {}
-        if kind == WAIT and params.get("mode", WAIT_WINDOW) == WAIT_WINDOW:
-            return WINDOW
-        if kind == "decline":
-            return LOW_RATE if params.get("reason", AUTO_REASON) == "low_rate" else DECLINED
-        if kind == "is_low_rate":
-            return LOW_RATE if port == "yes" else DECLINED
-        return stage
-
-    def visit(node_id: str, stage: str) -> None:
-        if (node_id, stage) in seen:
-            return
-        node = by_id.get(node_id)
-        if node is None:
-            return
-        seen.add((node_id, stage))
-        found.setdefault(node_id, set()).add(stage)
-        kind = node.get("type")
-        block = BLOCKS.get(kind) if isinstance(kind, str) else None
-        if block is None:
-            return
-        for port, _label in block.ports:
-            target = links.get((node_id, port))
+    pending = [(node, node.block.opens) for node in algorithm.nodes if node.block.opens is not None]
+    while pending:
+        node, stage = pending.pop()
+        reached = found.setdefault(node.node_id, set())
+        if stage in reached:
+            continue
+        reached.add(stage)
+        for port, _label in node.block.ports:
+            target = algorithm.follow(node, port)
             if target is not None:
-                visit(target, stage_after(node, stage, port))
-
-    for node in by_id.values():
-        kind = node.get("type")
-        block = BLOCKS.get(kind) if isinstance(kind, str) else None
-        if block is not None and block.opens is not None:
-            visit(str(node["id"]), block.opens)
+                pending.append((target, stage_after(node, stage, port)))
     return found
 
 
