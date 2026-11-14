@@ -8,6 +8,7 @@ const speedsEl = document.querySelector("#speeds");
 const pauseBtn = document.querySelector("#pause");
 const stepBtn = document.querySelector("#step");
 const resetBtn = document.querySelector("#reset");
+const modelBtn = document.querySelector("#model-switch");
 const simErrorEl = document.querySelector("#sim-error");
 const companiesEl = document.querySelector("#companies");
 
@@ -328,6 +329,7 @@ function applySnapshot(next, live = false) {
   for (const company of next.companies) companyById.set(company.id, company);
   document.querySelector("#bus-label").textContent = `LocalBus · ${next.rates_label || "демо-ставки"}`;
   renderSpeeds();
+  if (typeof renderModelSwitch === "function") renderModelSwitch();
   // Плитки сверху меняют высоту колонки карты: заполнить их до того, как карта измерит место.
   if (typeof renderStats === "function") renderStats();
   renderCompanies();
@@ -377,6 +379,15 @@ function renderSpeeds() {
   );
   pauseBtn.textContent = state.clock.paused ? "Пуск" : "Пауза";
   pauseBtn.classList.toggle("is-paused", state.clock.paused);
+}
+
+/** Выключатель модели: снимок без поля (старый сервер) считается «включено». */
+function renderModelSwitch() {
+  if (!modelBtn) return;
+  const on = !state || state.model_enabled !== false;
+  modelBtn.textContent = on ? "Модель: вкл" : "Модель: выкл";
+  modelBtn.setAttribute("aria-checked", on ? "true" : "false");
+  modelBtn.classList.toggle("is-off", !on);
 }
 
 /** Блоки на главной: сначала ТК, потом экспедиторы. Внутри группы порядок снимка не меняется. */
@@ -1831,6 +1842,21 @@ pauseBtn.addEventListener("click", async () => {
   easeClock(null);
   renderSpeeds();
 });
+
+if (modelBtn) {
+  modelBtn.addEventListener("click", async () => {
+    if (!state) return;
+    modelBtn.disabled = true;
+    try {
+      const body = await postJson("/api/sim/model", { enabled: state.model_enabled === false });
+      if (!body || !state) return;
+      state.model_enabled = body.model_enabled;
+      renderModelSwitch();
+    } finally {
+      modelBtn.disabled = false;
+    }
+  });
+}
 
 stepBtn.addEventListener("click", async () => {
   const snap = await postJson("/api/sim/step");
