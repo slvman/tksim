@@ -963,9 +963,9 @@ class WorldSim:
         """Доход ТК с круга: оба плеча одной машины, по строкам ТК из ``deal_money``.
 
         Маржа — как в правиле пары: (сумма ставок ТК − сумма себестоимостей) / сумма себестоимостей.
-        Плечи по выезду. Порожний плана — отдельная строка сразу под своим грузом; рубли те же,
-        что уже в его себестоимости, на другое плечо не переносятся. ``None`` — рейс не в круге
-        или одно плечо уже без сделки.
+        Строки по времени хода: порожний — по выезду (``depart_at``), гружёное плечо — по началу
+        погрузки (``load_start``). Раньше выше. Рубли порожнего остаются в себестоимости своего
+        груза и на другое плечо не переносятся. ``None`` — рейс не в круге или одно плечо уже без сделки.
         """
         deal = self.deals.get(cargo_id)
         if deal is None or not deal.pair_cargo_id:
@@ -981,14 +981,15 @@ class WorldSim:
             if cargo is None or line is None:
                 return None
             plan = self.plans.get(leg_id)
-            depart = None if plan is None else plan.depart_at
+            depart_at = None if plan is None else plan.depart_at
+            load_at = None if plan is None else plan.load_start
             empty_km = int(line.get("empty_km") or 0)
             empty_rub = int(line.get("empty_cost_rub") or 0)
             pieces.append(
                 (
-                    depart,
+                    load_at,
                     leg_id,
-                    0,
+                    1,
                     {
                         "kind": "loaded",
                         "cargo_id": leg_id,
@@ -1004,9 +1005,9 @@ class WorldSim:
             if empty_km > 0:
                 pieces.append(
                     (
-                        depart,
+                        depart_at,
                         leg_id,
-                        1,
+                        0,
                         {
                             "kind": "empty",
                             "cargo_id": leg_id,
