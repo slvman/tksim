@@ -518,6 +518,9 @@ class CarrierAgent:
         offer = flow.offer
         carrier_id = offer.carrier_id
         kind = node.type
+        if kind == "cargo_free":
+            # Ветка схемы. Занятый груз до неё уже получает тот же отказ: сюда приходим, когда груз свободен.
+            return self._cargo_free(flow.cargo, self.world.deals)
         if kind == "has_trucks":
             return bool(self.world._company_trucks(carrier_id))
         if kind == "on_time":
