@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from tksim.agents.rules import (
     away_tail,
@@ -311,22 +312,28 @@ class CarrierAgent:
             changed |= self._release_waiting_offers(carrier_id)
         return changed
 
-    def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
-        """Запрос цены без ставки экспедитора: схема компании от входа «Экспедитор запросил ставку».
+    @staticmethod
+    def _cargo_free(cargo: Cargo | None, deals: Mapping[str, object]) -> TypeGuard[Cargo]:
+        """Груз ещё можно везти: не забран и не снят."""
+        return cargo is not None and cargo.state in {"new", "searching"} and cargo.cargo_id not in deals
 
-        Встроенная цепочка: нет машины или она не успевает — отказ; есть чужое плечо круга,
-        которое стоит переспросить, — вопрос и ожидание ответа; иначе ТК называет меньшее из
-        прямой ставки и круга.
+    def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
+        """Запрос цены без ставки экспедитора.
+
+        Груз уже забран или снят — отказ «нет машины», схема не начинается: экспедитор
+        ждёт ответ, и диалог нельзя оставлять пустым до конца дня. Иначе схема компании
+        от входа «Экспедитор запросил ставку». Встроенная цепочка: нет машины или она не
+        успевает — отказ; есть чужое плечо круга, которое стоит переспросить, — вопрос и
+        ожидание ответа; иначе ТК называет меньшее из прямой ставки и круга.
         """
         offer_id = str(envelope["offer_id"])
         if offer_id in self.world.offers:
             return False
-        cargo = self.world.cargos.get(str(envelope["cargo_id"]))
-        if cargo is None or cargo.state not in {"new", "searching"}:
-            return False
+        cargo_id = str(envelope["cargo_id"])
+        cargo = self.world.cargos.get(cargo_id)
         offer = Offer(
             offer_id=offer_id,
-            cargo_id=cargo.cargo_id,
+            cargo_id=cargo_id,
             forwarder_id=str(envelope["forwarder_id"]),
             carrier_id=carrier_id,
             round=int(envelope.get("round") or 1),
@@ -337,7 +344,8 @@ class CarrierAgent:
         )
         self.world.offers[offer_id] = offer
         self.world._offer_epoch += 1
-        self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
+        if cargo is not None:
+            self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
         return self._settle_priced(offer)
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
@@ -345,9 +353,22 @@ class CarrierAgent:
         if offer_id in self.world.offers:
             return False
         cargo = self.world.cargos.get(str(envelope["cargo_id"]))
-        if cargo is None:
-            return False
         rate = float(envelope["rate_rub"])
+        if cargo is None:
+            offer = Offer(
+                offer_id=offer_id,
+                cargo_id=str(envelope["cargo_id"]),
+                forwarder_id=str(envelope["forwarder_id"]),
+                carrier_id=carrier_id,
+                round=int(envelope.get("round") or 1),
+                rate_rub=rate,
+                state="sent",
+                conversation_id=conversation_id,
+            )
+            self.world.offers[offer_id] = offer
+            self.world._offer_epoch += 1
+            self._decline(offer, "no_truck")
+            return True
         offer = Offer(
             offer_id=offer_id,
             cargo_id=cargo.cargo_id,
@@ -362,7 +383,7 @@ class CarrierAgent:
         self.world._offer_epoch += 1
         self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
         self._remember(offer)
-        if cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+        if not self._cargo_free(cargo, self.world.deals):
             self._decline(offer, "no_truck")
             return True
         # Схема «по умолчанию»: свой или общий груз этого тика уже держит ставку — пара
@@ -374,9 +395,16 @@ class CarrierAgent:
         return self._settle_priced(offer)
 
     def _finish_single(self, offer: Offer) -> bool:
-        """Предложение идёт одним рейсом: схема компании от входа «Экспедитор назвал ставку»."""
+        """Предложение идёт одним рейсом: схема компании от входа «Экспедитор назвал ставку».
+
+        Вопрос по плечу уже закрыт. Груз за это время забрали или сняли, а ответа на ставку
+        ещё не было — отказ, не тишина до конца дня.
+        """
         cargo = self.world.cargos.get(offer.cargo_id)
-        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+        if not self._cargo_free(cargo, self.world.deals):
+            if offer.state == "sent":
+                self._decline(offer, "no_truck")
+                return True
             return False
         if offer.state != "sent":
             return False
@@ -397,7 +425,7 @@ class CarrierAgent:
             if offer is None or offer.state != "sent":
                 continue
             cargo = self.world.cargos.get(offer.cargo_id)
-            if cargo is None or cargo.state not in {"new", "searching"}:
+            if not self._cargo_free(cargo, self.world.deals):
                 self._decline(offer, "no_truck")
                 continue
             current = best.get(offer.cargo_id)
@@ -1108,7 +1136,7 @@ class CarrierAgent:
     def _settle_priced(self, offer: Offer) -> bool:
         """Пройти схему компании: запрос цены — от входа «Экспедитор запросил ставку», опрос со ставкой — от «Экспедитор назвал ставку»."""
         cargo = self.world.cargos.get(offer.cargo_id)
-        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+        if not self._cargo_free(cargo, self.world.deals):
             if offer.state == "sent":
                 self._decline(offer, "no_truck")
                 return True
@@ -1637,7 +1665,10 @@ class CarrierAgent:
         changed = False
         for offer in mine:
             cargo = self.world.cargos.get(offer.cargo_id)
-            if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
+            if not self._cargo_free(cargo, self.world.deals):
+                # Вопрос, из-за которого предложение ждало, уже закрыт. Ответа на ставку нет.
+                self._decline(offer, "no_truck")
+                changed = True
                 continue
             if self._ask_memory_pair(
                 carrier_id,
@@ -2615,8 +2646,11 @@ class CarrierAgent:
         только уже подтверждённая перевозка.
         """
         cargo = self.world.cargos.get(offer.cargo_id)
-        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
-            return False
+        if not self._cargo_free(cargo, self.world.deals):
+            # Предложение сделки уже прочитано. Пауза ради выгодного диалога сюда не входит:
+            # её блок стоит дальше и молчит, только пока груз ещё свободен.
+            self._decline(offer, "no_truck")
+            return True
         if self.world._cost(cargo, offer.carrier_id) is None:
             self._decline(offer, "low_rate")
             return True

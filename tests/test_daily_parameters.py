@@ -921,3 +921,30 @@ def test_snapshot_shows_the_daily_call_while_the_model_works(tmp_path: Path) -> 
         hold.release.set()
         worker.join(5)
         session.close()
+
+
+def test_model_switch_skips_daily_call(tmp_path: Path) -> None:
+    """Выключатель на главной: конец дня проходит без вызова модели, сброс выключатель не возвращает."""
+    app = create_app(db_path=tmp_path / "switch.sqlite", seed=4, autostart=False)
+    with TestClient(app) as client:
+        session = app.state.session
+        assert client.get("/api/state").json()["model_enabled"] is True
+        assert client.post("/api/sim/model", json={"enabled": False}).json() == {"model_enabled": False}
+        assert client.get("/api/state").json()["model_enabled"] is False
+        script = Script([_json()])
+        session.sim.daily_agent = DailyParameterAgent(script)
+        script.sim = session.sim
+        session.sim.run_until(MORNING)
+        session._capture()
+        assert script.prompts == []
+        assert [item for item in session.journal if item["type"] == "parameters"] == []
+        assert any(item["title"].startswith("Модель выключена") for item in session.journal)
+
+        client.post("/api/sim/reset")
+        assert session.sim.daily_enabled is False
+        assert client.get("/api/state").json()["model_enabled"] is False
+
+        client.post("/api/sim/model", json={"enabled": True})
+        assert session.sim.daily_enabled is True
+        assert any(item["title"] == "Модель включена" for item in session.journal)
+    assert 'id="model-switch"' in (Path(__file__).parents[1] / "src/tksim/web/static/index.html").read_text()

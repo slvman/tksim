@@ -37,6 +37,10 @@ class EditingIn(BaseModel):
     held: bool
 
 
+class ModelIn(BaseModel):
+    enabled: bool
+
+
 def create_app(
     *,
     db_path: Path | None = None,
@@ -375,6 +379,14 @@ def create_app(
         session.set_editing(body.held)
         clock: dict[str, Any] = session.snapshot()["clock"]
         return clock
+
+    @app.post("/api/sim/model")
+    async def model_switch(body: ModelIn) -> dict[str, Any]:
+        # Не на цикле событий: если модель как раз отвечает, переключение ждёт конца вызова.
+        await asyncio.to_thread(session.set_model, body.enabled)
+        payload = session.snapshot()
+        session.publish(payload)
+        return {"model_enabled": payload["model_enabled"]}
 
     @app.post("/api/sim/resume")
     def resume() -> dict[str, Any]:
