@@ -1038,6 +1038,9 @@ class CarrierAgent:
             stored = self.world.plans.get(last.cargo_id)
             if partner is None or deal is None or deal.carrier_rate_rub is None or stored is None:
                 continue
+            if deal.pair_cargo_id:
+                # Рейс уже в круге: второй круг с ним не собирается.
+                continue
             offer_plan = plan_trip(self.world.engine, truck, cargo)
             if offer_plan is None or self._blocks_own(carrier_id, offer_plan):
                 continue
@@ -1504,7 +1507,8 @@ class CarrierAgent:
 
         Четвёртый элемент True — уже взятый незавершённый рейс: окно проверил планировщик, ещё раз его
         не считаем. Для свободной машины груз ещё не взят, и успевание на погрузку проверяет вызывающий.
-        Завершённый рейс в пару не входит. В себестоимость партнёра входит его порожний подгон.
+        Завершённый рейс в пару не входит, рейс из уже собранного круга — тоже: груз входит только
+        в один круг. В себестоимость партнёра входит его порожний подгон.
         Запомненное предложение экспедитора сюда не входит: его ТК сначала переспрашивает.
         """
         truck = self.world.engine.trucks[plan.truck_id]
@@ -1517,6 +1521,9 @@ class CarrierAgent:
             other = self.world.cargos.get(last.cargo_id)
             deal = self.world.deals.get(last.cargo_id)
             if other is None or deal is None or deal.carrier_rate_rub is None:
+                return []
+            if deal.pair_cargo_id:
+                # Рейс уже в круге: второй круг с ним не собирается.
                 return []
             stored = self.world.plans.get(last.cargo_id)
             deadhead = 0 if stored is None else stored.deadhead_km

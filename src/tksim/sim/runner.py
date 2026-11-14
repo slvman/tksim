@@ -708,14 +708,19 @@ class WorldSim:
         return None
 
     def _link_pair(self, cargo_id: str, pair_cargo_id: str | None) -> None:
-        """Связать две сделки, взятые одной парой. Вторую сделку дописывает, когда она уже есть."""
+        """Связать две сделки, взятые одной парой. Вторую сделку дописывает, когда она уже есть.
+
+        Груз входит только в один круг: сделку, у которой уже есть другая пара, не перевязываем.
+        """
         if not pair_cargo_id:
             return
         deal = self.deals.get(cargo_id)
-        if deal is None:
+        if deal is None or deal.pair_cargo_id not in (None, pair_cargo_id):
+            return
+        other = self.deals.get(pair_cargo_id)
+        if other is not None and other.pair_cargo_id not in (None, cargo_id):
             return
         deal.pair_cargo_id = pair_cargo_id
-        other = self.deals.get(pair_cargo_id)
         if other is None:
             return
         deal.pair_deal_id = other.deal_id
