@@ -11,7 +11,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from tksim.agents.daily import DailyParameterAgent, OpenAIParameterClient
+from tksim.agents.daily import DAILY_COMPANY, DailyParameterAgent, OpenAIParameterClient, parameter_chart
 from tksim.algorithm import Algorithm
 from tksim.labels import label, truck_title
 from tksim.money import rubles
@@ -48,6 +48,7 @@ from tksim.web.margin import build_margin_model
 from tksim.web.pulse import DialogPulse
 from tksim.web.settings import (
     ModelBusy,
+    SettingsError,
     SystemSettings,
     apply_system_settings,
     load_system_settings,
@@ -379,34 +380,77 @@ class LiveSession:
             return self.system.to_dict()
 
     def update_system(self, payload: Any) -> dict[str, Any]:
-        """Проверить, применить к живому миру и записать оверлей. При ошибке файл не трогаем."""
+        """Проверить, применить к живому миру и записать оверлей. При ошибке файл не трогаем.
+
+        Настройки модели живут на своей странице: без ``agent`` в теле берём текущие.
+        """
         self._reject_if_model()
         with self._exclusive():
-            settings = SystemSettings.parse(
-                payload,
-                company_count=len(self.engine.scenario.companies),
-                presets=self.engine.scenario.speed.presets,
+            if isinstance(payload, dict) and "agent" not in payload:
+                payload = {**payload, "agent": self.system.to_dict()["agent"]}
+            return self._apply_system(payload)
+
+    def model_settings(self) -> dict[str, Any]:
+        with self._lock:
+            return {"agent": self.system.to_dict()["agent"]}
+
+    def model_defaults(self) -> dict[str, Any]:
+        with self._lock:
+            return {"agent": SystemSettings.from_scenario(self._toml).to_dict()["agent"]}
+
+    def update_model(self, payload: Any) -> dict[str, Any]:
+        """Только раздел ``agent``: остальные общие настройки остаются как есть."""
+        if not isinstance(payload, dict) or "agent" not in payload:
+            raise SettingsError("Ожидается объект JSON с разделом agent")
+        self._reject_if_model()
+        with self._exclusive():
+            data = {**self.system.to_dict(), "agent": payload["agent"]}
+            return {"agent": self._apply_system(data)["agent"]}
+
+    def model(self) -> dict[str, Any]:
+        """Страница модели: кто её компания, идёт ли вызов и журнал её решений по дням."""
+        with self._lock:
+            company_id = self._daily_company() or DAILY_COMPANY
+            company = next(
+                (item for item in self.engine.scenario.companies if item.company_id == company_id),
+                None,
             )
-            old_default = self.engine.scenario.speed.default_local
-            scenario = apply_system_settings(self.engine.scenario, settings)
-            self.engine.scenario = scenario
-            self.sim.generator.scenario = scenario
-            self.sim.generator.sync_rates()
-            self.sim.bus.dialog_limit = scenario.policy.open_dialogs_max
-            self.pulse.window = timedelta(seconds=settings.sim_hour_seconds)
-            self.pulse.day_start = scenario.day_start
-            self.pulse.day_end = scenario.day_end
-            before = self.engine.clock.now
-            self.engine.clock.set_day(scenario.day_start, scenario.day_end)
-            if self.engine.clock.now != before:
-                self.sim._interrupt_dialogs(before)
-            self.system = settings
-            if len(self.journal) > settings.journal_cap:
-                self.journal = self.journal[-settings.journal_cap :]
-            if self.engine.clock.accel == old_default:
-                self.engine.set_accel(settings.default_local)
-            write_system_settings(self.settings_path, settings)
-            return settings.to_dict()
+            rows = [row for row in self.sim.parameter_journal if row.company_id == company_id]
+            return {
+                "company_id": company_id,
+                "company_name": company.name if company is not None else company_id,
+                "enabled": self.sim.daily_agent is not None,
+                "daily_call": None if self.sim.daily_call is None else dict(self.sim.daily_call),
+                "parameter_journal": [row.public() for row in rows],
+                "parameter_chart": parameter_chart(rows),
+            }
+
+    def _apply_system(self, payload: Any) -> dict[str, Any]:
+        settings = SystemSettings.parse(
+            payload,
+            company_count=len(self.engine.scenario.companies),
+            presets=self.engine.scenario.speed.presets,
+        )
+        old_default = self.engine.scenario.speed.default_local
+        scenario = apply_system_settings(self.engine.scenario, settings)
+        self.engine.scenario = scenario
+        self.sim.generator.scenario = scenario
+        self.sim.generator.sync_rates()
+        self.sim.bus.dialog_limit = scenario.policy.open_dialogs_max
+        self.pulse.window = timedelta(seconds=settings.sim_hour_seconds)
+        self.pulse.day_start = scenario.day_start
+        self.pulse.day_end = scenario.day_end
+        before = self.engine.clock.now
+        self.engine.clock.set_day(scenario.day_start, scenario.day_end)
+        if self.engine.clock.now != before:
+            self.sim._interrupt_dialogs(before)
+        self.system = settings
+        if len(self.journal) > settings.journal_cap:
+            self.journal = self.journal[-settings.journal_cap :]
+        if self.engine.clock.accel == old_default:
+            self.engine.set_accel(settings.default_local)
+        write_system_settings(self.settings_path, settings)
+        return settings.to_dict()
 
     def system_defaults(self) -> dict[str, Any]:
         """Настройки системы из одного ``scenario.toml``, без ``system_settings.json``."""
