@@ -593,7 +593,9 @@ def test_company_page_and_api(tmp_path):
         assert len(detail["trucks"]) == detail["company"]["counts"]["trucks"]
         codes = {city.sim_code for city in client.app.state.session.engine.scenario.cities}
         assert all(truck["city"] in codes for truck in detail["trucks"])
-        assert "events" not in detail and "dialogs" in detail and "offers" in detail
+        assert "events" not in detail and "dialogs" not in detail and "offers" in detail
+        assert "Диалоги со сделкой" not in page.text and "Рейсы и сделки" in page.text
+        assert "Грузы и предложения" in page.text
         assert "id=\"journal\"" not in page.text
         assert "Дневные параметры" not in page.text
         assert 'href="/model"' in page.text
@@ -606,6 +608,14 @@ def test_company_page_and_api(tmp_path):
         assert "events" not in later
         assert "earned_rub" in later["company"]
         assert "money" in later
+        # У сделки перевозки есть ссылка на её диалог; свой парк диалога не ведёт.
+        dialog_ids = {row["id"] for row in client.get("/api/dialogs").json()}
+        for row in later["deals"]:
+            assert row["origin"] and row["dest"]
+            if row["kind"] == "carriage":
+                assert row["dialog_id"] in dialog_ids
+            else:
+                assert row["dialog_id"] is None
 
 
 def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
@@ -614,7 +624,7 @@ def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
     with TestClient(app) as client:
         page = client.get("/company/ТК1")
         assert page.status_code == 200
-        assert "/static/company.css?v=m1" in page.text
+        assert "/static/company.css?v=m2" in page.text
         css = client.get("/static/company.css").text
         start = css.index(".company-page #trip-list .linkish")
         block = css[start : css.index("}", start) + 1]
@@ -629,11 +639,40 @@ def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
         dash = dashboard[dashboard.index("#trip-list .linkish") : dashboard.index("#trip-list .linkish") + 280]
         assert "text-overflow: ellipsis" in dash
         assert "white-space: nowrap" in dash
-        # Короткий список предложений, не полный журнал отказов.
+        # Списки страницы короткие: не больше 200 строк.
         assert "slice(0, 200)" in client.get("/static/company.js").text
 
 
-def test_company_api_caps_offers_for_page(tmp_path):
+def _open_cargo(session, cargo_id: str):
+    from tksim.cargo.ladder import Ladder
+    from tksim.cargo.model import Cargo
+
+    cargo = Cargo(
+        cargo_id=cargo_id,
+        owner_company_id="Эксп1",
+        visibility=("Эксп1",),
+        shared=False,
+        channel="private",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        weight_t=20.0,
+        body_type="tent",
+        created_at=session.engine.clock.now,
+        price_rub=10_000.0,
+        source="average_prices",
+        vat_basis="without_vat",
+        demo=True,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=10_000, ceiling_rub=14_000),
+        state="searching",
+    )
+    session.sim.cargos[cargo_id] = cargo
+    return cargo
+
+
+def test_company_api_shows_only_live_offers_and_caps_them(tmp_path):
+    """Страница показывает актуальные предложения с параметрами груза; отказы и снятые в список не идут."""
     from tksim.sim.runner import Offer
     from tksim.web.company import COMPANY_OFFERS_LIMIT
 
@@ -641,10 +680,11 @@ def test_company_api_caps_offers_for_page(tmp_path):
     with TestClient(app) as client:
         assert "slice(0, 200)" in client.get("/static/company.js").text
         session = client.app.state.session
+        cargo = _open_cargo(session, "C-OPEN")
         for index in range(COMPANY_OFFERS_LIMIT + 25):
             offer = Offer(
                 offer_id=f"O-C-OVERFLOW-{index:04d}",
-                cargo_id=f"C-OVERFLOW-{index:04d}",
+                cargo_id=cargo.cargo_id,
                 forwarder_id="Эксп1",
                 carrier_id="ТК2",
                 round=1,
@@ -653,6 +693,23 @@ def test_company_api_caps_offers_for_page(tmp_path):
                 reason="low_rate",
             )
             session.sim.offers[offer.offer_id] = offer
+        assert client.get("/api/companies/ТК2").json()["offers"] == []
+        for state in ("confirmed", "released"):
+            session.sim.offers["O-C-OVERFLOW-0000"].state = state
+            assert client.get("/api/companies/ТК2").json()["offers"] == []
+        session.sim.offers["O-C-OVERFLOW-0003"].state = "ready"
+        live = client.get("/api/companies/ТК2").json()["offers"]
+        assert [row["id"] for row in live] == ["O-C-OVERFLOW-0003"]
+        row = live[0]
+        assert (row["origin"], row["dest"], row["weight_t"], row["volume_m3"]) == ("msk", "kzn", 20.0, 82)
+        assert row["rate_rub"] == 100_000.0 and row["forwarder_id"] == "Эксп1"
+        assert row["updated_at"] == cargo.created_at.isoformat()
+        # Груз закрыт — предложение по нему уже не актуально.
+        cargo.state = "expired"
+        assert client.get("/api/companies/ТК2").json()["offers"] == []
+        cargo.state = "searching"
+        for offer in session.sim.offers.values():
+            offer.state = "sent"
         capped = client.get("/api/companies/ТК2").json()
         assert len(capped["offers"]) == COMPANY_OFFERS_LIMIT
         assert capped["offers"][0]["id"] == f"O-C-OVERFLOW-{COMPANY_OFFERS_LIMIT + 24:04d}"

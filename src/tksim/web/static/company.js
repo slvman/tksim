@@ -5,12 +5,9 @@ const busEl = document.querySelector("#bus-label");
 const trucksEl = document.querySelector("#trucks");
 const cargosEl = document.querySelector("#cargos");
 const tripListEl = document.querySelector("#trip-list");
-const dealsEl = document.querySelector("#deals");
 const ratingsEl = document.querySelector("#ratings");
-const offersEl = document.querySelector("#offers");
 const moneySummaryEl = document.querySelector("#money-summary");
 const moneyHistoryEl = document.querySelector("#money-history");
-const dialogsEl = document.querySelector("#dialogs");
 const offlineEl = document.querySelector("#offline");
 const dialog = document.querySelector("#event-dialog");
 const threadDialog = document.querySelector("#thread-dialog");
@@ -121,23 +118,16 @@ function renderAll() {
     console.error(error);
   }
   paintList("trucks", trucksEl, payload.trucks, renderTruck, "Нет машин");
-  paintList("trips", tripListEl, payload.trips, renderTrip, "Нет рейсов");
-  paintList("cargos", cargosEl, payload.cargos, renderCargo, "Нет грузов");
+  paintList("trips", tripListEl, tripDealRows(), renderTripDeal, "Нет рейсов и сделок");
+  paintList("cargos", cargosEl, cargoOfferRows(), renderCargoRow, "Нет грузов и предложений");
+  if (typeof threadPager !== "undefined" && typeof threadDialog !== "undefined" && threadDialog.open) threadPager.sync();
   if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
   try {
     renderMoney();
   } catch (error) {
     console.error(error);
   }
-  paintList("deals", dealsEl, payload.deals, renderDeal, "Нет сделок");
   paintList("ratings", ratingsEl, payload.ratings, renderRating, "Пока нет оценок контрагентов");
-  // На длинном прогоне API раньше отдавал тысячи declined — DOM зависал, карточки казались пустыми.
-  paintList("offers", offersEl, (payload.offers || []).slice(0, 200), renderOffer, "Нет предложений");
-  try {
-    renderDialogs();
-  } catch (error) {
-    console.error(error);
-  }
 }
 
 function renderHead() {
@@ -185,33 +175,167 @@ function renderTruck(truck) {
   return item;
 }
 
-function renderTrip(trip) {
-  let note = "";
-  if (trip.empty || trip.status === "to_pickup") note = "порожний";
-  else if (trip.status === "loading") note = "ожидание";
-  else if (trip.status === "unloading") note = "выгрузка";
-  else if (trip.status === "delivered") note = "доставлен";
-  const route = `${cityName(trip.origin)}→${cityName(trip.dest)}`;
-  const pair = pairPhrase(trip);
-  const tail = [trip.cargo_id, note, pair].filter(Boolean).join(" · ");
-  return entityListLink(
-    "trip",
-    trip.cargo_id,
-    `linkish trip-row${note ? ` trip-${trip.status || "ex"}` : ""}`,
-    `${trip.truck_id} ${route} · ${tail}`,
-    () => openTrip(trip.cargo_id, { getIds: companyTripCargoIds }),
-  );
+const TRIP_NOTE = { to_pickup: "порожний", loading: "ожидание", in_transit: "в пути", unloading: "выгрузка", delivered: "доставлен" };
+
+/** Рейсы и сделки одним списком: строка на груз. Сначала рейсы в работе, затем сделки (свежие сверху), затем чужие рейсы видимых грузов. */
+function tripDealRows() {
+  const trips = payload.trips || [];
+  const deals = payload.deals || [];
+  const tripBy = new Map(trips.map((trip) => [trip.cargo_id, trip]));
+  const dealBy = new Map(deals.map((deal) => [deal.cargo_id, deal]));
+  const rows = [];
+  const seen = new Set();
+  const push = (cargoId) => {
+    if (seen.has(cargoId)) return;
+    seen.add(cargoId);
+    rows.push({ cargo_id: cargoId, trip: tripBy.get(cargoId) || null, deal: dealBy.get(cargoId) || null });
+  };
+  for (const trip of trips) if (trip.phase !== "completed") push(trip.cargo_id);
+  for (const deal of deals) push(deal.cargo_id);
+  for (const trip of trips) push(trip.cargo_id);
+  return rows.slice(0, 200);
 }
 
-function renderCargo(cargo) {
+/** Грузы и актуальные предложения одним списком: живые по времени актуализации, закрытые грузы — в конце. */
+function cargoOfferRows() {
+  const direct = (payload.cargos || []).map((cargo) => ({ source: "direct", cargo_id: cargo.id, updated_at: cargo.updated_at, cargo }));
+  const offers = (payload.offers || []).map((offer) => ({ source: "offer", cargo_id: offer.cargo_id, updated_at: offer.updated_at, offer }));
+  const closed = (row) => row.source === "direct" && (row.cargo.state === "delivered" || row.cargo.state === "expired");
+  const live = [...offers, ...direct.filter((row) => !closed(row))];
+  live.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+  return [...live, ...direct.filter(closed)].slice(0, 200);
+}
+
+function span(className, text) {
+  const node = document.createElement("span");
+  node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function rowLine(className, ...parts) {
+  const line = document.createElement("div");
+  line.className = className;
+  line.append(...parts.filter(Boolean));
+  return line;
+}
+
+function entityLink(kind, id, className, text, onOpen) {
+  const link = document.createElement("a");
+  link.href = entityHref(kind, id);
+  link.className = className;
+  link.dataset.key = `${kind}:${id}`;
+  link.textContent = text;
+  link.addEventListener("click", (event) => {
+    if (!samePageEntityClick(event)) return;
+    event.preventDefault();
+    onOpen();
+  });
+  return link;
+}
+
+function dialogLink(id, getIds) {
+  return entityLink("dialog", id, "linkish row-dialog", "диалог", () => openThread(id, { getIds }));
+}
+
+function dealDialogIds() {
+  return uniqueIds(tripDealRows().map((row) => row.deal && row.deal.dialog_id).filter(Boolean));
+}
+
+function offerDialogIds() {
+  return uniqueIds(((payload && payload.offers) || []).map((offer) => offer.conversation_id).filter(Boolean));
+}
+
+function partiesText(row) {
+  const kind = row.kind;
+  if (!kind) return "";
+  if (kind === "own_fleet") return `свой парк ${row.carrier_id}`;
+  return `${label(kind)} ${row.customer_id} → ${row.carrier_id}`;
+}
+
+function renderTripDeal(row) {
+  const { trip, deal } = row;
+  const item = document.createElement("li");
+  const src = trip || deal;
+  const status = trip ? trip.status : deal.cargo_state === "expired" ? "expired" : "planned";
+  const note = trip
+    ? (trip.empty ? "порожний" : TRIP_NOTE[trip.status] || "")
+    : status === "expired" ? "снят" : deal.cargo_state === "delivered" ? "доставлен" : "назначен";
+  const route = `${cityName(src.origin)} → ${cityName(src.dest)}`;
+  const tripClass = trip ? `trip-${note ? trip.status || "ex" : "in_transit"}` : deal.cargo_state === "delivered" ? "trip-delivered" : `trip-${status}`;
+  const title = trip
+    ? entityLink("trip", row.cargo_id, `linkish trip-row row-title ${tripClass}`, route, () => openTrip(row.cargo_id, { getIds: companyTripCargoIds }))
+    : entityLink("cargo", row.cargo_id, `linkish trip-row row-title ${tripClass}`, route, () => openCargo(row.cargo_id, { getIds: companyCargoIds }));
+  item.append(rowLine("row-main", title, note ? span(`row-tag ${tripClass}`, note) : null));
+  const truck = (trip && trip.truck_id) || (deal && deal.truck_id);
+  const pair = pairPhrase(deal || trip);
+  const facts = [row.cargo_id, truck, partiesText(deal || trip), deal ? deal.id : "без сделки компании", pair].filter(Boolean).join(" · ");
+  item.append(rowLine("row-sub", span("", facts), deal && deal.dialog_id ? dialogLink(deal.dialog_id, dealDialogIds) : null));
+  if (deal && deal.profit_rub != null) {
+    const costName = deal.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
+    const moneyLine = rowLine(
+      "row-money",
+      span("", `выручка ${money(deal.revenue_rub)} ₽`),
+      span("", `${costName} ${money(deal.cost_rub)} ₽`),
+      span(deal.profit_rub < 0 ? "is-neg" : "is-pos", `прибыль ${money(deal.profit_rub)} ₽`),
+      span("row-muted", label(deal.status)),
+    );
+    item.append(moneyLine);
+  }
+  return item;
+}
+
+function tonsText(row) {
+  const bits = [];
+  if (row.weight_t != null) bits.push(`${Number(row.weight_t).toLocaleString("ru-RU")} т`);
+  if (row.volume_m3 != null) bits.push(`${Number(row.volume_m3).toLocaleString("ru-RU")} м³`);
+  return bits.join(" · ");
+}
+
+function offerRateText(offer) {
+  if (Number(offer.rate_rub) > 0) return `ставка ${money(offer.rate_rub)} ₽`;
+  if (offer.counter_rate_rub != null) return `ставка ТК ${money(offer.counter_rate_rub)} ₽`;
+  return "запрос ставки";
+}
+
+function renderCargoRow(row) {
+  const item = document.createElement("li");
+  const open = () => openCargo(row.cargo_id, { getIds: companyCargoIds });
+  if (row.source === "offer") {
+    const offer = row.offer;
+    const mine = offer.forwarder_id === companyId;
+    const route = `${cityName(offer.origin)} → ${cityName(offer.dest)}`;
+    item.append(
+      rowLine(
+        "row-main",
+        entityLink("cargo", row.cargo_id, "linkish cargo-row row-title cargo-searching", route, open),
+        span("row-rate", offerRateText(offer)),
+        span("row-tag is-offer", mine ? `предложение для ${offer.carrier_id}` : `предложение ${offer.forwarder_id}`),
+      ),
+    );
+    const facts = [row.cargo_id, tonsText(offer), offer.state_label || label(offer.state), offer.truck_id, `актуализировано ${when(offer.updated_at)}`]
+      .filter(Boolean)
+      .join(" · ");
+    item.append(rowLine("row-sub", span("", facts), offer.conversation_id ? dialogLink(offer.conversation_id, offerDialogIds) : null));
+    return item;
+  }
+  const cargo = row.cargo;
   const stateKey = cargo.state || "new";
-  return entityListLink(
-    "cargo",
-    cargo.id,
-    `linkish cargo-row cargo-${stateKey}`,
-    `${cargo.id} ${cityName(cargo.origin)}→${cityName(cargo.dest)} · ${money(cargo.price_rub)} ₽`,
-    () => openCargo(cargo.id, { getIds: companyCargoIds }),
+  const route = `${cityName(cargo.origin)} → ${cityName(cargo.dest)}`;
+  const origin = cargo.shared ? "прямой · общий лот" : "прямой";
+  item.append(
+    rowLine(
+      "row-main",
+      entityLink("cargo", row.cargo_id, `linkish cargo-row row-title cargo-${stateKey}`, route, open),
+      span("row-rate", cargo.price_rub == null ? "без ставки" : `ставка ${money(cargo.price_rub)} ₽`),
+      span("row-tag is-direct", origin),
+    ),
   );
+  const facts = [row.cargo_id, tonsText(cargo), cargo.carrier_id ? `везёт ${cargo.carrier_id}` : "", `актуализировано ${when(cargo.updated_at)}`]
+    .filter(Boolean)
+    .join(" · ");
+  item.append(rowLine("row-sub", span("", facts)));
+  return item;
 }
 
 function renderMoney() {
@@ -239,19 +363,6 @@ function renderMoneyRow(row) {
   return item;
 }
 
-function renderDeal(deal) {
-  const item = document.createElement("li");
-  const status = label(deal.status);
-  const costName = deal.cost_kind === "carrier_rate" ? "ставка ТК" : "себестоимость";
-  const profit =
-    deal.profit_rub == null
-      ? ""
-      : ` · выручка ${money(deal.revenue_rub)} / ${costName} ${money(deal.cost_rub)} / прибыль ${money(deal.profit_rub)} ₽ (${status})`;
-  const pair = pairPhrase(deal);
-  item.textContent = `${deal.id} · ${label(deal.kind)} · ${deal.truck_id} · ${deal.cargo_id}${pair ? ` · ${pair}` : ""}${profit}`;
-  return item;
-}
-
 function renderRating(row) {
   const item = document.createElement("li");
   const score = Number(row.score).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
@@ -261,13 +372,6 @@ function renderRating(row) {
     ` · готов ${row.accepted}` +
     ` · отмен ${row.cancels}` +
     ` · доставок ${row.delivered ?? 0}`;
-  return item;
-}
-
-function renderOffer(offer) {
-  const item = document.createElement("li");
-  const reason = offer.reason ? ` · ${offer.reason_label || label(offer.reason)}` : "";
-  item.textContent = `${offer.id} · ${offer.state_label || label(offer.state)}${reason} · ${money(offer.rate_rub)} ₽ · ${offer.cargo_id}`;
   return item;
 }
 
@@ -283,87 +387,14 @@ function renderDailyCall() {
 }
 
 const renderSigs = new Map();
-function unchanged(key, value) {
-  const sig = JSON.stringify(value);
-  if (renderSigs.get(key) === sig) return true;
-  renderSigs.set(key, sig);
-  return false;
-}
-
-/** Пересборка уничтожает сфокусированную кнопку — возвращаем фокус на ту же строку. */
-function replaceRows(list, items) {
-  const active = document.activeElement;
-  const key = active && list.contains(active) ? active.dataset.key : undefined;
-  list.replaceChildren(...items);
-  if (key === undefined) return;
-  const same = [...list.querySelectorAll("button, a")].find((node) => node.dataset.key === key);
-  if (same) same.focus();
-}
-
-function rowButton(key, text, onOpen) {
-  const item = document.createElement("li");
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "linkish row-btn";
-  button.dataset.key = String(key);
-  button.textContent = text;
-  button.addEventListener("click", onOpen);
-  item.append(button);
-  return item;
-}
-
-function rowLink(key, href, text, onOpen) {
-  const item = document.createElement("li");
-  const link = document.createElement("a");
-  link.href = href;
-  link.className = "linkish row-btn";
-  link.dataset.key = String(key);
-  link.textContent = text;
-  link.addEventListener("click", (event) => {
-    if (!samePageEntityClick(event)) return;
-    event.preventDefault();
-    onOpen();
-  });
-  item.append(link);
-  return item;
-}
-
-function entityListLink(kind, id, className, text, onOpen) {
-  const item = document.createElement("li");
-  const link = document.createElement("a");
-  link.href = entityHref(kind, id);
-  link.className = className;
-  link.dataset.key = id;
-  link.textContent = text;
-  link.addEventListener("click", (event) => {
-    if (!samePageEntityClick(event)) return;
-    event.preventDefault();
-    onOpen();
-  });
-  item.append(link);
-  return item;
-}
 
 function companyTripCargoIds() {
   return uniqueIds(((payload && payload.trips) || []).map((trip) => trip.cargo_id));
 }
 
 function companyCargoIds() {
-  return uniqueIds(((payload && payload.cargos) || []).map((cargo) => cargo.id));
-}
-
-function renderDialogs() {
-  if (unchanged("dialogs", payload.dialogs)) return;
-  replaceRows(
-    dialogsEl,
-    payload.dialogs.map((row) => rowLink(
-      row.id,
-      entityHref("dialog", row.id),
-      `${when(row.sim_at)} ${row.forwarder_id}–${row.carrier_id} · ${row.cargo_id} · ${row.status} · ${row.delivery}`,
-      () => openThread(row.id, { getIds: () => payload.dialogs.map((item) => item.id) }),
-    )),
-  );
-  if (typeof threadPager !== "undefined" && typeof threadDialog !== "undefined" && threadDialog.open) threadPager.sync();
+  if (!payload) return [];
+  return uniqueIds(cargoOfferRows().map((row) => row.cargo_id));
 }
 
 function openEvent(row, getRows) {

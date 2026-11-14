@@ -155,42 +155,40 @@ function rowsScenario() {
 }
 
 function companyRowsScenario() {
-  run("const renderSigs = new Map();");
   run("const entityHref = (kind, id) => `/?${kind}=${encodeURIComponent(id)}`;");
   run("const samePageEntityClick = () => true;");
-  sandbox.payload = {
-    dialogs: [
-      { id: "K-1", sim_at: "10:00", forwarder_id: "Эксп1", carrier_id: "ТК1", cargo_id: "C-1", status: "закрыт", delivery: "доставлено" },
-      { id: "K-2", sim_at: "09:50", forwarder_id: "Эксп2", carrier_id: "ТК1", cargo_id: "C-2", status: "открыт", delivery: "в работе" },
-    ],
-  };
-  for (const name of ["unchanged", "replaceRows", "rowButton", "rowLink", "renderDialogs"]) run(grab(name));
-  run("renderDialogs();");
-  const items = sandbox.dialogsEl.children;
-  const dialogLink = items[0].children[0];
-  items[1].children[0].keydown("Enter");
-  dialogLink.keydown("Enter");
-  const kept = sandbox.dialogsEl.children[0];
-  run("renderDialogs();");
-  const rebuilt = sandbox.dialogsEl.children[0] !== kept;
-  const target = sandbox.dialogsEl.children[1].children[0];
-  target.focus();
-  sandbox.payload = {
-    dialogs: [
-      { id: "K-3", sim_at: "10:05", forwarder_id: "Эксп1", carrier_id: "ТК2", cargo_id: "C-3", status: "закрыт", delivery: "доставлено" },
-      ...sandbox.payload.dialogs,
-    ],
-  };
-  run("renderDialogs();");
-  const focused = document.activeElement;
+  run("const companyId = 'ТК1'; const cityName = (code) => code; const money = (value) => String(value);");
+  run("const label = (value) => String(value); const openCargo = (id) => calls.push(['cargo', id]);");
+  run("const companyCargoIds = () => []; const offerDialogIds = () => [];");
+  for (const name of ["span", "rowLine", "entityLink", "dialogLink", "tonsText", "offerRateText", "renderCargoRow"]) run(grab(name));
+  sandbox.rows = [
+    {
+      source: "offer",
+      cargo_id: "C-1",
+      offer: {
+        cargo_id: "C-1", forwarder_id: "Эксп1", carrier_id: "ТК1", state: "ready", state_label: "готов",
+        rate_rub: 120000, origin: "msk", dest: "kzn", weight_t: 20, volume_m3: 82,
+        updated_at: "10:00", conversation_id: "K-1",
+      },
+    },
+    {
+      source: "direct",
+      cargo_id: "C-2",
+      cargo: { id: "C-2", origin: "kzn", dest: "msk", state: "searching", price_rub: 90000, weight_t: 20, volume_m3: 82, updated_at: "09:50", shared: false },
+    },
+  ];
+  const items = run("rows.map(renderCargoRow)");
+  const flat = (node) => [node, ...(node.children || []).flatMap(flat)];
+  const links = (item) => flat(item).filter((node) => node.tag === "a");
+  const [cargoLink, dialog] = links(items[0]);
+  dialog.keydown("Enter");
+  cargoLink.keydown("Enter");
   return {
-    dialogButtons: items.map((li) => li.children.map((child) => [child.tag, child.href || child.type])),
+    offerLinks: links(items[0]).map((node) => [node.tag, node.href]),
+    directLinks: links(items[1]).map((node) => [node.tag, node.href]),
     calls,
-    dialogText: dialogLink.text,
-    dialogHref: dialogLink.href,
-    rebuilt,
-    focusKept: focused !== target && focused.tag === "a" && focused.dataset.key === "K-2" && focused.text.includes("Эксп2"),
-    focusInList: sandbox.dialogsEl.contains(focused),
+    offerText: items[0].text,
+    directText: items[1].text,
   };
 }
 
@@ -349,15 +347,20 @@ def test_journal_and_dialog_rows_are_buttons_that_keep_focus(tmp_path):
     assert result["focusInList"] is True
 
 
-def test_company_dialog_rows_are_buttons(tmp_path):
+def test_company_cargo_rows_show_source_and_dialog_link(tmp_path):
+    """Груз и предложение в одном списке: видно, прямой он или от экспедитора; у предложения ссылка на диалог."""
     result = _run(tmp_path, "company-rows", "company.js")
-    assert result["dialogButtons"] == [[["a", "/?dialog=K-1"]], [["a", "/?dialog=K-2"]]]
-    assert result["calls"] == [["thread", "K-2"], ["thread", "K-1"]]
-    assert result["dialogHref"] == "/?dialog=K-1"
-    assert "Эксп1–ТК1 · C-1" in result["dialogText"]
-    assert result["rebuilt"] is False
-    assert result["focusKept"] is True
-    assert result["focusInList"] is True
+    assert result["offerLinks"] == [["a", "/?cargo=C-1"], ["a", "/?dialog=K-1"]]
+    assert result["directLinks"] == [["a", "/?cargo=C-2"]]
+    assert result["calls"] == [["thread", "K-1"], ["cargo", "C-1"]]
+    assert "msk → kzn" in result["offerText"]
+    assert "ставка 120000 ₽" in result["offerText"]
+    assert "предложение Эксп1" in result["offerText"]
+    assert "20 т · 82 м³" in result["offerText"]
+    assert "актуализировано 10:00" in result["offerText"]
+    assert "O-" not in result["offerText"]
+    assert "прямой" in result["directText"] and "предложение" not in result["directText"]
+    assert "ставка 90000 ₽" in result["directText"]
 
 
 def test_company_offline_banner_follows_connection(tmp_path):

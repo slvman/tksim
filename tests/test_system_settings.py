@@ -227,7 +227,7 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert len(client.get("/api/events", params={"limit": 50}).json()) == 2
         company = client.get("/api/companies/ТК1").json()
         assert "events" not in company
-        assert "dialogs" in company
+        assert "dialogs" not in company and "deals" in company
         stored = json.loads(path.read_text(encoding="utf-8"))
         assert stored["movement"]["speed_kmh"] == 480
         assert stored["policy"]["start_trucks"] == "home"
