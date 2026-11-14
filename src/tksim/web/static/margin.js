@@ -1182,24 +1182,26 @@
     rateInput.value = state.roundRate.get(key);
     const r2 = Math.max(0, finite(rateInput.value, startPrice));
     const thr = c.tuning.round_trip_margin_pct;
-    let pairMin = M.minimumCombinedRate(r1, c2, c1, thr);
-    if (!M.roundPairAllowed(r1, pairMin, c1, c2, thr)) {
-      const covered = M.minimumRate(c2, 0);
-      if (M.roundPairAllowed(r1, covered, c1, c2, thr)) pairMin = covered;
-    }
+    const lift = carrier.second_leg_profit_lift_pct == null ? 20 : carrier.second_leg_profit_lift_pct;
+    const pairMin = M.minimumSecondLegRate(r1, c2, c1, thr, lift);
     const away = from === carrier.home ? 0 : c.away + 1;
     const m2 = M.truckMargin({ origin: from, dest: second, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
     const single = M.minimumRate(c2, m2.margin);
     const combined = ((r1 + r2 - c1 - c2) / (c1 + c2)) * 100;
     const mathClears = M.combinedMarginClears(r1, r2, c1, c2, thr);
-    const clears = M.roundPairAllowed(r1, r2, c1, c2, thr);
+    const covers = r2 + 1e-6 >= c2;
+    const without = r1 - c1;
+    const needProfit = without * (1 + lift / 100);
+    const roundProfit = r1 + r2 - c1 - c2;
+    const lifts = roundProfit + 1e-6 >= needProfit;
+    const clears = M.roundPairAllowed(r1, r2, c1, c2, thr, lift);
     $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}; машина уже в ${cityName(from)}, порожнего нет`;
 
     const host = $("#roundtrip");
     host.replaceChildren();
     const rows = [
       { name: "Себестоимость второго плеча", value: c2, color: C.cost },
-      { name: `Минимум в круге (пара > ${num(thr)} %)`, value: pairMin, color: C.carrier },
+      { name: `Минимум второго плеча (+${num(lift)} % к прибыли)`, value: pairMin, color: C.carrier },
       { name: "Порог одного рейса", value: single, color: C.carrier },
     ];
     const width = Math.max(420, host.clientWidth);
@@ -1237,9 +1239,14 @@
       html("b", {}, rub(r2)),
       ` − ${rub(c1)} − ${rub(c2)}) / ${rub(c1 + c2)} = `,
       html("b", {}, pct(combined, 2)),
-      clears ? ` > ${num(thr)} % — пара проходит.` : mathClears ? ` > ${num(thr)} %, но обратное плечо ниже своей себестоимости — пару не берём.` : ` — не больше ${num(thr)} %, пары нет.`
+      clears ? ` > ${num(thr)} % — пара проходит.` : mathClears && !covers ? ` > ${num(thr)} %, но обратное плечо ниже своей себестоимости — пару не берём.` : mathClears && covers && !lifts ? ` > ${num(thr)} % и плечо на себестоимости, но прибыль круга ${rub(roundProfit)} меньше ${rub(needProfit)} — пару не берём.` : ` — не больше ${num(thr)} %, пары нет.`
     );
-    if (mathClears && !clears) text.append(" Обратное плечо должно покрывать свою себестоимость. Исходящее может быть ниже.");
+    if (mathClears && !covers) text.append(" Обратное плечо должно покрывать свою себестоимость. Исходящее может быть ниже.");
+    if (mathClears && covers && !lifts) {
+      text.append(
+        ` К ${rub(without)} прибыли без второго плеча ${num(lift)} % — это ещё ${rub(needProfit - without)}: ставка не останавливается на себестоимости.`
+      );
+    }
     if (clears && r2 < single) text.append(` Одним рейсом второе плечо не прошло бы: порог ${rub(single)} (маржа машины ${pts(m2.margin)}).`);
   }
 

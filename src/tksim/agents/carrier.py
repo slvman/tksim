@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from tksim.agents.rules import (
+    SECOND_LEG_PROFIT_LIFT_PCT,
     away_tail,
     carrier_margin,
     collection_minutes,
@@ -19,6 +20,7 @@ from tksim.agents.rules import (
     leg_covers_cost,
     minimum_combined_rate,
     minimum_rate,
+    minimum_second_leg_rate,
     passes_margin,
     round_pair_allowed,
 )
@@ -946,7 +948,10 @@ class CarrierAgent:
         }
 
     def _best_round_choice(self, carrier_id: str, cargo: Cargo, direct_rate: int) -> dict[str, Any] | None:
-        """Плечо с наибольшей прибылью на км и ставка на этот груз, чтобы круг прошёл порог."""
+        """Плечо с наибольшей прибылью на км и ставка на этот груз, чтобы круг прошёл порог.
+
+        Если груз встаёт вторым, ставка поднимает прибыль круга не меньше чем на прибавку ТК.
+        """
         loaded = self.world._cost(cargo, carrier_id)
         if loaded is None:
             return None
@@ -991,7 +996,7 @@ class CarrierAgent:
         partner_offer_id: str | None,
     ) -> list[tuple[tuple[object, ...], dict[str, Any]]]:
         """Оба порядка на свободных машинах. Ключ: выше прибыль/км, затем ниже ставка."""
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(carrier_id)
         found: list[tuple[tuple[object, ...], dict[str, Any]]] = []
         now = self.world.engine.clock.now
         for truck in self.world._company_trucks(carrier_id):
@@ -1013,13 +1018,20 @@ class CarrierAgent:
                 if partner_first:
                     offer_plan, offer_cost = second, float(second_cost)
                     partner_plan, partner_cost = first, float(first_cost)
-                    rate2 = minimum_combined_rate(
-                        partner_rate, offer_cost, partner_cost, threshold_pct=threshold
+                    rate2 = minimum_second_leg_rate(
+                        partner_rate,
+                        offer_cost,
+                        partner_cost,
+                        threshold_pct=threshold,
+                        lift_pct=lift,
                     )
-                    if not leg_covers_cost(float(rate2), offer_cost):
-                        rate2 = minimum_rate(offer_cost, 0)
                     if not round_pair_allowed(
-                        partner_rate, float(rate2), partner_cost, offer_cost, threshold_pct=threshold
+                        partner_rate,
+                        float(rate2),
+                        partner_cost,
+                        offer_cost,
+                        threshold_pct=threshold,
+                        lift_pct=lift,
                     ):
                         continue
                 else:
@@ -1031,7 +1043,12 @@ class CarrierAgent:
                         partner_rate, offer_cost, partner_cost, threshold_pct=threshold
                     )
                     if not round_pair_allowed(
-                        float(rate2), partner_rate, offer_cost, partner_cost, threshold_pct=threshold
+                        float(rate2),
+                        partner_rate,
+                        offer_cost,
+                        partner_cost,
+                        threshold_pct=threshold,
+                        lift_pct=lift,
                     ):
                         continue
                 if partner_plan.loaded_km <= 0:
@@ -1053,8 +1070,8 @@ class CarrierAgent:
     def _booked_round_options(
         self, carrier_id: str, cargo: Cargo
     ) -> list[tuple[tuple[object, ...], dict[str, Any]]]:
-        """Уже взятый рейс — исходящее плечо. Новый груз за ним покрывает свою себестоимость."""
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        """Уже взятый рейс — исходящее плечо. Новый груз за ним поднимает прибыль круга на прибавку ТК."""
+        threshold, lift = self._pair_limits(carrier_id)
         now = self.world.engine.clock.now
         found: list[tuple[tuple[object, ...], dict[str, Any]]] = []
         for truck in self.world._company_trucks(carrier_id):
@@ -1080,13 +1097,20 @@ class CarrierAgent:
             if partner_cost is None or offer_cost is None or stored.loaded_km <= 0:
                 continue
             partner_rate = float(deal.carrier_rate_rub)
-            rate2 = minimum_combined_rate(
-                partner_rate, float(offer_cost), float(partner_cost), threshold_pct=threshold
+            rate2 = minimum_second_leg_rate(
+                partner_rate,
+                float(offer_cost),
+                float(partner_cost),
+                threshold_pct=threshold,
+                lift_pct=lift,
             )
-            if not leg_covers_cost(float(rate2), float(offer_cost)):
-                rate2 = minimum_rate(float(offer_cost), 0)
             if not round_pair_allowed(
-                partner_rate, float(rate2), float(partner_cost), float(offer_cost), threshold_pct=threshold
+                partner_rate,
+                float(rate2),
+                float(partner_cost),
+                float(offer_cost),
+                threshold_pct=threshold,
+                lift_pct=lift,
             ):
                 continue
             profit_per_km = (partner_rate - float(partner_cost)) / stored.loaded_km
@@ -1326,7 +1350,7 @@ class CarrierAgent:
         partner_rate = self._complement_rate(offer, partner)
         if partner_rate is None:
             return None
-        threshold = self.world._company(offer.carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(offer.carrier_id)
         best_key: tuple[object, ...] | None = None
         best: tuple[TripPlan, TripPlan, bool, float] | None = None
         now = self.world.engine.clock.now
@@ -1350,12 +1374,22 @@ class CarrierAgent:
                     continue
                 if partner_first:
                     ok = round_pair_allowed(
-                        partner_rate, offer.rate_rub, float(first_cost), float(second_cost), threshold_pct=threshold
+                        partner_rate,
+                        offer.rate_rub,
+                        float(first_cost),
+                        float(second_cost),
+                        threshold_pct=threshold,
+                        lift_pct=lift,
                     )
                     offer_plan, partner_plan = second, first
                 else:
                     ok = round_pair_allowed(
-                        offer.rate_rub, partner_rate, float(first_cost), float(second_cost), threshold_pct=threshold
+                        offer.rate_rub,
+                        partner_rate,
+                        float(first_cost),
+                        float(second_cost),
+                        threshold_pct=threshold,
+                        lift_pct=lift,
                     )
                     offer_plan, partner_plan = first, second
                 if not ok:
@@ -1433,6 +1467,12 @@ class CarrierAgent:
             self.world.forwarder.announce_closed(partner_offer, partner_plan)
         return offer_plan
 
+    def _pair_limits(self, carrier_id: str) -> tuple[float, float]:
+        """Порог общей маржи круга и прибавка прибыли второго плеча, в процентах."""
+        company = self.world._company(carrier_id)
+        lift = company.second_leg_profit_lift_pct
+        return company.tuning.round_trip_margin_pct, SECOND_LEG_PROFIT_LIFT_PCT if lift is None else float(lift)
+
     def _travel_pair_allowed(
         self,
         new_rate: float,
@@ -1442,16 +1482,20 @@ class CarrierAgent:
         *,
         booked: bool,
         threshold: float,
+        lift: float,
     ) -> bool:
         """Порядок — ход машины. Уже взятый рейс исходящий, новый груз — обратный.
 
         Свободная машина сначала везёт новый груз: он может быть ниже себестоимости.
+        Обратное плечо поднимает прибыль круга на ``lift`` процентов.
         """
         if booked:
             return round_pair_allowed(
-                partner_rate, new_rate, partner_cost, new_cost, threshold_pct=threshold
+                partner_rate, new_rate, partner_cost, new_cost, threshold_pct=threshold, lift_pct=lift
             )
-        return round_pair_allowed(new_rate, partner_rate, new_cost, partner_cost, threshold_pct=threshold)
+        return round_pair_allowed(
+            new_rate, partner_rate, new_cost, partner_cost, threshold_pct=threshold, lift_pct=lift
+        )
 
     def _either_order_allowed(
         self,
@@ -1461,6 +1505,7 @@ class CarrierAgent:
         partner_cost: float,
         *,
         threshold: float,
+        lift: float,
     ) -> bool:
         """Грубый отсев до плана: какое плечо первое, ещё неизвестно.
 
@@ -1468,9 +1513,9 @@ class CarrierAgent:
         не проходит без него, с ним тоже не пройдёт.
         """
         return self._travel_pair_allowed(
-            new_rate, new_cost, partner_rate, partner_cost, booked=False, threshold=threshold
+            new_rate, new_cost, partner_rate, partner_cost, booked=False, threshold=threshold, lift=lift
         ) or self._travel_pair_allowed(
-            partner_rate, partner_cost, new_rate, new_cost, booked=False, threshold=threshold
+            partner_rate, partner_cost, new_rate, new_cost, booked=False, threshold=threshold, lift=lift
         )
 
     def _round_pair(
@@ -1484,16 +1529,16 @@ class CarrierAgent:
         """Ставка ниже порога машины, но пара с другим рейсом этой машины строго выше порога компании.
 
         Исходящее плечо может быть ниже себестоимости. Обратное — нет: плюсовый рейс
-        убыточным следующим плечом не дополняется.
+        убыточным следующим плечом не дополняется, и без прибавки прибыли круга тоже.
         Сначала деньги, потом план: неуспевающий по марже партнёр не требует расчёта рейса.
         """
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
         if cost is None:
             return False
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(carrier_id)
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
             if not self._travel_pair_allowed(
-                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold
+                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold, lift=lift
             ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
@@ -1523,10 +1568,10 @@ class CarrierAgent:
         )
         if passes_margin(rate, cost, margin):
             return None
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(carrier_id)
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
             if not self._travel_pair_allowed(
-                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold
+                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold, lift=lift
             ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
@@ -2009,7 +2054,7 @@ class CarrierAgent:
         best_key: tuple[object, ...] | None = None
         best: _RoundInquiry | None = None
         loaded_new = self.world._cost(cargo, carrier_id)
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(carrier_id)
         for cargo_id in sorted(self.memory.get(carrier_id, {})):
             if cargo_id == cargo.cargo_id or cargo_id in self.world.deals:
                 continue
@@ -2040,7 +2085,7 @@ class CarrierAgent:
             if loaded_new is None or loaded_partner is None:
                 continue
             if not self._either_order_allowed(
-                rate, loaded_new, partner_rate, loaded_partner, threshold=threshold
+                rate, loaded_new, partner_rate, loaded_partner, threshold=threshold, lift=lift
             ):
                 continue
             for truck in self.world._company_trucks(carrier_id):
@@ -2056,6 +2101,7 @@ class CarrierAgent:
                         loaded_new=loaded_new,
                         loaded_partner=loaded_partner,
                         threshold=threshold,
+                        lift=lift,
                     ):
                         continue
                     planned = self._plan_memory_pair(
@@ -2119,6 +2165,7 @@ class CarrierAgent:
         loaded_new: int,
         loaded_partner: int,
         threshold: float,
+        lift: float,
     ) -> bool:
         """Грубая маржа до плана: порожний от города освобождения и от выгрузки первого плеча.
 
@@ -2141,6 +2188,7 @@ class CarrierAgent:
             first_loaded + first_empty,
             second_loaded + second_empty,
             threshold_pct=threshold,
+            lift_pct=lift,
         )
 
     def _deadhead_km(self, origin: str, dest: str) -> int:
@@ -2176,8 +2224,10 @@ class CarrierAgent:
         second_cost = self.world._trip_cost(second_cargo, carrier_id, second.deadhead_km)
         if first_cost is None or second_cost is None:
             return None
-        threshold = self.world._company(carrier_id).tuning.round_trip_margin_pct
-        if not round_pair_allowed(first_rate, second_rate, first_cost, second_cost, threshold_pct=threshold):
+        threshold, lift = self._pair_limits(carrier_id)
+        if not round_pair_allowed(
+            first_rate, second_rate, first_cost, second_cost, threshold_pct=threshold, lift_pct=lift
+        ):
             return None
         return first, second
 
@@ -2339,9 +2389,9 @@ class CarrierAgent:
         loaded_partner = self.world._cost(memory_cargo, inquiry.carrier_id)
         if loaded_new is None or loaded_partner is None:
             return []
-        threshold = self.world._company(inquiry.carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(inquiry.carrier_id)
         if not self._either_order_allowed(
-            inquiry.new_rate, loaded_new, memory_rate, loaded_partner, threshold=threshold
+            inquiry.new_rate, loaded_new, memory_rate, loaded_partner, threshold=threshold, lift=lift
         ):
             return []
         found: list[tuple[tuple[object, ...], _RoundInquiry]] = []
@@ -2360,6 +2410,7 @@ class CarrierAgent:
                     loaded_new=loaded_new,
                     loaded_partner=loaded_partner,
                     threshold=threshold,
+                    lift=lift,
                 ):
                     continue
                 planned = self._plan_memory_pair(
@@ -2703,7 +2754,7 @@ class CarrierAgent:
         if other_plan is None or other_cost is None:
             return None
         best = other.rate_rub - other_cost
-        threshold = self.world._company(other.carrier_id).tuning.round_trip_margin_pct
+        threshold, lift = self._pair_limits(other.carrier_id)
         for partner_rate, partner_cost, _partner, booked in self._partner_quotes(
             other.carrier_id, other_cargo, other_plan
         ):
@@ -2714,6 +2765,7 @@ class CarrierAgent:
                 partner_cost,
                 booked=booked,
                 threshold=threshold,
+                lift=lift,
             ):
                 continue
             best = max(best, other.rate_rub + partner_rate - other_cost - partner_cost)

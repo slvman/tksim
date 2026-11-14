@@ -117,6 +117,8 @@ class Company:
     policy: Policy
     fixed_cost_rub_per_month: int = 0
     fleet_size: int = 0
+    # На сколько процентов второе плечо обязано поднять прибыль круга. У экспедитора нет.
+    second_leg_profit_lift_pct: float | None = None
     tuning: CarrierTuning = field(default_factory=CarrierTuning)
     # Схема ответа экспедитору (запрос ставки, ставка, сделка) и числа формулы маржи. None — встроенная схема.
     algorithm: Algorithm | None = None
@@ -452,13 +454,23 @@ def _companies(
             empty_cost_rub_per_km = _non_negative_float(
                 row["empty_cost_rub_per_km"], f"{company_id}.empty_cost_rub_per_km"
             )
+            # Старый сценарий без поля: те же 20 %, что настройка ТК по умолчанию.
+            if "second_leg_profit_lift_pct" in row:
+                second_leg_profit_lift_pct = _non_negative_float(
+                    row["second_leg_profit_lift_pct"], f"{company_id}.second_leg_profit_lift_pct"
+                )
+            else:
+                second_leg_profit_lift_pct = 20.0
         else:
             if "cost_rub_per_km" in row:
                 raise ScenarioError(f"{company_id} is a forwarder and has no cost_rub_per_km")
             if "empty_cost_rub_per_km" in row:
                 raise ScenarioError(f"{company_id} is a forwarder and has no empty_cost_rub_per_km")
+            if "second_leg_profit_lift_pct" in row:
+                raise ScenarioError(f"{company_id} is a forwarder and has no second_leg_profit_lift_pct")
             cost_rub_per_km = None
             empty_cost_rub_per_km = None
+            second_leg_profit_lift_pct = None
         fixed_cost = _non_negative_int(
             row.get("fixed_cost_rub_per_month", 0),
             f"{company_id}.fixed_cost_rub_per_month",
@@ -474,6 +486,7 @@ def _companies(
                 ati_id=str(row.get("ati_id") or ""),
                 cost_rub_per_km=cost_rub_per_km,
                 empty_cost_rub_per_km=empty_cost_rub_per_km,
+                second_leg_profit_lift_pct=second_leg_profit_lift_pct,
                 policy=policy,
                 fixed_cost_rub_per_month=fixed_cost,
                 fleet_size=per_carrier if kind == "carrier" else 0,

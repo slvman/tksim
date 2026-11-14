@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
-from tksim.agents.rules import combined_margin_clears, minimum_combined_rate, minimum_rate, round_pair_allowed
+from tksim.agents.rules import (
+    combined_margin_clears,
+    minimum_combined_rate,
+    minimum_rate,
+    minimum_second_leg_rate,
+    round_pair_allowed,
+)
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
@@ -64,10 +70,11 @@ def test_finished_non_home_trip_does_not_open_a_cheap_leg(engine: WorldEngine) -
 
 
 def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
-    """Уже прибыльный рейс не дополняется ставкой ниже себестоимости второго плеча.
+    """Уже прибыльный рейс не дополняется ставкой в себестоимость второго плеча.
 
     Исходящее плечо круга может быть ниже себестоимости. Обратное — нет.
-    Плечо, которое покрывает свою себестоимость и не дотягивает до порога машины, круг берёт.
+    Ставка в себестоимость прибыль круга не растит: нужно ещё 20 % прибыли первого плеча.
+    Плечо с этой прибавкой, даже ниже порога одной машины, круг берёт.
     """
     assert combined_margin_clears(7_001, 14_000, 10_000, 10_000)
     assert round_pair_allowed(7_001, 14_000, 10_000, 10_000)
@@ -89,14 +96,22 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     floor = minimum_combined_rate(back_rate, second, partner)
     assert floor < second
     assert not round_pair_allowed(back_rate, floor, partner, second)
-    assert round_pair_allowed(back_rate, second, partner, second)
+    assert partner < back_rate
+    lifted = minimum_second_leg_rate(back_rate, second, partner)
+    assert lifted > second
+    assert not round_pair_allowed(back_rate, second, partner, second)
+    assert round_pair_allowed(back_rate, lifted, partner, second)
+    assert not round_pair_allowed(back_rate, lifted - 1, partner, second)
 
     assert sim._decide("ТК2", cargo, floor) == ("low_rate", None)
-    quote = sim._min_rate("ТК2", cargo)
-    assert quote is not None and quote >= second
+    assert sim._decide("ТК2", cargo, second) == ("low_rate", None)
     margin = sim.carrier._negotiated_margin("ТК2", cargo, engine.trucks[truck.truck_id])
-    assert second < minimum_rate(second, margin)
-    reason, plan = sim._decide("ТК2", cargo, second)
+    direct = minimum_rate(second, margin)
+    assert second < direct < lifted
+    detail = sim.carrier._min_rate_detail("ТК2", cargo)
+    assert detail is not None and detail["rate_rub"] == direct and detail["via_round"] is False
+    assert detail["margin_rub"] > 0
+    reason, plan = sim._decide("ТК2", cargo, lifted)
     assert reason is None and plan is not None and plan.truck_id == truck.truck_id and plan.deadhead_km == 0
 
     offer = Offer(
@@ -105,7 +120,7 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
         forwarder_id="Эксп1",
         carrier_id="ТК2",
         round=1,
-        rate_rub=second,
+        rate_rub=lifted,
         state="agreed",
         truck_id=truck.truck_id,
     )
@@ -113,7 +128,57 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     assert sim._on_deal_confirm("Эксп1", {"offer_id": offer.offer_id, "truck_id": truck.truck_id})
     assert cargo.cargo_id in sim.deals
     assert sim.deals[cargo.cargo_id].truck_id == truck.truck_id
-    assert sim.deals[cargo.cargo_id].carrier_rate_rub == second
+    assert sim.deals[cargo.cargo_id].carrier_rate_rub == lifted
+
+
+def test_second_leg_quote_names_the_lift_when_it_beats_the_direct_rate(engine: WorldEngine) -> None:
+    """Прибыль первого плеча скромная: круг дешевле прямой ставки, но уже не в ноль.
+
+    Прибавка 20 % от 4 000 ₽ — 800 ₽. Ставка второго плеча на 800 ₽ выше себестоимости.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    cargo = _cargo(now)
+    sim.add_cargo(cargo)
+    back = _back(now, price=1)
+    sim.add_cargo(back)
+    truck = next(item for item in engine.trucks.values() if item.company_id == "ТК2")
+    plan = plan_trip(engine, truck, back)
+    assert plan is not None
+    partner = sim._trip_cost(back, "ТК2", plan.deadhead_km)
+    assert partner is not None
+    back_rate = float(partner + 4_000)
+    assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=back_rate, offer_id=None)
+    second = sim._trip_cost(cargo, "ТК2", 0)
+    assert second == 10_000
+    lifted = minimum_second_leg_rate(back_rate, second, partner)
+    direct = minimum_rate(second, sim.carrier._negotiated_margin("ТК2", cargo, engine.trucks[truck.truck_id]))
+    assert second < lifted < direct
+    assert lifted - second == 800
+    detail = sim.carrier._min_rate_detail("ТК2", cargo)
+    assert detail is not None
+    assert detail["rate_rub"] == lifted and detail["via_round"] is True
+    assert detail["margin_rub"] == 800
+    assert sim._decide("ТК2", cargo, second) == ("low_rate", None)
+    assert sim._decide("ТК2", cargo, lifted)[0] is None
+
+
+def test_second_leg_at_cost_does_not_count_as_a_round_when_the_first_leg_is_in_profit() -> None:
+    """Живой круг C-0003 + C-0010: ставка второго плеча в себестоимость прибыль круга не растит.
+
+    Прибыль без плеча 27 073 ₽, себестоимость второго 119 590 ₽, прибавка 20 %.
+    Ставка 125 005 ₽ даёт прибыль круга 32 488 ₽, на рубль ниже порога уже нет.
+    """
+    first_cost = 30_450
+    first_rate = first_cost + 27_073
+    second_cost = 119_590
+    assert not round_pair_allowed(first_rate, second_cost, first_cost, second_cost, threshold_pct=6, lift_pct=20)
+    rate = minimum_second_leg_rate(first_rate, second_cost, first_cost, threshold_pct=6, lift_pct=20)
+    assert rate == 125_005
+    without = first_rate - first_cost
+    assert without + (rate - second_cost) >= without * 1.2
+    assert without + (rate - 1 - second_cost) < without * 1.2
+    assert minimum_second_leg_rate(first_rate, second_cost, first_cost, threshold_pct=6, lift_pct=0) == second_cost
 
 
 def test_outbound_counter_can_sit_below_its_cost(engine: WorldEngine) -> None:

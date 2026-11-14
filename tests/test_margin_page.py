@@ -20,6 +20,7 @@ from tksim.agents.rules import (
     idle_relief,
     minimum_combined_rate,
     minimum_rate,
+    minimum_second_leg_rate,
     offer_rate,
     passes_margin,
     round_pair_allowed,
@@ -234,6 +235,7 @@ for (const [name, rows] of Object.entries(cases.calls)) {
       case "combinedMarginClears": return M.combinedMarginClears(...args);
       case "roundPairAllowed": return M.roundPairAllowed(...args);
       case "minimumCombinedRate": return M.minimumCombinedRate(...args);
+      case "minimumSecondLegRate": return M.minimumSecondLegRate(...args);
       case "startingMarginPct": return M.startingMarginPct({ desired: args[0], liftMax: args[1], spread: args[2], meanSpread: args[3], roll: args[4] });
       case "ladder": {
         const ladder = M.makeLadder(args[0], args[1]);
@@ -288,7 +290,28 @@ def test_js_formulas_match_rules(tmp_path):
         "passesMargin": [[r, c, m] for r in rates for c in costs for m in margins],
         "minimumRate": [[c, m] for c in costs for m in margins],
         "combinedMarginClears": [[ra, rb, ca, cb, t] for ra, rb in [(63960, 97774), (34780, 61691), (34780, 61690), (0, 0)] for ca, cb in [(32232, 59645), (61500, 61500), (0, 0)] for t in [5, 0, 7.5]],
-        "roundPairAllowed": [[ra, rb, ca, cb, t] for ra, rb, ca, cb, t in [(7001, 14000, 10000, 10000, 5), (10000, 14000, 10000, 10000, 5), (10500, 10500, 10000, 10000, 5), (10501, 10501, 10000, 10000, 5), (9000, 9000, 10000, 10000, -20)]],
+        "roundPairAllowed": [
+            [ra, rb, ca, cb, t]
+            for ra, rb, ca, cb, t in [
+                (7001, 14000, 10000, 10000, 5),
+                (10000, 14000, 10000, 10000, 5),
+                (10500, 10500, 10000, 10000, 5),
+                (10501, 10501, 10000, 10000, 5),
+                (9000, 9000, 10000, 10000, -20),
+            ]
+        ]
+        + [
+            [30000, 10000, 20000, 10000, 5, 20],
+            [30000, 12000, 20000, 10000, 5, 20],
+            [30000, 11999, 20000, 10000, 5, 20],
+            [30000, 10000, 20000, 10000, 5, 0],
+        ],
+        "minimumSecondLegRate": [
+            [57523, 119590, 30450, 6, 20],
+            [57523, 119590, 30450, 6, 0],
+            [7001, 10000, 10000, 5, 20],
+            [30000, 10000, 20000, 5, 20],
+        ],
         "minimumCombinedRate": [[pr, c, pc, t] for pr in [0, 34780, 63960, 500000] for c in [59645, 61500, 0] for pc in [32232, 61500] for t in [5, 0, 12.5]],
         "startingMarginPct": [[15, 20, s, ms, roll] for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)] for roll in [0, 0.37, 1]],
         "ladder": [[avg, step, list(range(0, 40, 3))] for avg, step in lanes],
@@ -314,7 +337,16 @@ def test_js_formulas_match_rules(tmp_path):
             combined_margin_clears(a, b, c, d, threshold_pct=t) for a, b, c, d, t in calls["combinedMarginClears"]
         ],
         "roundPairAllowed": [
-            round_pair_allowed(a, b, c, d, threshold_pct=t) for a, b, c, d, t in calls["roundPairAllowed"]
+            round_pair_allowed(a, b, c, d, threshold_pct=t)
+            if len(args) == 5
+            else round_pair_allowed(a, b, c, d, threshold_pct=t, lift_pct=lift)
+            for args in calls["roundPairAllowed"]
+            for a, b, c, d, t, *rest in [args]
+            for lift in [rest[0] if rest else None]
+        ],
+        "minimumSecondLegRate": [
+            minimum_second_leg_rate(first, second, partner, threshold_pct=t, lift_pct=lift)
+            for first, second, partner, t, lift in calls["minimumSecondLegRate"]
         ],
         "minimumCombinedRate": [
             minimum_combined_rate(a, b, c, threshold_pct=t) for a, b, c, t in calls["minimumCombinedRate"]

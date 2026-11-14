@@ -95,6 +95,7 @@ def _company(company: Company) -> dict[str, Any]:
         "home": company.home_city,
         "cost_rub_per_km": company.cost_rub_per_km,
         "empty_cost_rub_per_km": company.empty_cost_rub_per_km,
+        "second_leg_profit_lift_pct": company.second_leg_profit_lift_pct,
         "fixed_cost_rub_per_month": company.fixed_cost_rub_per_month,
         "policy": {
             "margin_pct": policy.margin_pct,

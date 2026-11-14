@@ -82,10 +82,32 @@
     return rate + 1e-6 >= cost;
   }
 
-  function roundPairAllowed(outboundRate, returnRate, outboundCost, returnCost, thresholdPct = 5.0) {
+  function secondLegLiftsProfit(firstRate, secondRate, firstCost, secondCost, liftPct = 20.0) {
+    const without = firstRate - firstCost;
+    const together = without + (secondRate - secondCost);
+    return together + 1e-6 >= without * (1 + liftPct / 100);
+  }
+
+  function roundPairAllowed(outboundRate, returnRate, outboundCost, returnCost, thresholdPct = 5.0, liftPct = 20.0) {
     // Исходящее плечо может быть ниже себестоимости. Обратное — нет.
+    // Прибыль круга ≥ прибыль без обратного плеча × (1 + прибавка/100).
     if (!legCoversCost(returnRate, returnCost)) return false;
+    if (!secondLegLiftsProfit(outboundRate, returnRate, outboundCost, returnCost, liftPct)) return false;
     return combinedMarginClears(outboundRate, returnRate, outboundCost, returnCost, thresholdPct);
+  }
+
+  function minimumSecondLegRate(firstRate, secondCost, firstCost, thresholdPct = 5.0, liftPct = 20.0) {
+    const floors = [
+      minimumRate(secondCost, 0),
+      minimumCombinedRate(firstRate, secondCost, firstCost, thresholdPct),
+    ];
+    const extra = (firstRate - firstCost) * (liftPct / 100);
+    if (extra > 0) floors.push(Math.max(0, Math.ceil(secondCost + extra - 1e-9)));
+    let candidate = Math.max(...floors);
+    const ok = (rate) => roundPairAllowed(firstRate, rate, firstCost, secondCost, thresholdPct, liftPct);
+    if (!ok(candidate)) candidate += 1;
+    while (candidate > 0 && ok(candidate - 1)) candidate -= 1;
+    return candidate;
   }
 
   function minimumCombinedRate(partnerRate, cost, partnerCost, thresholdPct = 5.0) {
@@ -393,6 +415,7 @@
     combinedMarginClears,
     roundPairAllowed,
     minimumCombinedRate,
+    minimumSecondLegRate,
     makeLadder,
     ladderPrice,
     loadedCost,

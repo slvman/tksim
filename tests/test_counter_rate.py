@@ -5,7 +5,13 @@ from datetime import timedelta
 import pytest
 
 from test_phase1_sim import _cargo, _offer
-from tksim.agents.rules import carrier_ask_too_high, minimum_combined_rate, minimum_rate, offer_rate
+from tksim.agents.rules import (
+    carrier_ask_too_high,
+    minimum_combined_rate,
+    minimum_rate,
+    minimum_second_leg_rate,
+    offer_rate,
+)
 from tksim.bus.envelope import parse
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -83,8 +89,9 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
     """Незавершённый рейс поднимает обычную маржу этой машины и одновременно открывает круг.
 
     До сделки все машины ТК2 стоят в Волгограде: к грузу из Москвы входит порожний подгон.
-    После рейса Казань → Москва эта машина забирает груз из Москвы без порожнего, и круг
-    с уже взятым плечом опускает её встречную до себестоимости, но не ниже. Остальные машины
+    После рейса Казань → Москва эта машина забирает груз из Москвы без порожнего.
+    Прибыль уже взятого плеча велика: прибавка 20 % поднимает круг выше прямой ставки,
+    поэтому встречная — прямая маржа этой машины, не себестоимость. Остальные машины
     порожний по-прежнему платят.
     """
     sim = WorldSim(engine, GapRateProvider(), seed=3)
@@ -113,13 +120,17 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
     loaded = sim._trip_cost(cargo, "ТК2", 0)
     partner = sim._trip_cost(back, "ТК2", plan.deadhead_km)
     circle = minimum_combined_rate(back_rate, loaded, partner)
+    lifted = minimum_second_leg_rate(back_rate, loaded, partner)
     solo = minimum_rate(loaded, 13)
-    assert circle < loaded < solo < before
-    assert sim._min_rate("ТК2", cargo) == loaded
+    assert circle < loaded < solo < lifted < before
+    detail = sim.carrier._min_rate_detail("ТК2", cargo)
+    assert detail is not None and detail["rate_rub"] == solo and detail["via_round"] is False
+    assert detail["margin_rub"] > 0
     plans = sim._ranked_plans("ТК2", cargo)
     assert sim._rate_plans("ТК2", cargo, circle, plans) == []
-    at_cost = sim._rate_plans("ТК2", cargo, loaded, plans)
-    assert [item.truck_id for item in at_cost] == [truck.truck_id]
+    assert sim._rate_plans("ТК2", cargo, loaded, plans) == []
+    at_lift = sim._rate_plans("ТК2", cargo, lifted, plans)
+    assert [item.truck_id for item in at_lift] == [truck.truck_id]
     assert truck.truck_id in [item.truck_id for item in sim._rate_plans("ТК2", cargo, solo, plans)]
     idle_plan = next(item for item in plans if item.truck_id != truck.truck_id)
     idle_rate = minimum_rate(sim._trip_cost(cargo, "ТК2", idle_plan.deadhead_km), 10)
