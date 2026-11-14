@@ -49,8 +49,12 @@ from typing import Any, cast
 #     Файл версии 1–5 получает ветку при чтении. «Да» ведёт туда, куда раньше вёл вход.
 VERSION = 6
 MAX_NODES = 120
+# Миграция версии 5 добавляет до двух блоков на каждый из трёх входов.
+# Файл, который уже умещался в MAX_NODES, после этого должен открываться.
+_LOAD_HEADROOM = 6
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
-NODE_ID = re.compile(r"[A-Za-z0-9_]{1,40}")
+_ID_LIMIT = 40
+NODE_ID = re.compile(rf"[A-Za-z0-9_]{{1,{_ID_LIMIT}}}")
 
 ASK = "ask"
 ARRIVAL = "arrival"
@@ -953,8 +957,8 @@ def _upgrade(raw_nodes: Any, raw_edges: Any) -> tuple[Any, Any]:
 def _parse_nodes(raw: Any) -> tuple[Node, ...]:
     if not isinstance(raw, list) or not raw:
         raise AlgorithmError("В схеме нет блоков")
-    if len(raw) > MAX_NODES:
-        raise AlgorithmError(f"Слишком много блоков: больше {MAX_NODES}")
+    if len(raw) > MAX_NODES + _LOAD_HEADROOM:
+        raise AlgorithmError(f"Слишком много блоков: больше {MAX_NODES + _LOAD_HEADROOM}")
     nodes: list[Node] = []
     seen: set[str] = set()
     for item in raw:
@@ -1463,8 +1467,9 @@ def upgrade_document(payload: Any) -> Any:
     они встают под блоками схемы. Версии 1–4 — перед отказом по «нет» у «Ставка не ниже „Готов от“?»
     проверка «Круг этого тика уже держит ставку?»: «да» закрывает пару сразу. Версии 1–5 — сразу
     после каждого входа экспедитора проверка «Груз ещё свободен?»: «нет» — отказ «нет машины»,
-    «да» — прежнее продолжение входа. Документ нынешней версии не меняется: если входа, встречной
-    или этой проверки в нём нет, их убрали намеренно.
+    «да» — прежнее продолжение входа. Встречная за отказом возвращается только файлам версии 1–2:
+    файл версии 5, где её сняли, при чтении получает только проверку груза. Документ нынешней
+    версии не меняется: если входа, встречной или этой проверки в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -1516,10 +1521,13 @@ def upgrade_document(payload: Any) -> Any:
     if version < 6:
         _splice_cargo_free(all_nodes, all_edges, taken)
 
-    wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
-    for item in list(all_nodes):
-        if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
-            _counter_chain(all_nodes, all_edges, item, taken)
+    # Со версии 3 встречная — блок схемы. Снятую намеренно не возвращаем: иначе чтение файла 5
+    # снова прикладывает «Готов от» к отказу, у которого выход пуст.
+    if version < 3:
+        wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
+        for item in list(all_nodes):
+            if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
+                _counter_chain(all_nodes, all_edges, item, taken)
     upgraded["nodes"] = all_nodes
     upgraded["edges"] = all_edges
     return upgraded
@@ -1664,10 +1672,13 @@ def _splice_cargo_free(nodes: list[Any], edges: list[Any], taken: set[str]) -> N
             for item in nodes
         )
 
-    def fresh(base: str) -> str:
+    def tagged(source: str, suffix: str) -> str:
+        """Суффикс входит в лимит id. Коллизия укорачивает основу, а не дописывает сверх 40."""
+        base = f"{source[: _ID_LIMIT - len(suffix)]}{suffix}"
         unique, index = base, 2
         while unique in taken:
-            unique = f"{base[:36]}_{index}"
+            extra = f"_{index}"
+            unique = f"{base[: _ID_LIMIT - len(extra)]}{extra}"
             index += 1
         taken.add(unique)
         return unique
@@ -1697,7 +1708,7 @@ def _splice_cargo_free(nodes: list[Any], edges: list[Any], taken: set[str]) -> N
             continue
         check_x, check_y = place(number(source.get("x")) + 280, number(source.get("y")))
         no_x, no_y = place(check_x + 280, check_y)
-        check_id, no_id = fresh(f"{source_id}_free"), fresh(f"{source_id}_taken")
+        check_id, no_id = tagged(source_id, "_free"), tagged(source_id, "_taken")
         check = {"id": check_id, "type": "cargo_free", "x": check_x, "y": check_y}
         refusal = {"id": no_id, "type": "decline", "x": no_x, "y": no_y, "params": {"reason": "no_truck"}}
         nodes.append(check)
