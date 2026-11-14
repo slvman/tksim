@@ -98,6 +98,8 @@ class LiveSession:
         self._world = threading.Lock()
         self._hold_box: _Hold | None = None
         self._daily_announced = False
+        # Выключатель модели живёт дольше прогона: «Сброс» его не возвращает.
+        self.model_enabled = True
         self.subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
         self.system = SystemSettings.from_scenario(load_scenario())
@@ -128,6 +130,7 @@ class LiveSession:
             ),
         )
         self.sim.during_daily_call = self._during_daily_call
+        self.sim.daily_enabled = self.model_enabled
         self.sim.scheme_applied = self._store_agent_scheme
         self.tick_seconds = scenario.tick_seconds
         self.journal: list[dict[str, Any]] = []
@@ -244,6 +247,7 @@ class LiveSession:
             payload["journal_query_limit"] = self.system.journal_query_limit
             payload["dialogs_seq"] = dialogs_seq(self.sim)
             payload["error"] = self.error
+            payload["model_enabled"] = self.model_enabled
             return payload
 
     def fail(self, exc: Exception) -> dict[str, Any]:
@@ -347,6 +351,20 @@ class LiveSession:
                 return
             self.engine.resume()
             self._append("clock", [], "Пуск", {"paused": False})
+
+    def set_model(self, enabled: bool) -> None:
+        """Включить или выключить вызов дневного агента. Идущий вызов дождётся конца: замок мира занят им."""
+        with self._exclusive():
+            if enabled == self.model_enabled:
+                return
+            self.model_enabled = enabled
+            self.sim.daily_enabled = enabled
+            self._append(
+                "clock",
+                [],
+                "Модель включена" if enabled else "Модель выключена: прогон без вызова модели",
+                {"model_enabled": enabled},
+            )
 
     def set_editing(self, held: bool) -> None:
         """Пауза на время несохранённой правки настроек. Снятие возвращает состояние до неё.
