@@ -320,9 +320,9 @@ class CarrierAgent:
     def _on_ask_price(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
         """Запрос цены без ставки экспедитора.
 
-        Груз уже забран или снят — отказ «нет машины», схема не начинается: экспедитор
-        ждёт ответ, и диалог нельзя оставлять пустым до конца дня. Иначе схема компании
-        от входа «Экспедитор запросил ставку». Встроенная цепочка: нет машины или она не
+        Схема компании от входа «Экспедитор запросил ставку». Первая проверка встроенной
+        схемы — «Груз ещё свободен?»: нет — отказ «нет машины». Ветку убрали — тот же отказ
+        до остальных блоков, диалог не молчит до конца дня. Дальше: нет машины или она не
         успевает — отказ; есть чужое плечо круга, которое стоит переспросить, — вопрос и
         ожидание ответа; иначе ТК называет меньшее из прямой ставки и круга.
         """
@@ -384,8 +384,8 @@ class CarrierAgent:
         self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
         self._remember(offer)
         if not self._cargo_free(cargo, self.world.deals):
-            self._decline(offer, "no_truck")
-            return True
+            # «Груз ещё свободен?» — первая проверка входа. Её нет — отказ здесь, не тишина.
+            return self._settle_priced(offer)
         # Схема «по умолчанию»: свой или общий груз этого тика уже держит ставку — пара
         # закрывается до отказа и до вопроса «ещё в силе?».
         if self._close_same_tick_by_scheme(offer, cargo):
@@ -398,14 +398,13 @@ class CarrierAgent:
         """Предложение идёт одним рейсом: схема компании от входа «Экспедитор назвал ставку».
 
         Вопрос по плечу уже закрыт. Груз за это время забрали или сняли, а ответа на ставку
-        ещё не было — отказ, не тишина до конца дня.
+        ещё не было — та же ветка «Груз ещё свободен?», не тишина до конца дня.
         """
         cargo = self.world.cargos.get(offer.cargo_id)
         if not self._cargo_free(cargo, self.world.deals):
-            if offer.state == "sent":
-                self._decline(offer, "no_truck")
-                return True
-            return False
+            if offer.state != "sent":
+                return False
+            return self._settle_priced(offer)
         if offer.state != "sent":
             return False
         return self._begin(offer, cargo)
@@ -449,6 +448,10 @@ class CarrierAgent:
         второе плечо. Его запоминает предложение, а план из расчёта ставки идёт в этот проход.
         """
         carrier_id = offer.carrier_id
+        if not self._cargo_free(cargo, self.world.deals):
+            if offer.state != "sent":
+                return False
+            return self._walk(_Flow(offer, cargo, ARRIVAL), "start")
         if self.world._cost(cargo, carrier_id) is None:
             self._decline(offer, "low_rate")
             return True
@@ -518,6 +521,8 @@ class CarrierAgent:
         offer = flow.offer
         carrier_id = offer.carrier_id
         kind = node.type
+        if kind == "cargo_free":
+            return self._cargo_free(flow.cargo, self.world.deals)
         if kind == "has_trucks":
             return bool(self.world._company_trucks(carrier_id))
         if kind == "on_time":
@@ -1130,10 +1135,34 @@ class CarrierAgent:
             "offer_plan": offer_plan,
         }
 
+    def _scheme_checks_cargo(self, carrier_id: str, entry: str) -> bool:
+        """Первый блок входа — «Груз ещё свободен?».
+
+        Входа в схеме компании нет — решает встроенная схема, у неё эта ветка есть.
+        """
+        algorithm = self.world._company(carrier_id).flow
+        node = algorithm.entry(entry)
+        if node is None:
+            algorithm = DEFAULT_ALGORITHM
+            node = algorithm.entry(entry)
+        if node is None:
+            return False
+        nxt = algorithm.follow(node, "next")
+        return nxt is not None and nxt.type == "cargo_free"
+
     def _settle_priced(self, offer: Offer) -> bool:
-        """Пройти схему компании: запрос цены — от входа «Экспедитор запросил ставку», опрос со ставкой — от «Экспедитор назвал ставку»."""
+        """Пройти схему компании: запрос цены — от входа «Экспедитор запросил ставку», опрос со ставкой — от «Экспедитор назвал ставку».
+
+        Груза нет или ветку «Груз ещё свободен?» убрали, а груз уже не взять — отказ
+        «нет машины», если ответа ещё не было. Ветка на схеме отвечает сама.
+        """
         cargo = self.world.cargos.get(offer.cargo_id)
+        entry = "price_request" if offer.ask_price else "start"
         if not self._cargo_free(cargo, self.world.deals):
+            if cargo is not None and self._scheme_checks_cargo(offer.carrier_id, entry) and offer.state == "sent":
+                if offer.ask_price:
+                    return self._walk(_Flow(offer, cargo, ASK), "price_request")
+                return self._begin(offer, cargo)
             if offer.state == "sent":
                 self._decline(offer, "no_truck")
                 return True
@@ -1660,8 +1689,7 @@ class CarrierAgent:
             cargo = self.world.cargos.get(offer.cargo_id)
             if not self._cargo_free(cargo, self.world.deals):
                 # Вопрос, из-за которого предложение ждало, уже закрыт. Ответа на ставку нет.
-                self._decline(offer, "no_truck")
-                changed = True
+                changed |= self._settle_priced(offer)
                 continue
             if self._ask_memory_pair(
                 carrier_id,
@@ -2640,8 +2668,10 @@ class CarrierAgent:
         """
         cargo = self.world.cargos.get(offer.cargo_id)
         if not self._cargo_free(cargo, self.world.deals):
-            # Предложение сделки уже прочитано. Пауза ради выгодного диалога сюда не входит:
-            # её блок стоит дальше и молчит, только пока груз ещё свободен.
+            if cargo is not None and self._scheme_checks_cargo(offer.carrier_id, "proposal"):
+                # Пауза ради выгодного диалога стоит дальше и молчит, только пока груз свободен.
+                return self._walk(_Flow(offer, cargo, DEAL, patient=patient), "proposal")
+            # Ветку «Груз ещё свободен?» убрали или груза уже нет. Пауза сюда не входит.
             self._decline(offer, "no_truck")
             return True
         if self.world._cost(cargo, offer.carrier_id) is None:
