@@ -1486,6 +1486,7 @@ function renderDialogs() {
     dialogsEl,
     rows.map((row) => {
       const at = row.sim_at ? when(row.sim_at) : "—";
+      // «сделка» только у has_deal: сделка этого диалога и этих сторон, как фильтр «Сделка».
       const deal = row.has_deal ? " · сделка" : "";
       return rowLink(
         String(row.id),
