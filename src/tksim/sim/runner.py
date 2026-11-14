@@ -104,6 +104,8 @@ class WorldSim:
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
         self.daily_agent = daily_agent
+        # Выключатель модели на главной: False — конец дня проходит без вызова, числа не меняются.
+        self.daily_enabled = True
         self.parameter_journal: list[ParameterDay] = []
         # Пока дневной агент ждёт сеть: {company_id, sim_date}. Снимок отдаёт это в браузер.
         self.daily_call: dict[str, str] | None = None
@@ -197,7 +199,7 @@ class WorldSim:
             # Симулированное время стоит на конце дня; новые параметры — после прыжка на утро.
             agent = self.daily_agent
             pending = None
-            if agent is not None and agent.is_due(moment, self.engine.clock.start):
+            if agent is not None and self.daily_enabled and agent.is_due(moment, self.engine.clock.start):
                 pending = agent.propose(self, moment)
             self.engine.advance_to(self._next_morning(moment))
             if pending is not None and agent is not None:

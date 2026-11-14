@@ -19,6 +19,8 @@ from tksim.agents.rules import INSTANT_MARGIN_EXTRA, minimum_rate
 from tksim.algorithm import (
     ASK,
     DEFAULT_ALGORITHM,
+    MAX_NODES,
+    NODE_ID,
     VERSION,
     AlgoParams,
     Algorithm,
@@ -339,6 +341,9 @@ def test_scheme_without_window_declines_instead_of_waiting(engine: WorldEngine) 
 def test_builtin_scheme_shows_the_counter_after_each_refusal() -> None:
     """За отказом «по ситуации» — проверка причины и встречная, за «низкой ставкой» — сразу встречная."""
     declines = [node for node in DEFAULT_ALGORITHM.nodes if node.type == "decline"]
+    taken = [node for node in declines if node.param("reason") == "no_truck"]
+    assert len(taken) == 3 and all(DEFAULT_ALGORITHM.follow(node, "next") is None for node in taken)
+    declines = [node for node in declines if node not in taken]
     assert len(declines) == 6
     for decline in declines:
         after = DEFAULT_ALGORITHM.follow(decline, "next")
@@ -416,6 +421,11 @@ def test_file_saved_before_the_counter_block_keeps_the_counter(engine: WorldEngi
     assert upgrade_document(upgraded) is upgraded
     algorithm = parse_algorithm(upgraded)
     for decline in (node for node in algorithm.nodes if node.type == "decline"):
+        # Отказ «нет машины» на занятый груз встречную не носит: выход пуст.
+        if decline.param("reason") == "no_truck":
+            assert not CarrierAgent._names_counter(algorithm, decline, "low_rate")
+            assert not CarrierAgent._names_counter(algorithm, decline, "no_truck")
+            continue
         assert CarrierAgent._names_counter(algorithm, decline, "low_rate"), decline.node_id
         assert not CarrierAgent._names_counter(algorithm, decline, "no_truck")
     # Новые блоки не ложатся на прежние.
@@ -708,12 +718,16 @@ def _asked(engine: WorldEngine, document: dict[str, Any] | None = None):
 def test_builtin_scheme_draws_the_price_request_chain() -> None:
     entry = DEFAULT_ALGORITHM.entry("price_request")
     assert entry is not None and entry.block.opens == ASK
-    chain = [entry]
-    for port in ("next", "yes", "no"):
+    free = DEFAULT_ALGORITHM.follow(entry, "next")
+    assert free is not None and free.type == "cargo_free"
+    taken = DEFAULT_ALGORITHM.follow(free, "no")
+    assert taken is not None and taken.type == "decline" and taken.param("reason") == "no_truck"
+    chain = [free]
+    for port in ("yes", "yes", "no"):
         step = DEFAULT_ALGORITHM.follow(chain[-1], port)
         assert step is not None
         chain.append(step)
-    assert [node.type for node in chain] == ["price_request", "on_time", "poll_round_leg", "quote"]
+    assert [node.type for node in chain] == ["cargo_free", "on_time", "poll_round_leg", "quote"]
     # Отдельной проверки «Машина свободна от своего груза?» нет: свободную машину ищет «Успевает к погрузке?».
     assert all(node.type != "not_held" for node in DEFAULT_ALGORITHM.nodes)
     waiting = DEFAULT_ALGORITHM.follow(chain[2], "yes")
@@ -739,8 +753,8 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    # Восемь блоков запроса ставки и тринадцать — диалога, который начинает ТК.
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 8 + 13 == len(upgraded["nodes"])
+    # Десять блоков запроса ставки и тринадцать — диалога, который начинает ТК.
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 13 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
@@ -878,6 +892,133 @@ def test_file_saved_before_the_carrier_dialog_gets_its_chains_once() -> None:
     removed = _without_initiative(default_document())
     assert upgrade_document(removed) is removed
     assert parse_algorithm(removed).entry("own_cargo") is None
+
+
+def _without_cargo_free(document: dict[str, Any]) -> dict[str, Any]:
+    """Схема, какой её сохраняли до ветки «Груз ещё свободен?»."""
+    free_ids = {node["id"] for node in document["nodes"] if node["type"] == "cargo_free"}
+    yes = {edge["from"]: edge["to"] for edge in document["edges"] if edge["from"] in free_ids and edge["port"] == "yes"}
+    no = {edge["to"] for edge in document["edges"] if edge["from"] in free_ids and edge["port"] == "no"}
+    for edge in document["edges"]:
+        if edge["to"] in free_ids and edge["port"] == "next":
+            edge["to"] = yes[edge["to"]]
+    gone = free_ids | no
+    document["nodes"] = [node for node in document["nodes"] if node["id"] not in gone]
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] not in gone and edge["to"] not in gone]
+    return document
+
+
+def test_saved_default_before_the_cargo_branch_gets_it() -> None:
+    """Схема «по умолчанию» версии 5 при чтении получает «Груз ещё свободен?» после трёх входов."""
+    old = _without_cargo_free(default_document())
+    old["version"] = 5
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    algorithm = parse_algorithm(upgraded)
+    expected = {
+        "price_request": "on_time",
+        "start": "covers_quote",
+        "proposal": "round_named",
+    }
+    for entry, yes_type in expected.items():
+        node = algorithm.entry(entry)
+        assert node is not None
+        check = algorithm.follow(node, "next")
+        assert check is not None and check.type == "cargo_free"
+        refused = algorithm.follow(check, "no")
+        carried = algorithm.follow(check, "yes")
+        assert refused is not None and refused.type == "decline" and refused.param("reason") == "no_truck"
+        assert carried is not None and carried.type == yes_type
+    assert upgrade_document(upgraded) is upgraded
+    spots = [(node.x, node.y) for node in algorithm.nodes]
+    assert all(
+        abs(ax - bx) >= 240 or abs(ay - by) >= 90
+        for index, (ax, ay) in enumerate(spots)
+        for bx, by in spots[index + 1 :]
+    )
+
+
+def test_version_five_long_entry_id_keeps_a_valid_taken_id() -> None:
+    """Id входа на 40 символов: суффикс `_taken` не вылезает за NODE_ID, даже если такой id уже занят."""
+    entry = "a" * 40
+    taken = f"{'a' * 34}_taken"
+    document = {
+        "version": 5,
+        "nodes": [
+            {"id": entry, "type": "start", "x": 0, "y": 0},
+            {"id": "stop", "type": "decline", "x": 0, "y": 160, "params": {"reason": "auto"}},
+            {"id": taken, "type": "has_trucks", "x": 280, "y": 0},
+        ],
+        "edges": [{"from": entry, "port": "next", "to": "stop"}],
+    }
+    parse_algorithm(document)
+    upgraded = upgrade_document(document)
+    algorithm = parse_algorithm(upgraded)
+    assert all(NODE_ID.fullmatch(node.node_id) for node in algorithm.nodes)
+    check = algorithm.follow(cast(Node, algorithm.entry("start")), "next")
+    assert check is not None and check.type == "cargo_free" and NODE_ID.fullmatch(check.node_id)
+    refusal = algorithm.follow(check, "no")
+    assert refusal is not None and refusal.type == "decline"
+    assert refusal.node_id != taken and NODE_ID.fullmatch(refusal.node_id)
+
+
+def test_version_five_keeps_a_removed_counter() -> None:
+    """Файл версии 5 со снятой встречной получает только проверку груза, не «Готов от»."""
+    document = {
+        "version": 5,
+        "nodes": [
+            {"id": "start", "type": "start", "x": 0, "y": 0},
+            {"id": "low", "type": "decline", "x": 0, "y": 160, "params": {"reason": "low_rate"}},
+        ],
+        "edges": [{"from": "start", "port": "next", "to": "low"}],
+    }
+    upgraded = upgrade_document(document)
+    algorithm = parse_algorithm(upgraded)
+    low = algorithm.node("low")
+    assert low is not None and algorithm.follow(low, "next") is None
+    assert all(node.type != "counter" for node in algorithm.nodes)
+    check = algorithm.follow(cast(Node, algorithm.entry("start")), "next")
+    assert check is not None and check.type == "cargo_free"
+
+
+def test_version_five_at_the_node_cap_still_opens() -> None:
+    """120 блоков и три входа: шесть блоков миграции не делают файл нечитаемым."""
+    nodes: list[dict[str, Any]] = [
+        {"id": "start", "type": "start", "x": 0, "y": 0},
+        {"id": "stop", "type": "decline", "x": 0, "y": 160, "params": {"reason": "no_truck"}},
+        {"id": "ask", "type": "price_request", "x": 600, "y": 0},
+        {"id": "named", "type": "quote", "x": 600, "y": 160},
+        {"id": "deal", "type": "proposal", "x": 1200, "y": 0},
+        {"id": "yes", "type": "confirm", "x": 1200, "y": 160},
+    ]
+    edges = [
+        {"from": "start", "port": "next", "to": "stop"},
+        {"from": "ask", "port": "next", "to": "named"},
+        {"from": "deal", "port": "next", "to": "yes"},
+    ]
+    nodes += [
+        {"id": f"s{index}", "type": "has_trucks", "x": 2000, "y": index * 100}
+        for index in range(MAX_NODES - len(nodes))
+    ]
+    assert len(nodes) == MAX_NODES
+    document = {"version": 5, "nodes": nodes, "edges": edges}
+    parse_algorithm(document)
+    upgraded = upgrade_document(document)
+    assert len(upgraded["nodes"]) == MAX_NODES + 6
+    parse_algorithm(upgraded)
+
+
+def test_scheme_without_the_cargo_branch_still_refuses(engine: WorldEngine) -> None:
+    """Ветку стёрли и сохранили: занятый груз всё равно получает отказ, не тишину."""
+    document = default_document()
+    _relink(document, "start", "next", "quote")
+    _use(engine, "ТК1", document)
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    cargo = _cargo(engine.clock.now, cargo_id="C-GONE")
+    sim.add_cargo(cargo)
+    cargo.state = "assigned"
+    offer = _send(sim, cargo, "o-gone", 20_000)
+    assert offer.state == "declined" and offer.reason == "no_truck"
 
 
 def test_saved_default_before_the_same_tick_close_gets_the_branch() -> None:

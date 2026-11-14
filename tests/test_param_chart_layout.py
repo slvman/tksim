@@ -38,7 +38,7 @@ def _function(src: str, name: str) -> str:
 
 
 def _page(tmp_path: Path) -> Path:
-    script = (STATIC / "company.js").read_text(encoding="utf-8")
+    script = (STATIC / "model.js").read_text(encoding="utf-8")
     sparkline = _function(script, "sparkline")
     days = []
     for index, day in enumerate(range(2, 13)):
@@ -51,9 +51,9 @@ def _page(tmp_path: Path) -> Path:
               <ul class="param-changes"><li>маржа направления домой: 4 → 6</li></ul>
             </details></li>"""
         )
-    panels = "".join(f'<section class="panel"><h2>Блок {index}</h2><ul></ul></section>' for index in range(7))
     app_css = (STATIC / "app.css").as_uri()
-    company_css = (STATIC / "company.css").as_uri()
+    settings_css = (STATIC / "settings.css").as_uri()
+    model_css = (STATIC / "model.css").as_uri()
     page = tmp_path / "chart.html"
     page.write_text(
         f"""<!DOCTYPE html>
@@ -61,19 +61,24 @@ def _page(tmp_path: Path) -> Path:
 <meta charset="utf-8">
 <title>pending</title>
 <link rel="stylesheet" href="{app_css}">
-<link rel="stylesheet" href="{company_css}">
+<link rel="stylesheet" href="{settings_css}">
+<link rel="stylesheet" href="{model_css}">
 </head>
-<body class="company-page has-daily-params">
+<body class="settings-page model-page">
 <header class="top"></header>
-<main class="company-board">
-{panels}
-<section class="panel wide" id="parameter-journal-block">
-  <h2>Дневные параметры</h2>
-  <div id="parameter-chart" class="param-chart"></div>
-  <ol id="parameter-journal">{"".join(days)}</ol>
+<div class="set-shell">
+<nav class="set-nav"></nav>
+<main class="set-main"><div class="set-page model-main"><form class="set-form">
+<section class="set-card" id="sec-decisions">
+  <header class="set-card-head"><div class="set-card-title"><h2>Решения по дням</h2></div></header>
+  <div class="set-card-body model-decisions" id="parameter-journal-block">
+    <div id="parameter-chart" class="param-chart"></div>
+    <ol id="parameter-journal">{"".join(days)}</ol>
+  </div>
 </section>
-<section class="panel wide"><h2>Диалоги</h2><ul></ul></section>
-</main>
+<section class="set-card" id="sec-agent"><div class="set-card-body" style="height: 600px"></div></section>
+</form></div></main>
+</div>
 <script>
 const SVG_NS = "http://www.w3.org/2000/svg";
 {sparkline}

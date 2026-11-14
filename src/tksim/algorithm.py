@@ -7,6 +7,10 @@
 - «Экспедитор назвал ставку» — пришёл опрос со ставкой;
 - «Экспедитор предложил сделку» — пришло предложение сделки после «Готов».
 
+Сразу после каждого из этих трёх входов — проверка «Груз ещё свободен?». «Нет» —
+груз уже забрали или сняли: отказ «нет машины», диалог закрыт. «Да» — прежняя цепочка.
+Окно сбора и пауза ради выгодного диалога стоят дальше и только на «да».
+
 Два входа — диалог, который начинает сама ТК:
 
 - «У ТК свой груз или общий лот» — груз ждёт машину; ТК может собрать его в круг с грузом,
@@ -41,10 +45,16 @@ from typing import Any, cast
 # 3 — встречная «Готов от» стоит на схеме блоком за отказом. Файл версии 1–2 получает эти блоки при чтении.
 # 4 — на схеме стоят цепочки диалога, который начинает ТК. Файл версии 1–3 получает их при чтении.
 # 5 — перед отказом по «нет» у «Ставка не ниже „Готов от“?» стоит круг этого тика. Файл версии 1–4 получает его при чтении.
-VERSION = 5
+# 6 — сразу после трёх входов экспедитора стоит «Груз ещё свободен?». «Нет» — отказ «нет машины».
+#     Файл версии 1–5 получает ветку при чтении. «Да» ведёт туда, куда раньше вёл вход.
+VERSION = 6
 MAX_NODES = 120
+# Миграция версии 5 добавляет до двух блоков на каждый из трёх входов.
+# Файл, который уже умещался в MAX_NODES, после этого должен открываться.
+_LOAD_HEADROOM = 6
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
-NODE_ID = re.compile(r"[A-Za-z0-9_]{1,40}")
+_ID_LIMIT = 40
+NODE_ID = re.compile(rf"[A-Za-z0-9_]{{1,{_ID_LIMIT}}}")
 
 ASK = "ask"
 ARRIVAL = "arrival"
@@ -219,6 +229,16 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         ports=_NEXT,
         stages=(DEAL,),
         opens=DEAL,
+    ),
+    BlockType(
+        "cargo_free",
+        "Груз ещё свободен?",
+        "check",
+        "«Да», если груз ещё можно везти: состояние new или searching и сделки по нему нет. "
+        "«Нет» — груз уже забрали или сняли. Во встроенной схеме «нет» — отказ «нет машины», "
+        "диалог закрыт. Стоит сразу после входа экспедитора, до окна сбора и до паузы.",
+        ports=_YES_NO,
+        stages=(ASK, ARRIVAL, DEAL),
     ),
     BlockType(
         "has_trucks",
@@ -937,8 +957,8 @@ def _upgrade(raw_nodes: Any, raw_edges: Any) -> tuple[Any, Any]:
 def _parse_nodes(raw: Any) -> tuple[Node, ...]:
     if not isinstance(raw, list) or not raw:
         raise AlgorithmError("В схеме нет блоков")
-    if len(raw) > MAX_NODES:
-        raise AlgorithmError(f"Слишком много блоков: больше {MAX_NODES}")
+    if len(raw) > MAX_NODES + _LOAD_HEADROOM:
+        raise AlgorithmError(f"Слишком много блоков: больше {MAX_NODES + _LOAD_HEADROOM}")
     nodes: list[Node] = []
     seen: set[str] = set()
     for item in raw:
@@ -1372,6 +1392,8 @@ def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[s
     side = left + 280
     nodes = [
         _node("ask", "price_request", left, top),
+        _node("ask_free", "cargo_free", side, top),
+        _node("ask_free_no", "decline", side + 280, top, reason="no_truck"),
         _node("ask_time", "on_time", left, top + 120),
         _node("ask_time_no", "decline", side, top + 120, reason=AUTO_REASON),
         _node("ask_poll", "poll_round_leg", left, top + 240, flip=True),
@@ -1384,7 +1406,9 @@ def _ask_branch(left: int, top: int) -> tuple[list[dict[str, Any]], list[tuple[s
     links = [
         ("ask_time_no", "next", "ask_time_low"),
         ("ask_time_low", "yes", "ask_time_from"),
-        ("ask", "next", "ask_time"),
+        ("ask", "next", "ask_free"),
+        ("ask_free", "yes", "ask_time"),
+        ("ask_free", "no", "ask_free_no"),
         ("ask_time", "yes", "ask_poll"),
         ("ask_time", "no", "ask_time_no"),
         ("ask_poll", "yes", "ask_wait"),
@@ -1441,7 +1465,10 @@ def upgrade_document(payload: Any) -> Any:
     схемы.     Версии 1 и 2 — блоки за каждым отказом, которые повторяют прежнее поведение: к «низкой
     ставке» прикладывается встречная «Готов от». Версии 1–3 — цепочки диалога, который начинает ТК:
     они встают под блоками схемы. Версии 1–4 — перед отказом по «нет» у «Ставка не ниже „Готов от“?»
-    проверка «Круг этого тика уже держит ставку?»: «да» закрывает пару сразу. Документ нынешней
+    проверка «Круг этого тика уже держит ставку?»: «да» закрывает пару сразу. Версии 1–5 — сразу
+    после каждого входа экспедитора проверка «Груз ещё свободен?»: «нет» — отказ «нет машины»,
+    «да» — прежнее продолжение входа. Встречная за отказом возвращается только файлам версии 1–2:
+    файл версии 5, где её сняли, при чтении получает только проверку груза. Документ нынешней
     версии не меняется: если входа, встречной или этой проверки в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
@@ -1491,11 +1518,16 @@ def upgrade_document(payload: Any) -> Any:
 
     if version < 5:
         _splice_same_tick(all_nodes, all_edges, taken)
+    if version < 6:
+        _splice_cargo_free(all_nodes, all_edges, taken)
 
-    wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
-    for item in list(all_nodes):
-        if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
-            _counter_chain(all_nodes, all_edges, item, taken)
+    # Со версии 3 встречная — блок схемы. Снятую намеренно не возвращаем: иначе чтение файла 5
+    # снова прикладывает «Готов от» к отказу, у которого выход пуст.
+    if version < 3:
+        wired = {edge.get("from") for edge in all_edges if isinstance(edge, dict)}
+        for item in list(all_nodes):
+            if item.get("type") == "decline" and isinstance(item.get("id"), str) and item["id"] not in wired:
+                _counter_chain(all_nodes, all_edges, item, taken)
     upgraded["nodes"] = all_nodes
     upgraded["edges"] = all_edges
     return upgraded
@@ -1620,6 +1652,74 @@ def _splice_same_tick(nodes: list[Any], edges: list[Any], taken: set[str]) -> No
         edges.append({"from": check_id, "port": "yes", "to": close_id})
 
 
+_CARGO_FREE_ENTRIES = ("price_request", "start", "proposal")
+
+
+def _splice_cargo_free(nodes: list[Any], edges: list[Any], taken: set[str]) -> None:
+    """Сразу после входа экспедитора — «Груз ещё свободен?».
+
+    «Да» ведёт туда, куда раньше вёл вход. «Нет» — отказ «нет машины». Вход без выхода
+    «далее» не трогаем: «да» было бы не к чему подключить. Проверка, которая уже стоит
+    первой, не дублируется. Блоки встают справа от входа, на первое свободное место.
+    """
+
+    def number(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    def occupied(x: float, y: float) -> bool:
+        return any(
+            isinstance(item, dict) and abs(number(item.get("x")) - x) < 240 and abs(number(item.get("y")) - y) < 90
+            for item in nodes
+        )
+
+    def tagged(source: str, suffix: str) -> str:
+        """Суффикс входит в лимит id. Коллизия укорачивает основу, а не дописывает сверх 40."""
+        base = f"{source[: _ID_LIMIT - len(suffix)]}{suffix}"
+        unique, index = base, 2
+        while unique in taken:
+            extra = f"_{index}"
+            unique = f"{base[: _ID_LIMIT - len(extra)]}{extra}"
+            index += 1
+        taken.add(unique)
+        return unique
+
+    def place(x: float, y: float) -> tuple[float, float]:
+        for _ in range(MAX_NODES):
+            if not occupied(x, y):
+                return x, y
+            x += 280
+        return x, y
+
+    by_id = {item.get("id"): item for item in nodes if isinstance(item, dict)}
+    for edge in list(edges):
+        if not isinstance(edge, dict) or edge.get("port") != "next":
+            continue
+        source_id = edge.get("from")
+        source = by_id.get(source_id)
+        if (
+            not isinstance(source_id, str)
+            or not isinstance(source, dict)
+            or source.get("type") not in _CARGO_FREE_ENTRIES
+        ):
+            continue
+        target_id = edge.get("to")
+        target = by_id.get(target_id)
+        if not isinstance(target_id, str) or (isinstance(target, dict) and target.get("type") == "cargo_free"):
+            continue
+        check_x, check_y = place(number(source.get("x")) + 280, number(source.get("y")))
+        no_x, no_y = place(check_x + 280, check_y)
+        check_id, no_id = tagged(source_id, "_free"), tagged(source_id, "_taken")
+        check = {"id": check_id, "type": "cargo_free", "x": check_x, "y": check_y}
+        refusal = {"id": no_id, "type": "decline", "x": no_x, "y": no_y, "params": {"reason": "no_truck"}}
+        nodes.append(check)
+        nodes.append(refusal)
+        by_id[check_id] = check
+        by_id[no_id] = refusal
+        edge["to"] = check_id
+        edges.append({"from": check_id, "port": "yes", "to": target_id})
+        edges.append({"from": check_id, "port": "no", "to": no_id})
+
+
 def default_document() -> dict[str, Any]:
     """Встроенная схема: тот же порядок шагов, что раньше был зашит в агенте ТК."""
     ask_nodes, ask_links = _ask_branch(40 - _ASK_BRANCH_WIDTH - 120, 40)
@@ -1630,6 +1730,8 @@ def default_document() -> dict[str, Any]:
         *ask_nodes,
         # Экспедитор назвал ставку.
         _node("start", "start", 40, 40),
+        _node("rate_free", "cargo_free", 320, 40),
+        _node("rate_taken", "decline", 600, 40, reason="no_truck"),
         _node("quote", "covers_quote", 40, 160),
         # Ставка ниже «Готов от», но свой груз или общий лот этого тика уже держит круг.
         _node("quote_round", "same_tick_round", 320, 160),
@@ -1648,6 +1750,8 @@ def default_document() -> dict[str, Any]:
         _node("ready_late", "ready", 320, 640),
         # Экспедитор предложил сделку.
         _node("proposal", "proposal", deal, 40),
+        _node("deal_free", "cargo_free", deal + 280, 40),
+        _node("deal_taken", "decline", deal + 560, 40, reason="no_truck"),
         _node("round", "round_named", deal, 160, flip=True),
         _node("leg", "close_round_leg", deal + 280, 160, flip=True),
         _node("leg_yes", "confirm", deal + 560, 160),
@@ -1670,7 +1774,9 @@ def default_document() -> dict[str, Any]:
     ]
     links = [
         *ask_links,
-        ("start", "next", "quote"),
+        ("start", "next", "rate_free"),
+        ("rate_free", "yes", "quote"),
+        ("rate_free", "no", "rate_taken"),
         ("quote", "yes", "instant"),
         ("quote", "no", "quote_round"),
         ("quote_round", "yes", "quote_close"),
@@ -1684,7 +1790,9 @@ def default_document() -> dict[str, Any]:
         ("passes", "no", "passes_no"),
         ("passes_no", "next", "passes_low"),
         ("passes_low", "yes", "passes_from"),
-        ("proposal", "next", "round"),
+        ("proposal", "next", "deal_free"),
+        ("deal_free", "yes", "round"),
+        ("deal_free", "no", "deal_taken"),
         ("round", "yes", "leg"),
         ("round", "no", "recheck"),
         ("leg", "yes", "leg_yes"),

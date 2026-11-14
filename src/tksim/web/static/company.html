@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>tksim · компания</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/app.css?v=etk160">
-  <link rel="stylesheet" href="/static/company.css?v=b7d2">
+  <link rel="stylesheet" href="/static/app.css?v=etk169">
+  <link rel="stylesheet" href="/static/company.css?v=m2">
 </head>
 <body class="company-page">
   <header class="top">
     <a class="brand" href="/">tksim</a>
     <a class="nav-link" href="/margin">Маржа</a>
     <a class="nav-link" href="/algorithm">Алгоритм ТК</a>
+    <a class="nav-link" href="/model">Модель</a>
     <a class="nav-link" href="/settings">Настройки</a>
     <a class="nav-link" id="company-settings" href="/settings/companies">Параметры</a>
     <div id="company-head" class="company-head">—</div>
@@ -45,15 +46,6 @@
     <section class="panel wide">
       <h2>Рейтинг контрагентов</h2>
       <ul id="ratings"></ul>
-    </section>
-    <section class="panel wide" id="parameter-journal-block" hidden>
-      <h2>Дневные параметры</h2>
-      <div class="daily-call" role="status" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span class="daily-call-text">Модель анализирует день…</span>
-      </div>
-      <div id="parameter-chart" class="param-chart" hidden></div>
-      <ol id="parameter-journal"></ol>
     </section>
   </main>
   <dialog id="event-dialog">
@@ -113,6 +105,6 @@
     <button type="button" id="miss-close">Закрыть</button>
   </dialog>
   <script src="/static/format.js?v=etk146"></script>
-  <script src="/static/company.js?v=etk161"></script>
+  <script src="/static/company.js?v=m2"></script>
 </body>
 </html>

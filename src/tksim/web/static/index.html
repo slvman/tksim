@@ -6,13 +6,14 @@
   <title>tksim</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
-  <link rel="stylesheet" href="/static/app.css?v=etk160">
+  <link rel="stylesheet" href="/static/app.css?v=etk169">
 </head>
 <body>
   <header class="top">
     <div class="brand">tksim</div>
     <a class="nav-link" href="/margin">Маржа</a>
     <a class="nav-link" href="/algorithm">Алгоритм ТК</a>
+    <a class="nav-link" href="/model">Модель</a>
     <a class="nav-link" href="/settings">Настройки</a>
     <a class="nav-link" href="/settings/companies">Компании</a>
     <time id="clock">—</time>
@@ -20,6 +21,7 @@
     <button type="button" id="pause" class="pause">Пауза</button>
     <button type="button" id="step" title="До следующего события">Шаг</button>
     <button type="button" id="reset" title="Новый прогон с тем же зерном">Сброс</button>
+    <button type="button" id="model-switch" class="model-switch" role="switch" aria-checked="true" title="Вызывать модель в конце дня. Выключено — прогон идёт без вызова, параметры ТК не меняются.">Модель: вкл</button>
     <div id="sim-error" class="sim-error" role="alert" hidden></div>
     <div id="offline" class="offline" role="status" hidden>Сервер недоступен — пробую подключиться снова…</div>
     <div id="daily-call" class="daily-call" role="status" hidden>
@@ -210,6 +212,18 @@
       <p class="insight" id="rep-coverage-note"></p>
     </section>
     <section class="panel span-7">
+      <h3>Распределение маржи</h3>
+      <p class="chart-sub">Рейсы со сделкой через экспедитора, завершённые и в деле. Снятые не входят. Доли прибыли на рейсе: прибыль стороны к сумме прибылей экспедитора и ТК. Не маржа к цене и не маржа к себестоимости.</p>
+      <div class="heat dlg-facts" id="rep-margin-split"></div>
+      <p class="insight" id="rep-margin-note"></p>
+    </section>
+    <section class="panel span-5">
+      <h3>Прибыль ТК на прямом грузе</h3>
+      <p class="chart-sub">Прямые рейсы без экспедитора, свой парк. Завершённые и в деле. Снятые не входят. Средняя прибыль ТК, ₽.</p>
+      <div class="heat dlg-facts" id="rep-direct-profit"></div>
+      <p class="insight" id="rep-direct-note"></p>
+    </section>
+    <section class="panel span-7">
       <h3>Направления: ставка прогона против ATI</h3>
       <p class="chart-sub">10 самых частых направлений. Кольцо — средняя ATI, точка — средняя ставка грузов прогона.</p>
       <div class="chart" id="rep-dirs"></div>
@@ -305,7 +319,7 @@
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=etk146"></script>
-  <script src="/static/stats.js?v=etk168"></script>
-  <script src="/static/app.js?v=etk160"></script>
+  <script src="/static/stats.js?v=etk171"></script>
+  <script src="/static/app.js?v=etk169"></script>
 </body>
 </html>

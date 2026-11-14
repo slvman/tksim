@@ -1107,6 +1107,47 @@ function daysSvg(w, stats) {
   };
 }
 
+function phaseNote(block) {
+  return `завершены ${absNum(block.completed)} · в деле ${absNum(block.active)}`;
+}
+
+/** Доля прибыли на рейсе. Нет рейсов с положительной суммой — не «0 %». */
+function shareCell(pct, n, title, color, ink) {
+  if (!n || pct == null) {
+    return "";
+  }
+  const tip = `<b>${esc(title)}</b><br>${marginText(pct)} прибыли рейса · рейсов ${absNum(n)}<br><span class="t-mu">не маржа к цене и не маржа к себестоимости</span>`;
+  return `<span class="cell" style="background:${color};color:${ink}" data-tip="${esc(tip)}"><b>${marginText(pct)}</b><span>${esc(title)}</span></span>`;
+}
+
+function marginSplitHtml(split) {
+  const via = (split && split.via) || { trips: 0 };
+  if (!via.trips) return { html: "", note: "Нет грузов через экспедитора." };
+  if (!via.split_n || via.forwarder_share_pct == null || via.carrier_share_pct == null) {
+    return { html: "", note: "Доли не посчитать: сумма прибылей нулевая или отрицательная." };
+  }
+  const html = [
+    shareCell(via.forwarder_share_pct, via.split_n, "экспедитор, доля прибыли", "#6cb0f0", "#0b121a"),
+    shareCell(via.carrier_share_pct, via.split_n, "ТК, доля прибыли", "#55c48b", "#0b121a"),
+  ].join("");
+  let note = `${phaseNote(via)}. Среднее по ${absNum(via.split_n)} ${plural(via.split_n, "рейсу", "рейсам", "рейсам")}, равный вес.`;
+  const skipped = via.trips - via.split_n;
+  if (skipped > 0) {
+    note += ` ${absNum(skipped)} ${plural(skipped, "рейс", "рейса", "рейсов")} не ${plural(skipped, "вошёл", "вошли", "вошли")}: сумма прибылей не положительная.`;
+  }
+  return { html, note };
+}
+
+function directProfitHtml(split) {
+  const direct = (split && split.direct) || { trips: 0 };
+  if (!direct.trips || direct.avg_profit_rub == null) return { html: "", note: "Нет прямых грузов без экспедитора." };
+  const value = Number(direct.avg_profit_rub);
+  const color = value < 0 ? "#f07167" : value > 0 ? "#55c48b" : "#5d6b7c";
+  const tip = `<b>средняя прибыль ТК</b><br>${signedRubText(value)} на рейс · ${phaseNote(direct)}`;
+  const html = `<span class="cell" style="background:${color};color:#0b121a" data-tip="${esc(tip)}"><b>${signedRubText(value)}</b><span>на рейс, ₽</span></span>`;
+  return { html, note: `${phaseNote(direct)}.` };
+}
+
 function setHtml(selector, html) {
   const node = reportEl.querySelector(selector);
   if (node) node.innerHTML = html;
@@ -1122,7 +1163,8 @@ function renderReport() {
   const stats = state.stats;
   const live = (state.freight.live || []).map((row) => row.vs_avg_pct);
   const widths = ["#rep-line", "#rep-dirs", "#rep-days"].map(chartWidth);
-  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, stats.dialogs, state.freight.directions, live, widths])) return;
+  const split = state.freight.trips && state.freight.trips.role_margin;
+  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, stats.dialogs, state.freight.directions, live, widths, split])) return;
   const first = stats.days[0];
   const last = stats.days[stats.days.length - 1];
   setHtml("#rep-range", `${dayLabel(first)} — ${dayLabel(last)} · ${stats.days.length} ${plural(stats.days.length, "день", "дня", "дней")} · грузов ${state.freight.cargos.created || 0} · сделок ${state.deals.length}`);
@@ -1137,6 +1179,12 @@ function renderReport() {
   const coverage = coverageHtml(stats);
   setHtml("#rep-coverage", coverage.html);
   setHtml("#rep-coverage-note", coverage.note);
+  const margin = marginSplitHtml(split);
+  setHtml("#rep-margin-split", margin.html);
+  setHtml("#rep-margin-note", margin.note);
+  const direct = directProfitHtml(split);
+  setHtml("#rep-direct-profit", direct.html);
+  setHtml("#rep-direct-note", direct.note);
   const directions = state.freight.directions || [];
   if (widths[1] > 0) setHtml("#rep-dirs", directions.length ? directionsSvg(widths[1], directions) : '<p class="freight-empty">Грузов ещё нет</p>');
   setHtml("#rep-dirs-note", directionsNote());

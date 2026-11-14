@@ -1,5 +1,5 @@
 const form = document.querySelector("#settings-form");
-const { number, numberAt, plural, textAt } = SettingsKit;
+const { number, numberAt, textAt } = SettingsKit;
 let companies = [];
 
 function minutesOf(value) {
@@ -128,30 +128,11 @@ function summarizeDialogs() {
   ]);
 }
 
-function summarizeAgent() {
-  const model = textAt(form, "agent.model");
-  const temperature = numberAt(form, "agent.temperature");
-  const history = numberAt(form, "agent.history_days");
-  const every = numberAt(form, "agent.every_n_days");
-  setSum("#sum-agent", [
-    model ? ["", model] : null,
-    temperature != null ? `t = ${number(temperature, 2)}` : null,
-    history != null ? `история ${history} ${plural(history, "день", "дня", "дней")}` : null,
-    every != null
-      ? every === 1
-        ? "правка каждый вечер"
-        : `правка раз в ${every} ${plural(every, "день", "дня", "дней")}`
-      : null,
-    "действует со следующего утра",
-  ]);
-}
-
 function summarize() {
   summarizeDay();
   summarizeMove();
   summarizeCargo();
   summarizeDialogs();
-  summarizeAgent();
 }
 
 const page = SettingsKit.create({ form, onChange: summarize });

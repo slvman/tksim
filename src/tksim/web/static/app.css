@@ -44,6 +44,11 @@ button.is-on, button.pause.is-paused {
   border-color: var(--amber);
 }
 
+button.model-switch.is-off {
+  color: var(--muted);
+  border-style: dashed;
+}
+
 .top {
   display: flex;
   align-items: center;
