@@ -119,6 +119,8 @@ body.settings-page { overflow: hidden; }
 .set-head-link:hover { color: var(--link-hover); }
 .set-head-link[hidden] { display: none; }
 .set-lead { flex: 1 0 100%; margin: 0; color: var(--muted); }
+.set-lead a { color: var(--link); }
+.set-lead a:hover { color: var(--link-hover); }
 .set-chip {
   display: inline-flex;
   align-items: center;

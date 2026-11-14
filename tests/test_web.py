@@ -595,7 +595,8 @@ def test_company_page_and_api(tmp_path):
         assert all(truck["city"] in codes for truck in detail["trucks"])
         assert "events" not in detail and "dialogs" in detail and "offers" in detail
         assert "id=\"journal\"" not in page.text
-        assert "Дневные параметры" in page.text
+        assert "Дневные параметры" not in page.text
+        assert 'href="/model"' in page.text
         client.app.state.session.set_speed(3600)
         client.app.state.session.tick(48)
         later = client.get("/api/companies/Эксп1").json()
@@ -613,7 +614,7 @@ def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
     with TestClient(app) as client:
         page = client.get("/company/ТК1")
         assert page.status_code == 200
-        assert "/static/company.css?v=a9ca" in page.text
+        assert "/static/company.css?v=m1" in page.text
         css = client.get("/static/company.css").text
         start = css.index(".company-page #trip-list .linkish")
         block = css[start : css.index("}", start) + 1]

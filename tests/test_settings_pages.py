@@ -41,8 +41,13 @@ def _flat(payload: dict[str, Any], prefix: str = "") -> set[str]:
 def test_system_form_covers_every_setting_and_loads_the_kit(tmp_path: Path) -> None:
     with TestClient(_app(tmp_path)) as client:
         page = client.get("/settings").text
+        model = client.get("/model").text
         # POST требует все поля: поле, потерянное в разметке, ломает сохранение.
-        assert _keys(page) == _flat(client.get("/api/settings").json())
+        # Раздел agent правится на странице модели, остальное — на /settings.
+        assert _keys(model) == _flat(client.get("/api/model/settings").json())
+        assert _keys(page) == _flat(client.get("/api/settings").json()) - _keys(model)
+        assert not _keys(page) & _keys(model)
+        assert model.index("/static/settings-kit.js") < model.index("/static/model.js")
         assert "/static/settings.css" in page
         assert page.index("/static/settings-kit.js") < page.index("/static/settings.js")
         assert 'id="set-nav"' in page

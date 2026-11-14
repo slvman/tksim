@@ -6,13 +6,14 @@
   <title>tksim · настройки</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=553a">
-  <link rel="stylesheet" href="/static/settings.css?v=s3">
+  <link rel="stylesheet" href="/static/settings.css?v=s4">
 </head>
 <body class="settings-page">
   <header class="top">
     <a class="brand" href="/">tksim</a>
     <a class="nav-link" href="/margin">Маржа</a>
     <a class="nav-link" href="/algorithm">Алгоритм ТК</a>
+    <a class="nav-link" href="/model">Модель</a>
     <a class="nav-link" href="/settings" aria-current="page">Настройки</a>
     <a class="nav-link" href="/settings/companies">Компании</a>
   </header>
@@ -22,7 +23,7 @@
       <div class="set-page">
         <div class="set-head">
           <h1>Общие настройки</h1>
-          <p class="set-lead">Правила прогона для всех компаний. Сохраняются в system_settings.json поверх scenario.toml и сразу действуют на текущий прогон. Уже построенные рейсы не пересчитываются.</p>
+          <p class="set-lead">Правила прогона для всех компаний. Сохраняются в system_settings.json поверх scenario.toml и сразу действуют на текущий прогон. Уже построенные рейсы не пересчитываются. Настройки дневного агента — на странице <a href="/model">«Модель»</a>.</p>
         </div>
 
         <form id="settings-form" class="set-form">
@@ -244,85 +245,6 @@
             </div>
           </section>
 
-          <section class="set-card" id="sec-agent">
-            <header class="set-card-head">
-              <div class="set-card-title">
-                <h2>Дневной агент ТК1</h2>
-                <p class="set-card-sum" id="sum-agent"></p>
-              </div>
-            </header>
-            <div class="set-card-body">
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-model">Модель</label>
-                  <p class="field-hint">Ключ — переменная окружения OPENAI_API_KEY, в файл настроек не пишется.</p>
-                </div>
-                <div class="field-control">
-                  <input id="daily-agent-model" name="daily-agent-model" type="text" data-key="agent.model" data-type="text" required spellcheck="false" autocomplete="off">
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-temperature">Температура</label>
-                  <p class="field-hint">От 0 до 2.</p>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="daily-agent-temperature" name="daily-agent-temperature" type="number" min="0" max="2" step="0.1" data-key="agent.temperature" data-type="float" required></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-timeout">Таймаут вызова</label>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="daily-agent-timeout" name="daily-agent-timeout" type="number" min="1" step="1" data-key="agent.timeout_s" data-type="float" data-unit="с" required><i>с</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-max-tokens">max_tokens</label>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="daily-agent-max-tokens" name="daily-agent-max-tokens" type="number" min="1" step="1" data-key="agent.max_tokens" data-type="int" required><i>токенов</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-retries">Повтор при 429/5xx</label>
-                  <p class="field-hint">Только на 429 и 5xx, не на неверный JSON.</p>
-                </div>
-                <div class="field-control">
-                  <select id="daily-agent-retries" name="daily-agent-retries" data-key="agent.retries" data-type="int">
-                    <option value="0">Без повтора</option>
-                    <option value="1">Один повтор</option>
-                  </select>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-history-days">История в запросе</label>
-                  <p class="field-hint">Сколько прошлых дней ТК1 и её решений по параметрам уходит модели, от 1 до 90.</p>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="daily-agent-history-days" name="daily-agent-history-days" type="number" min="1" max="90" step="1" data-key="agent.history_days" data-type="int" data-unit="дн." required><i>дней</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="daily-agent-every-n-days">Раз в сколько дней править параметры</label>
-                  <p class="field-hint">Как часто модель корректирует параметры торгов ТК1. 1 — каждый вечер в 18:00, 3 — каждый третий симулированный день в тот же слот.</p>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="daily-agent-every-n-days" name="daily-agent-every-n-days" type="number" min="1" step="1" data-key="agent.every_n_days" data-type="int" data-unit="дн." required><i>дней</i></span>
-                </div>
-              </div>
-            </div>
-            <details class="set-more">
-              <summary>Как устроен вызов</summary>
-              <p>Вызов Chat Completions: json_schema из чисел схемы ТК1 (те же, что на странице «Алгоритм ТК») и русского reasoning, без потока, tools, vision, seed и top_p. Агент выключен у всех компаний, кроме ТК1. В день вызова (раз в N симулированных суток, по умолчанию каждый вечер) прогон ждёт ответ, новые пять параметров действуют с начала следующего дня. В запрос входят история дней и прошлые решения этой же компании.</p>
-            </details>
-          </section>
-
           <section class="set-card" id="sec-journal">
             <header class="set-card-head">
               <div class="set-card-title">
@@ -384,6 +306,6 @@
     </main>
   </div>
   <script src="/static/settings-kit.js?v=s3"></script>
-  <script src="/static/settings.js?v=s2"></script>
+  <script src="/static/settings.js?v=s3"></script>
 </body>
 </html>

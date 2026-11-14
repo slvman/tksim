@@ -6,13 +6,14 @@
   <title>tksim · компания</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=etk169">
-  <link rel="stylesheet" href="/static/company.css?v=a9ca">
+  <link rel="stylesheet" href="/static/company.css?v=m1">
 </head>
 <body class="company-page">
   <header class="top">
     <a class="brand" href="/">tksim</a>
     <a class="nav-link" href="/margin">Маржа</a>
     <a class="nav-link" href="/algorithm">Алгоритм ТК</a>
+    <a class="nav-link" href="/model">Модель</a>
     <a class="nav-link" href="/settings">Настройки</a>
     <a class="nav-link" id="company-settings" href="/settings/companies">Параметры</a>
     <div id="company-head" class="company-head">—</div>
@@ -53,15 +54,6 @@
     <section class="panel">
       <h2>Предложения</h2>
       <ul id="offers"></ul>
-    </section>
-    <section class="panel wide" id="parameter-journal-block" hidden>
-      <h2>Дневные параметры</h2>
-      <div class="daily-call" role="status" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span class="daily-call-text">Модель анализирует день…</span>
-      </div>
-      <div id="parameter-chart" class="param-chart" hidden></div>
-      <ol id="parameter-journal"></ol>
     </section>
     <section class="panel wide">
       <div class="toolbar">
@@ -127,6 +119,6 @@
     <button type="button" id="miss-close">Закрыть</button>
   </dialog>
   <script src="/static/format.js?v=etk146"></script>
-  <script src="/static/company.js?v=etk146"></script>
+  <script src="/static/company.js?v=m1"></script>
 </body>
 </html>

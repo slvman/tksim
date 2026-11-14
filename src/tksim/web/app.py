@@ -88,6 +88,7 @@ def create_app(
             or path.startswith("/company/")
             or path.startswith("/settings")
             or path == "/margin"
+            or path == "/model"
             or path == "/algorithm"
         ):
             response.headers["Cache-Control"] = "no-cache"
@@ -110,6 +111,10 @@ def create_app(
     @app.get("/margin")
     def margin_page() -> FileResponse:
         return FileResponse(STATIC / "margin.html")
+
+    @app.get("/model")
+    def model_page() -> FileResponse:
+        return FileResponse(STATIC / "model.html")
 
     @app.get("/algorithm")
     def algorithm_index() -> RedirectResponse:
@@ -186,6 +191,28 @@ def create_app(
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
             return await asyncio.to_thread(session.update_system, payload)
+        except ModelBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/model")
+    def model() -> dict[str, Any]:
+        return session.model()
+
+    @app.get("/api/model/settings")
+    def read_model_settings() -> dict[str, Any]:
+        return session.model_settings()
+
+    @app.get("/api/model/settings/defaults")
+    def read_model_defaults() -> dict[str, Any]:
+        return session.model_defaults()
+
+    @app.post("/api/model/settings")
+    async def write_model_settings(request: Request) -> dict[str, Any]:
+        payload = await _json(request)
+        try:
+            return await asyncio.to_thread(session.update_model, payload)
         except ModelBusy as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SettingsError as exc:

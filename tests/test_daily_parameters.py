@@ -490,11 +490,11 @@ def test_company_and_system_patches_keep_tuning(scenario: Scenario) -> None:
     assert again.find_company("ТК1").tuning.concession_step == 2
 
 
-def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journal(tmp_path: Path) -> None:
+def test_model_page_stores_the_model_name_and_shows_the_journal(tmp_path: Path) -> None:
     path = tmp_path / "system_settings.json"
     app = create_app(db_path=tmp_path / "ui.sqlite", seed=4, autostart=False, settings_path=path)
     with TestClient(app) as client:
-        page = client.get("/settings")
+        page = client.get("/model")
         assert page.status_code == 200
         assert 'data-key="agent.model"' in page.text
         assert 'data-key="agent.temperature"' in page.text
@@ -505,8 +505,24 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert 'data-key="agent.every_n_days"' in page.text
         assert "Раз в сколько дней править параметры" in page.text
         assert "OPENAI_API_KEY" in page.text
-        body = client.get("/api/settings").json()
-        assert body["agent"] == {
+        assert 'id="parameter-journal"' in page.text
+        assert 'id="parameter-chart"' in page.text
+        assert 'id="daily-call"' in page.text
+        assert "Решения по дням" in page.text
+        assert "Модель анализирует день" in page.text
+        settings_page = client.get("/settings").text
+        assert 'data-key="agent.' not in settings_page
+        assert 'href="/model"' in settings_page
+        company = client.get("/company/ТК1").text
+        assert 'id="parameter-journal"' not in company
+        assert 'href="/model"' in company
+        assert 'id="daily-call"' in company
+        model = client.get("/api/model").json()
+        assert model["company_id"] == "ТК1"
+        assert model["parameter_journal"] == []
+        assert model["parameter_chart"]["dates"] == []
+        assert model["daily_call"] is None
+        defaults = {
             "model": DEFAULT_MODEL,
             "temperature": DEFAULT_TEMPERATURE,
             "timeout_s": DEFAULT_TIMEOUT_S,
@@ -515,34 +531,27 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
             "history_days": DEFAULT_HISTORY_DAYS,
             "every_n_days": DEFAULT_EVERY_N_DAYS,
         }
-        body["agent"]["model"] = "gpt-test-model"
-        saved = client.post("/api/settings", json=body)
+        assert client.get("/api/model/settings").json() == {"agent": defaults}
+        assert client.get("/api/model/settings/defaults").json() == {"agent": defaults}
+        body = client.get("/api/settings").json()
+        assert body["agent"] == defaults
+        tuned = {"agent": {**defaults, "model": "gpt-test-model"}}
+        saved = client.post("/api/model/settings", json=tuned)
         assert saved.status_code == 200
-        assert saved.json()["agent"]["model"] == "gpt-test-model"
+        assert saved.json() == tuned
         assert client.app.state.session.system.daily_agent_model == "gpt-test-model"
+        assert json.loads(path.read_text(encoding="utf-8"))["agent"]["model"] == "gpt-test-model"
+        assert client.post("/api/model/settings", json={"day": {}}).status_code == 422
+        # Общие настройки без раздела agent не сбрасывают модель к сценарию.
         bare = json.loads(json.dumps(body))
         del bare["agent"]
-        fallback = client.post("/api/settings", json=bare)
-        assert fallback.status_code == 200
-        assert fallback.json()["agent"] == {
-            "model": DEFAULT_MODEL,
-            "temperature": DEFAULT_TEMPERATURE,
-            "timeout_s": DEFAULT_TIMEOUT_S,
-            "max_tokens": DEFAULT_MAX_TOKENS,
-            "retries": DEFAULT_RETRIES,
-            "history_days": DEFAULT_HISTORY_DAYS,
-            "every_n_days": DEFAULT_EVERY_N_DAYS,
-        }
-        blank = json.loads(json.dumps(fallback.json()))
-        blank["agent"]["model"] = " "
-        assert client.post("/api/settings", json=blank).status_code == 422
-        company = client.get("/company/ТК1")
-        assert 'id="parameter-journal"' in company.text
-        assert 'id="parameter-chart"' in company.text
-        assert 'id="daily-call"' in company.text
-        assert "Дневные параметры" in company.text
-        assert "Модель анализирует день" in company.text
-        script = client.get("/static/company.js").text
+        kept = client.post("/api/settings", json=bare)
+        assert kept.status_code == 200
+        assert kept.json()["agent"]["model"] == "gpt-test-model"
+        blank = {"agent": {**defaults, "model": " "}}
+        assert client.post("/api/model/settings", json=blank).status_code == 422
+        assert client.app.state.session.system.daily_agent_model == "gpt-test-model"
+        script = client.get("/static/model.js").text
         assert "parameter_journal" in script
         assert "parameter_chart" in script
         assert "без изменений" in script
@@ -552,13 +561,12 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert "→" in script
         assert 'preserveAspectRatio", "none"' in script
         assert 'vector-effect", "non-scaling-stroke"' in script
-        assert "has-daily-params" in script
         assert "seenText(row.seen)" in script
         assert "row.changes" in script
-        css = client.get("/static/company.css").text
-        assert "has-daily-params" in css
-        assert "minmax(480px, 1.8fr)" in css
+        assert "/api/model/settings" in script
+        css = client.get("/static/model.css").text
         assert "#parameter-journal" in css and "min-height: 180px" in css
+        body["agent"]["model"] = "gpt-test-model"
         assert 'id="daily-call"' in client.get("/").text
         dashboard = client.get("/static/app.js").text
         assert "daily_call" in dashboard
