@@ -6,7 +6,7 @@
   <title>tksim · компания</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/app.css?v=etk160">
-  <link rel="stylesheet" href="/static/company.css?v=a9ca">
+  <link rel="stylesheet" href="/static/company.css?v=b7d2">
 </head>
 <body class="company-page">
   <header class="top">
@@ -25,34 +25,26 @@
     <div class="bus" id="bus-label">LocalBus</div>
   </header>
   <main class="company-board">
-    <section class="panel">
-      <h2>Деньги</h2>
-      <div id="money-summary" class="money-summary"></div>
-      <ol id="money-history" class="money-history"></ol>
+    <section class="panel tall">
+      <h2>Рейсы и сделки</h2>
+      <ul id="trip-list" class="rows"></ul>
+    </section>
+    <section class="panel tall">
+      <h2>Грузы и предложения</h2>
+      <ul id="cargos" class="rows"></ul>
     </section>
     <section class="panel">
       <h2>Машины</h2>
       <ul id="trucks"></ul>
     </section>
     <section class="panel">
-      <h2>Рейсы</h2>
-      <ul id="trip-list"></ul>
+      <h2>Деньги</h2>
+      <div id="money-summary" class="money-summary"></div>
+      <ol id="money-history" class="money-history"></ol>
     </section>
-    <section class="panel">
-      <h2>Грузы</h2>
-      <ul id="cargos"></ul>
-    </section>
-    <section class="panel">
-      <h2>Сделки</h2>
-      <ul id="deals"></ul>
-    </section>
-    <section class="panel">
+    <section class="panel wide">
       <h2>Рейтинг контрагентов</h2>
       <ul id="ratings"></ul>
-    </section>
-    <section class="panel">
-      <h2>Предложения</h2>
-      <ul id="offers"></ul>
     </section>
     <section class="panel wide" id="parameter-journal-block" hidden>
       <h2>Дневные параметры</h2>
@@ -62,12 +54,6 @@
       </div>
       <div id="parameter-chart" class="param-chart" hidden></div>
       <ol id="parameter-journal"></ol>
-    </section>
-    <section class="panel wide">
-      <div class="toolbar">
-        <h2>Диалоги со сделкой</h2>
-      </div>
-      <ul id="dialogs"></ul>
     </section>
   </main>
   <dialog id="event-dialog">
@@ -127,6 +113,6 @@
     <button type="button" id="miss-close">Закрыть</button>
   </dialog>
   <script src="/static/format.js?v=etk146"></script>
-  <script src="/static/company.js?v=etk146"></script>
+  <script src="/static/company.js?v=etk161"></script>
 </body>
 </html>

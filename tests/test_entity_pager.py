@@ -97,7 +97,7 @@ def test_entity_pager_markup_and_wiring(tmp_path):
         company_js = client.get("/static/company.js").text
         assert "getIds: companyTripCargoIds" in company_js or "openTrip(trip.cargo_id" in company_js
         assert "getIds: companyCargoIds" in company_js
-        assert "payload.dialogs.map((item) => item.id)" in company_js
+        assert "dialogLink(deal.dialog_id, dealDialogIds)" in company_js
         # Журнал панели компании убран (#64); события листаются из журнала карточки груза.
         assert "openEvent(row, getRows)" in company_js
         assert "payload.events.filter(" not in company_js

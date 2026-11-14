@@ -557,7 +557,7 @@ def test_settings_page_stores_the_model_name_and_the_company_page_has_the_journa
         assert "row.changes" in script
         css = client.get("/static/company.css").text
         assert "has-daily-params" in css
-        assert "minmax(480px, 1.8fr)" in css
+        assert "min-height: 480px" in css
         assert "#parameter-journal" in css and "min-height: 180px" in css
         assert 'id="daily-call"' in client.get("/").text
         dashboard = client.get("/static/app.js").text

@@ -5,15 +5,18 @@ from __future__ import annotations
 from typing import Any
 
 from tksim.agents.daily import DAILY_COMPANY, parameter_chart
+from tksim.cargo.model import Cargo
 from tksim.labels import label
 from tksim.ledger import fixed_day_label
 from tksim.sim.runner import WorldSim
-from tksim.web.feed import list_dialogs
+from tksim.sim.types import LIVE_STATES, Deal, Offer
 from tksim.web.snapshot import _active_segments, build_snapshot
 
 # Полный список за длинный прогон — тысячи DOM-узлов, страница рисует только заголовки.
 COMPANY_OFFERS_LIMIT = 200
 _TERMINAL_CARGO = frozenset({"delivered", "expired"})
+# Актуальное предложение: переговоры по нему ещё идут — нет ни сделки, ни отказа, ни снятия.
+_OPEN_OFFER = frozenset({"sent", "quoted"}) | LIVE_STATES
 
 
 def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
@@ -76,6 +79,11 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
                 "recognized": False if mine is None else mine["recognized"],
                 "pair_cargo_id": deal.pair_cargo_id,
                 "pair_deal_id": deal.pair_deal_id,
+                "origin": None if cargo is None else cargo.origin,
+                "dest": None if cargo is None else cargo.dest,
+                "cargo_state": None if cargo is None else cargo.state,
+                "created_at": deal.created_at.isoformat(),
+                "dialog_id": _deal_dialog(sim, deal),
             }
         )
     deals.sort(key=lambda row: str(row["id"]), reverse=True)
@@ -106,7 +114,6 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
             "history": _limit_tail(history),
         },
         "trips": _company_trips(sim, snap["trips"], company_id),
-        "dialogs": _limit_rows(list_dialogs(sim, company=company_id, cargo=None, with_deal=True)),
         "daily_agent": company_id == DAILY_COMPANY,
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
         "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
@@ -141,33 +148,66 @@ def _company_cargos(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return _limit_rows(active + done)
 
 
+def _deal_dialog(sim: WorldSim, deal: Deal) -> str | None:
+    """Диалог Эксп→ТК, которым закончилась сделка. Свой парк диалога не ведёт."""
+    if deal.kind != "carriage":
+        return None
+    offer = sim.offers.get(deal.offer_id or "")
+    if offer is not None and offer.conversation_id:
+        return offer.conversation_id
+    for conversation in sim.bus.conversations_for_cargo(deal.cargo_id):
+        if conversation.carrier_id == deal.carrier_id and conversation.forwarder_id == deal.customer_id:
+            return conversation.conversation_id
+    return None
+
+
+def _offer_updated(sim: WorldSim, offer: Offer, cargo: Cargo) -> str:
+    """Время актуализации предложения — последняя реплика его диалога. Нет диалога — последнее изменение груза."""
+    if offer.conversation_id:
+        for message in reversed(sim.bus.messages_in(offer.conversation_id)):
+            if message.sim_at is not None:
+                return message.sim_at.isoformat()
+    moment = offer.ready_at or cargo.updated_at or cargo.created_at
+    return moment.isoformat()
+
+
 def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
-    """Предложения компании для страницы: свежие сверху, не больше COMPANY_OFFERS_LIMIT."""
-    offers = [
-        offer
-        for offer in sim.offers.values()
-        if company_id in {offer.forwarder_id, offer.carrier_id}
-    ]
-    offers.sort(key=lambda offer: offer.offer_id, reverse=True)
-    if len(offers) > COMPANY_OFFERS_LIMIT:
-        offers = offers[:COMPANY_OFFERS_LIMIT]
-    return [
-        {
-            "id": offer.offer_id,
-            "cargo_id": offer.cargo_id,
-            "forwarder_id": offer.forwarder_id,
-            "carrier_id": offer.carrier_id,
-            "state": offer.state,
-            "state_label": label(offer.state),
-            "reason": offer.reason,
-            "reason_label": label(offer.reason),
-            "rate_rub": offer.rate_rub,
-            "truck_id": offer.truck_id,
-            "round": offer.round,
-            "conversation_id": offer.conversation_id,
-        }
-        for offer in offers
-    ]
+    """Актуальные предложения компании с параметрами груза: свежая актуализация сверху.
+
+    Закрытые (сделка, отказ, снятие) страница не показывает: сделка видна в «Рейсах и сделках».
+    """
+    rows = []
+    for offer in sim.offers.values():
+        if company_id not in {offer.forwarder_id, offer.carrier_id}:
+            continue
+        if offer.state not in _OPEN_OFFER:
+            continue
+        cargo = sim.cargos.get(offer.cargo_id)
+        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in sim.deals:
+            continue
+        rows.append(
+            {
+                "id": offer.offer_id,
+                "cargo_id": offer.cargo_id,
+                "forwarder_id": offer.forwarder_id,
+                "carrier_id": offer.carrier_id,
+                "state": offer.state,
+                "state_label": label(offer.state),
+                "rate_rub": offer.rate_rub,
+                "counter_rate_rub": offer.counter_rate_rub,
+                "ask_price": offer.ask_price,
+                "truck_id": offer.truck_id,
+                "round": offer.round,
+                "conversation_id": offer.conversation_id,
+                "origin": cargo.origin,
+                "dest": cargo.dest,
+                "weight_t": cargo.weight_t,
+                "volume_m3": cargo.volume_m3,
+                "updated_at": _offer_updated(sim, offer, cargo),
+            }
+        )
+    rows.sort(key=lambda row: (row["updated_at"], row["id"]), reverse=True)
+    return _limit_rows(rows)
 
 
 def _company_ratings(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:

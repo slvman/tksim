@@ -211,7 +211,7 @@ const checks = {
   appDialogHref: /entityHref\(\s*["']dialog["']/.test(app),
   appReplyMark: /dataset\.reply/.test(app) && /focusChatReply/.test(app),
   companyApply: /async function applyDeepLink/.test(company),
-  companyTrip: /async function openTrip/.test(company) && /entityListLink\(\s*["']trip["']/.test(company),
+  companyTrip: /async function openTrip/.test(company) && /entityLink\(\s*["']trip["']/.test(company),
   companyReplyMark: /dataset\.reply/.test(company) && /focusChatReply/.test(company),
   popstate: /addEventListener\(\s*["']popstate["']/.test(app) && /addEventListener\(\s*["']popstate["']/.test(company),
 };
