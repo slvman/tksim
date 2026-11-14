@@ -1067,6 +1067,66 @@ def test_quote_check_after_the_window_stays_without_the_same_tick_branch() -> No
     assert arrival is not None and arrival.type == "same_tick_round"
 
 
+def _without_round_lift(document: dict[str, Any]) -> dict[str, Any]:
+    """Схема, какой её сохраняли до проверки «Второе плечо растит прибыль?»."""
+    lift_ids = {node["id"] for node in document["nodes"] if node["type"] == "lifts_round_profit"}
+    yes = {edge["from"]: edge["to"] for edge in document["edges"] if edge["from"] in lift_ids and edge["port"] == "yes"}
+    for edge in document["edges"]:
+        if edge["to"] in lift_ids:
+            edge["to"] = yes[edge["to"]]
+    document["nodes"] = [node for node in document["nodes"] if node["id"] not in lift_ids]
+    document["edges"] = [edge for edge in document["edges"] if edge["from"] not in lift_ids and edge["to"] not in lift_ids]
+    return document
+
+
+def test_default_scheme_takes_the_second_leg_only_after_the_profit_check() -> None:
+    """Второе плечо на схеме — только после «Второе плечо растит прибыль?». Процента в блоке нет."""
+    algorithm = DEFAULT_ALGORITHM
+    named = algorithm.node("round")
+    assert named is not None and named.type == "round_named"
+    check = algorithm.follow(named, "yes")
+    assert check is not None and check.type == "lifts_round_profit" and not check.params
+    closed = algorithm.follow(check, "yes")
+    refused = algorithm.follow(check, "no")
+    assert closed is not None and closed.type == "close_round_leg"
+    assert refused is not None and refused.type == "decline" and refused.param("reason") == "low_rate"
+    assert "20" not in check.block.hint
+
+
+def test_saved_default_before_the_profit_check_gets_it() -> None:
+    """Схема «по умолчанию» версии 6 при чтении получает проверку прибавки перед закрытием плеча."""
+    old = _without_round_lift(default_document())
+    old["version"] = 6
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    algorithm = parse_algorithm(upgraded)
+    named = algorithm.node("round")
+    assert named is not None
+    check = algorithm.follow(named, "yes")
+    assert check is not None and check.type == "lifts_round_profit" and not check.params
+    closed = algorithm.follow(check, "yes")
+    refused = algorithm.follow(check, "no")
+    assert closed is not None and closed.type == "close_round_leg"
+    assert refused is not None and refused.type == "decline" and refused.param("reason") == "low_rate"
+    assert upgrade_document(upgraded) is upgraded
+    spots = [(node.x, node.y) for node in algorithm.nodes]
+    assert all(
+        abs(ax - bx) >= 240 or abs(ay - by) >= 90
+        for index, (ax, ay) in enumerate(spots)
+        for bx, by in spots[index + 1 :]
+    )
+
+
+def test_current_scheme_without_the_profit_check_keeps_the_removal() -> None:
+    """Файл нынешней версии без проверки её не получает: её сняли намеренно."""
+    current = _without_round_lift(default_document())
+    assert upgrade_document(current) is current
+    algorithm = parse_algorithm(current)
+    named = algorithm.node("round")
+    assert named is not None and algorithm.follow(named, "yes") is not None
+    assert algorithm.follow(named, "yes").type == "close_round_leg"  # type: ignore[union-attr]
+
+
 def test_own_cargo_follows_the_scheme_into_a_round(engine: WorldEngine) -> None:
     sim = _own_and_remembered(engine)
     assert sim._own_and_shared()

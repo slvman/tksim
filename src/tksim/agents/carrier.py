@@ -23,6 +23,7 @@ from tksim.agents.rules import (
     minimum_second_leg_rate,
     passes_margin,
     round_pair_allowed,
+    second_leg_lifts_profit,
 )
 from tksim.algorithm import (
     ANSWER,
@@ -556,6 +557,8 @@ class CarrierAgent:
             return self._taken_since_ready(offer)
         if kind == "rival_better":
             return self._rival_better(flow)
+        if kind == "lifts_round_profit":
+            return self._second_leg_lifts(offer)
         if kind == "close_round_leg":
             flow.plan = self._lock_complement(offer)
             return flow.plan is not None
@@ -1411,6 +1414,36 @@ class CarrierAgent:
         if offer.round_offer_id:
             return self._known_rate(offer.carrier_id, offer.round_offer_id)
         return self._posted_rate(offer.carrier_id, partner)
+
+    def _second_leg_lifts(self, offer: Offer) -> bool:
+        """Прибыль круга с этим вторым плечом не меньше прибыли без него × (1 + прибавка / 100).
+
+        Прибавка — настройка ТК. Плана пары нет — плечо не берётся. Бронь здесь не ставится:
+        её ставит «Второе плечо круга закрыто?», и только после «да».
+        """
+        leg = self._executable_round(offer)
+        if leg is None:
+            return False
+        offer_plan, partner_plan, partner_first, partner_rate = leg
+        if offer_plan is partner_plan:
+            # Уже взятое плечо: ставка партнёра в кортеже не лежит, прибавку проверил план.
+            return True
+        cargo = self.world.cargos.get(offer.cargo_id)
+        partner = None if offer.round_cargo_id is None else self.world.cargos.get(offer.round_cargo_id)
+        if cargo is None or partner is None:
+            return False
+        offer_cost = self.world._trip_cost(cargo, offer.carrier_id, offer_plan.deadhead_km)
+        partner_cost = self.world._trip_cost(partner, offer.carrier_id, partner_plan.deadhead_km)
+        if offer_cost is None or partner_cost is None:
+            return False
+        _threshold, lift = self._pair_limits(offer.carrier_id)
+        if partner_first:
+            return second_leg_lifts_profit(
+                partner_rate, offer.rate_rub, float(partner_cost), float(offer_cost), lift_pct=lift
+            )
+        return second_leg_lifts_profit(
+            offer.rate_rub, partner_rate, float(offer_cost), float(partner_cost), lift_pct=lift
+        )
 
     def _lock_complement(self, offer: Offer) -> TripPlan | None:
         """Сначала сделка по второму плечу. Не вышла — эту перевозку не подтверждаем."""

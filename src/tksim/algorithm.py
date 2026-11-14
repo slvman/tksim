@@ -47,11 +47,14 @@ from typing import Any, cast
 # 5 — перед отказом по «нет» у «Ставка не ниже „Готов от“?» стоит круг этого тика. Файл версии 1–4 получает его при чтении.
 # 6 — сразу после трёх входов экспедитора стоит «Груз ещё свободен?». «Нет» — отказ «нет машины».
 #     Файл версии 1–5 получает ветку при чтении. «Да» ведёт туда, куда раньше вёл вход.
-VERSION = 6
+# 7 — перед «Второе плечо круга закрыто?» стоит «Второе плечо растит прибыль?».
+#     Процент — настройка ТК, не число блока. Файл версии 1–6 получает проверку при чтении.
+VERSION = 7
 MAX_NODES = 120
 # Миграция версии 5 добавляет до двух блоков на каждый из трёх входов.
+# Миграция версии 6 добавляет одну проверку прибавки перед закрытием второго плеча.
 # Файл, который уже умещался в MAX_NODES, после этого должен открываться.
-_LOAD_HEADROOM = 6
+_LOAD_HEADROOM = 8
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
 _ID_LIMIT = 40
 NODE_ID = re.compile(rf"[A-Za-z0-9_]{{1,{_ID_LIMIT}}}")
@@ -357,6 +360,16 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "check",
         "«Да», если по каждой подходящей машине у ТК жив более выгодный диалог: соло или пара "
         "«в круг» с прибавкой второго плеча. После вышедшего срока ожидания соперником считается только уже подтверждённая перевозка.",
+        ports=_YES_NO,
+        stages=(DEAL,),
+    ),
+    BlockType(
+        "lifts_round_profit",
+        "Второе плечо растит прибыль?",
+        "check",
+        "«Да», если второе плечо ещё можно закрыть и прибыль круга не меньше прибыли без него "
+        "× (1 + прибавка этой ТК / 100). Прибавка — настройка ТК, не число этого блока. "
+        "«Нет» — прибавки нет или пары нет: второе плечо не берётся.",
         ports=_YES_NO,
         stages=(DEAL,),
     ),
@@ -1467,6 +1480,79 @@ def _initiative_branches(left: int, top: int) -> tuple[list[dict[str, Any]], lis
     return nodes, links
 
 
+def _splice_round_lift(nodes: list[Any], edges: list[Any], taken: set[str]) -> None:
+    """Перед «Второе плечо круга закрыто?» — «Второе плечо растит прибыль?».
+
+    «Да» ведёт к закрытию плеча. «Нет» — туда, куда раньше вёл отказ закрытия.
+    Проверка, которая уже стоит прямо перед закрытием, не дублируется. Процент
+    в блок не пишется. Блок встаёт слева от закрытия, на первое свободное место.
+    """
+
+    def number(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    def occupied(x: float, y: float) -> bool:
+        return any(
+            isinstance(item, dict) and abs(number(item.get("x")) - x) < 240 and abs(number(item.get("y")) - y) < 90
+            for item in nodes
+        )
+
+    def tagged(source: str, suffix: str) -> str:
+        base = f"{source[: _ID_LIMIT - len(suffix)]}{suffix}"
+        unique, index = base, 2
+        while unique in taken:
+            extra = f"_{index}"
+            unique = f"{base[: _ID_LIMIT - len(extra)]}{extra}"
+            index += 1
+        taken.add(unique)
+        return unique
+
+    def place(x: float, y: float) -> tuple[float, float]:
+        for _ in range(MAX_NODES):
+            if not occupied(x, y):
+                return x, y
+            x += 280
+        return x, y
+
+    by_id = {item.get("id"): item for item in nodes if isinstance(item, dict)}
+    closes = [item for item in nodes if isinstance(item, dict) and item.get("type") == "close_round_leg"]
+    for close in closes:
+        close_id = close.get("id")
+        if not isinstance(close_id, str):
+            continue
+        incoming = [edge for edge in edges if isinstance(edge, dict) and edge.get("to") == close_id]
+        if not incoming:
+            continue
+        if any(by_id.get(edge.get("from"), {}).get("type") == "lifts_round_profit" for edge in incoming):
+            continue
+        no_edge = next(
+            (
+                edge
+                for edge in edges
+                if isinstance(edge, dict) and edge.get("from") == close_id and edge.get("port") == "no"
+            ),
+            None,
+        )
+        no_target = no_edge.get("to") if isinstance(no_edge, dict) else None
+        check_x, check_y = place(number(close.get("x")) - 280, number(close.get("y")))
+        check_id = tagged(close_id, "_lift")
+        check = {"id": check_id, "type": "lifts_round_profit", "x": check_x, "y": check_y, "flip": True}
+        nodes.append(check)
+        by_id[check_id] = check
+        for edge in incoming:
+            edge["to"] = check_id
+        edges.append({"from": check_id, "port": "yes", "to": close_id})
+        if isinstance(no_target, str):
+            edges.append({"from": check_id, "port": "no", "to": no_target})
+            continue
+        no_id = tagged(close_id, "_nolift")
+        no_x, no_y = place(check_x, check_y + 120)
+        refusal = {"id": no_id, "type": "decline", "x": no_x, "y": no_y, "params": {"reason": "low_rate"}}
+        nodes.append(refusal)
+        by_id[no_id] = refusal
+        edges.append({"from": check_id, "port": "no", "to": no_id})
+
+
 def upgrade_document(payload: Any) -> Any:
     """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
 
@@ -1476,12 +1562,12 @@ def upgrade_document(payload: Any) -> Any:
     они встают под блоками схемы. Версии 1–4 — перед отказом по «нет» у «Ставка не ниже „Готов от“?»
     проверка «Круг этого тика уже держит ставку?»: «да» закрывает пару сразу. Версии 1–5 — сразу
     после каждого входа экспедитора проверка «Груз ещё свободен?»: «нет» — отказ «нет машины»,
-    «да» — прежнее продолжение входа. Встречная за отказом возвращается только файлам версии 1–2:
-    файл версии 5, где её сняли, при чтении получает только проверку груза. Прибавка прибыли
-    второго плеча в схему блоком не входит: её считает ставка, которую уже вызывают «Назвать
-    ставку», «Встречная „Готов от“», «Проходит порог или круг?» и «Второе плечо круга закрыто?».
-    Документ нынешней версии не меняется: если входа, встречной или этой проверки в нём нет,
-    их убрали намеренно. Старый файл открывается, следующая ставка второго плеча уже с прибавкой.
+    «да» — прежнее продолжение входа. Версии 1–6 — перед «Второе плечо круга закрыто?» проверка
+    «Второе плечо растит прибыль?»: «да» закрывает плечо, «нет» ведёт туда, куда раньше вёл отказ
+    закрытия. Процент в блок не пишется: это настройка ТК. Встречная за отказом возвращается только
+    файлам версии 1–2: файл версии 5, где её сняли, при чтении получает проверку груза и прибавку,
+    не встречную. Документ нынешней версии не меняется: если входа, встречной или этой проверки
+    в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -1532,6 +1618,8 @@ def upgrade_document(payload: Any) -> Any:
         _splice_same_tick(all_nodes, all_edges, taken)
     if version < 6:
         _splice_cargo_free(all_nodes, all_edges, taken)
+    if version < 7:
+        _splice_round_lift(all_nodes, all_edges, taken)
 
     # Со версии 3 встречная — блок схемы. Снятую намеренно не возвращаем: иначе чтение файла 5
     # снова прикладывает «Готов от» к отказу, у которого выход пуст.
@@ -1765,9 +1853,10 @@ def default_document() -> dict[str, Any]:
         _node("deal_free", "cargo_free", deal + 280, 40),
         _node("deal_taken", "decline", deal + 560, 40, reason="no_truck"),
         _node("round", "round_named", deal, 160, flip=True),
-        # Второе плечо закрывается, только если его ставка даёт прибавку прибыли круга.
-        _node("leg", "close_round_leg", deal + 280, 160, flip=True),
-        _node("leg_yes", "confirm", deal + 560, 160),
+        # Второе плечо берётся, только если прибыль круга выросла на прибавку ТК. Процент — настройка, не число блока.
+        _node("lift", "lifts_round_profit", deal + 280, 160, flip=True),
+        _node("leg", "close_round_leg", deal + 560, 160, flip=True),
+        _node("leg_yes", "confirm", deal + 840, 160),
         # Ставка круга без второго плеча — всегда «низкая ставка»: встречная стоит сразу за отказом.
         _node("leg_no", "decline", deal + 280, 280, reason="low_rate"),
         _node("leg_from", "counter", deal + 560, 280),
@@ -1806,8 +1895,10 @@ def default_document() -> dict[str, Any]:
         ("proposal", "next", "deal_free"),
         ("deal_free", "yes", "round"),
         ("deal_free", "no", "deal_taken"),
-        ("round", "yes", "leg"),
+        ("round", "yes", "lift"),
         ("round", "no", "recheck"),
+        ("lift", "yes", "leg"),
+        ("lift", "no", "leg_no"),
         ("leg", "yes", "leg_yes"),
         ("leg", "no", "leg_no"),
         ("leg_no", "next", "leg_from"),
