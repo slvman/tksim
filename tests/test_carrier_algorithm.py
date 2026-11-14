@@ -19,6 +19,8 @@ from tksim.agents.rules import INSTANT_MARGIN_EXTRA, minimum_rate
 from tksim.algorithm import (
     ASK,
     DEFAULT_ALGORITHM,
+    MAX_NODES,
+    NODE_ID,
     VERSION,
     AlgoParams,
     Algorithm,
@@ -934,6 +936,76 @@ def test_saved_default_before_the_cargo_branch_gets_it() -> None:
         for index, (ax, ay) in enumerate(spots)
         for bx, by in spots[index + 1 :]
     )
+
+
+def test_version_five_long_entry_id_keeps_a_valid_taken_id() -> None:
+    """Id входа на 40 символов: суффикс `_taken` не вылезает за NODE_ID, даже если такой id уже занят."""
+    entry = "a" * 40
+    taken = f"{'a' * 34}_taken"
+    document = {
+        "version": 5,
+        "nodes": [
+            {"id": entry, "type": "start", "x": 0, "y": 0},
+            {"id": "stop", "type": "decline", "x": 0, "y": 160, "params": {"reason": "auto"}},
+            {"id": taken, "type": "has_trucks", "x": 280, "y": 0},
+        ],
+        "edges": [{"from": entry, "port": "next", "to": "stop"}],
+    }
+    parse_algorithm(document)
+    upgraded = upgrade_document(document)
+    algorithm = parse_algorithm(upgraded)
+    assert all(NODE_ID.fullmatch(node.node_id) for node in algorithm.nodes)
+    check = algorithm.follow(cast(Node, algorithm.entry("start")), "next")
+    assert check is not None and check.type == "cargo_free" and NODE_ID.fullmatch(check.node_id)
+    refusal = algorithm.follow(check, "no")
+    assert refusal is not None and refusal.type == "decline"
+    assert refusal.node_id != taken and NODE_ID.fullmatch(refusal.node_id)
+
+
+def test_version_five_keeps_a_removed_counter() -> None:
+    """Файл версии 5 со снятой встречной получает только проверку груза, не «Готов от»."""
+    document = {
+        "version": 5,
+        "nodes": [
+            {"id": "start", "type": "start", "x": 0, "y": 0},
+            {"id": "low", "type": "decline", "x": 0, "y": 160, "params": {"reason": "low_rate"}},
+        ],
+        "edges": [{"from": "start", "port": "next", "to": "low"}],
+    }
+    upgraded = upgrade_document(document)
+    algorithm = parse_algorithm(upgraded)
+    low = algorithm.node("low")
+    assert low is not None and algorithm.follow(low, "next") is None
+    assert all(node.type != "counter" for node in algorithm.nodes)
+    check = algorithm.follow(cast(Node, algorithm.entry("start")), "next")
+    assert check is not None and check.type == "cargo_free"
+
+
+def test_version_five_at_the_node_cap_still_opens() -> None:
+    """120 блоков и три входа: шесть блоков миграции не делают файл нечитаемым."""
+    nodes: list[dict[str, Any]] = [
+        {"id": "start", "type": "start", "x": 0, "y": 0},
+        {"id": "stop", "type": "decline", "x": 0, "y": 160, "params": {"reason": "no_truck"}},
+        {"id": "ask", "type": "price_request", "x": 600, "y": 0},
+        {"id": "named", "type": "quote", "x": 600, "y": 160},
+        {"id": "deal", "type": "proposal", "x": 1200, "y": 0},
+        {"id": "yes", "type": "confirm", "x": 1200, "y": 160},
+    ]
+    edges = [
+        {"from": "start", "port": "next", "to": "stop"},
+        {"from": "ask", "port": "next", "to": "named"},
+        {"from": "deal", "port": "next", "to": "yes"},
+    ]
+    nodes += [
+        {"id": f"s{index}", "type": "has_trucks", "x": 2000, "y": index * 100}
+        for index in range(MAX_NODES - len(nodes))
+    ]
+    assert len(nodes) == MAX_NODES
+    document = {"version": 5, "nodes": nodes, "edges": edges}
+    parse_algorithm(document)
+    upgraded = upgrade_document(document)
+    assert len(upgraded["nodes"]) == MAX_NODES + 6
+    parse_algorithm(upgraded)
 
 
 def test_scheme_without_the_cargo_branch_still_refuses(engine: WorldEngine) -> None:
