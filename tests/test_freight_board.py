@@ -370,7 +370,7 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
         "C-DONE": "delivered",
     }
 
-    # Доход ТК с круга: оба плеча по выезду, маржа — к сумме себестоимостей, как в правиле пары.
+    # Доход ТК с круга: плечи по погрузке и выезду, маржа — к сумме себестоимостей, как в правиле пары.
     round_trip = going["round_trip"]
     assert round_trip == done["round_trip"]
     assert [leg["cargo_id"] for leg in round_trip["legs"]] == ["C-DONE", "C-GO"]
@@ -385,6 +385,71 @@ def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> 
     assert [leg["recognized"] for leg in round_trip["legs"]] == [True, False]
     assert round_trip["recognized"] is False
     assert next(row for row in snap["trips"] if row["cargo_id"] == "C-WAIT")["round_trip"] is None
+
+
+def test_round_card_orders_empty_by_departure_and_loaded_by_pickup(engine: WorldEngine) -> None:
+    """Порожний — по выезду, гружёное плечо — по началу погрузки. Раньше выше.
+
+    У C-LATE выезд раньше всех, но погрузка позже C-MID: строка порожнего первая,
+    гружёное плечо C-LATE — после C-MID. Состав и суммы круга от порядка не зависят.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-LATE", state="in_transit"))
+    sim.plans["C-LATE"] = _plan(
+        "C-LATE",
+        now,
+        origin_city="rnd",
+        deadhead_km=300,
+        depart_at=now - timedelta(hours=10),
+        arrive_pickup=now - timedelta(hours=1),
+        load_start=now - timedelta(hours=1),
+        load_end=now,
+        arrive_dest=now + timedelta(hours=4),
+        unload_end=now + timedelta(hours=6),
+    )
+    sim.deals["C-LATE"] = _deal("C-LATE", now, pair_cargo_id="C-MID", pair_deal_id="D-C-MID")
+    sim.add_cargo(
+        _cargo(
+            now,
+            cargo_id="C-MID",
+            state="assigned",
+            origin="kzn",
+            dest="msk",
+            origin_city_id=80,
+            dest_city_id=3611,
+        )
+    )
+    sim.plans["C-MID"] = _plan(
+        "C-MID",
+        now,
+        origin_city="kzn",
+        dest_city="msk",
+        depart_at=now - timedelta(hours=5),
+        arrive_pickup=now - timedelta(hours=5),
+        load_start=now - timedelta(hours=5),
+        load_end=now - timedelta(hours=3),
+        arrive_dest=now - timedelta(hours=1),
+        unload_end=now,
+    )
+    sim.deals["C-MID"] = _deal(
+        "C-MID",
+        now,
+        deal_id="D-C-MID",
+        pair_cargo_id="C-LATE",
+        pair_deal_id="D-C-LATE",
+    )
+
+    late = sim.round_trip_money("C-LATE")
+    mid = sim.round_trip_money("C-MID")
+    assert late is not None and mid is not None
+    order = [("empty", "C-LATE"), ("loaded", "C-MID"), ("loaded", "C-LATE")]
+    assert [(leg["kind"], leg["cargo_id"]) for leg in late["legs"]] == order
+    assert [(leg["kind"], leg["cargo_id"]) for leg in mid["legs"]] == order
+    assert late["revenue_rub"] == mid["revenue_rub"]
+    assert late["cost_rub"] == mid["cost_rub"]
+    assert late["profit_rub"] == mid["profit_rub"]
+    assert {leg["cargo_id"] for leg in late["legs"]} == {"C-LATE", "C-MID"}
 
 
 def test_trip_stats_stages_money_rounds_and_carriers(engine: WorldEngine) -> None:

@@ -197,12 +197,15 @@ def test_between_leg_stays_on_the_next_cargo_and_shows_in_money_and_round(engine
     nxt_loaded = loaded[1]
     assert nxt_loaded["cost_rub"] == nxt["cost_rub"] - between_rub
     assert nxt_loaded["cost_rub"] + empty[1]["cost_rub"] == nxt["cost_rub"]
+    out_plan = sim.plans["C-OUT"]
+    next_plan = sim.plans["C-NEXT"]
+    assert out_plan.depart_at < out_plan.load_start < next_plan.depart_at < next_plan.load_start
     kinds = [(leg["kind"], leg["cargo_id"]) for leg in round_trip["legs"]]
     assert kinds == [
-        ("loaded", "C-OUT"),
         ("empty", "C-OUT"),
-        ("loaded", "C-NEXT"),
+        ("loaded", "C-OUT"),
         ("empty", "C-NEXT"),
+        ("loaded", "C-NEXT"),
     ]
 
     if shutil.which("node") is None:
