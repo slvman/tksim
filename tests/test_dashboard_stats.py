@@ -556,8 +556,19 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert 'id="kpis"' in page and 'id="panel-fleet"' in page and 'id="fleet"' in page
     assert 'id="chart-tip"' in page
     assert page.index("/static/stats.js") < page.index("/static/app.js")
-    for slot in ("rep-line", "rep-coverage", "rep-dirs", "rep-offers", "rep-dialogs", "rep-pairs", "rep-days"):
+    for slot in (
+        "rep-line",
+        "rep-coverage",
+        "rep-margin-split",
+        "rep-direct-profit",
+        "rep-dirs",
+        "rep-offers",
+        "rep-dialogs",
+        "rep-pairs",
+        "rep-days",
+    ):
         assert f'id="{slot}"' in page
+    assert ">Распределение маржи<" in page and ">Прибыль ТК на прямом грузе<" in page
     assert ">Диалоги<" in page
     for label in (
         "всего",
@@ -571,7 +582,13 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     ):
         assert label in stats_js.text
     assert "function dialogsHtml(" in stats_js.text
+    assert "function marginSplitHtml(" in stats_js.text
+    assert "function directProfitHtml(" in stats_js.text
+    assert "Нет грузов через экспедитора" in stats_js.text
+    assert "Нет прямых грузов без экспедитора" in stats_js.text
+    assert "нельзя посчитать" in stats_js.text
     assert "stats.dialogs" in stats_js.text
+    assert "role_margin" in stats_js.text
     assert stats_js.status_code == 200
     assert stats_js.headers["cache-control"] == "no-cache"
     for name in ("renderStats", "renderCargoFunnel", "companyPlHtml", "fleetSvg", "renderReport"):
@@ -585,6 +602,12 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert stats["dialogs"]["total"] == 0
     assert stats["dialogs"]["avg_replies"] is None
     assert stats["dialogs"]["refusals"] == {"low_rate": 0, "late": 0, "no_truck": 0}
+    split = state["freight"]["trips"]["role_margin"]
+    assert split["via"]["trips"] == 0
+    assert split["via"]["forwarder_margin_pct"] is None
+    assert split["via"]["carrier_margin_pct"] is None
+    assert split["direct"]["trips"] == 0
+    assert split["direct"]["avg_profit_rub"] is None
 
 
 FORMAT_RUN = r"""

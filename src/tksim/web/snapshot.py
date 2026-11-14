@@ -464,6 +464,78 @@ def _trip_stats(sim: WorldSim, rows: list[dict[str, Any]], fleet: list[dict[str,
             "single_margin_pct": _pct(single_profit, single_cost),
         },
         "carriers": carriers,
+        "role_margin": _role_margin(rows),
+    }
+
+
+def _party_margin(row: dict[str, Any], role: str, base_key: str) -> float | None:
+    """Маржа одной стороны рейса: как ``lineMarginPct`` и блок «Деньги рейсов».
+
+    Экспедитор — прибыль к цене заказчика (выручка). ТК — прибыль к себестоимости.
+    База не больше нуля — маржи нет, это не ноль.
+    """
+    lines = [line for line in row["money"] if line["role"] == role]
+    if not lines:
+        return None
+    base = sum(int(line[base_key]) for line in lines)
+    if base <= 0:
+        return None
+    profit = sum(int(line["profit_rub"]) for line in lines)
+    return 100.0 * profit / base
+
+
+def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Средние маржи на рейсах через экспедитора и средняя прибыль ТК на прямых.
+
+    Суммы — ``profit_rub``, ``revenue_rub`` и ``cost_rub`` строк сделки, те же, что в
+    статистике рейсов. Рейс через экспедитора — в деньгах есть строка экспедитора.
+    Прямой — строка ТК есть, строки экспедитора нет (свой парк). Снятые сюда не входят:
+    их нет среди рейсов. Завершённые и ещё в деле считаются вместе.
+
+    Усредняется маржа каждого такого рейса, равный вес. Это не доля от суммы прибылей
+    и не маржа, посчитанная по уже сложенным суммам. Прямая прибыль — среднее
+    ``profit_rub`` ТК по прямым рейсам. Нет рейсов — среднее пустое, не ноль.
+    """
+    via: list[dict[str, Any]] = []
+    direct: list[dict[str, Any]] = []
+    for row in rows:
+        money = row["money"]
+        if not money:
+            continue
+        if any(line["role"] == "forwarder" for line in money):
+            via.append(row)
+        elif any(line["role"] == "carrier" for line in money):
+            direct.append(row)
+    forwarder = [margin for row in via if (margin := _party_margin(row, "forwarder", "revenue_rub")) is not None]
+    carrier = [margin for row in via if (margin := _party_margin(row, "carrier", "cost_rub")) is not None]
+    profits = [
+        float(sum(int(line["profit_rub"]) for line in row["money"] if line["role"] == "carrier"))
+        for row in direct
+        if any(line["role"] == "carrier" for line in row["money"])
+    ]
+
+    def phases(selected: list[dict[str, Any]]) -> tuple[int, int]:
+        completed = sum(1 for row in selected if row.get("phase") == "completed")
+        return completed, len(selected) - completed
+
+    via_done, via_live = phases(via)
+    direct_done, direct_live = phases(direct)
+    return {
+        "via": {
+            "trips": len(via),
+            "completed": via_done,
+            "active": via_live,
+            "forwarder_margin_pct": _mean(forwarder),
+            "forwarder_n": len(forwarder),
+            "carrier_margin_pct": _mean(carrier),
+            "carrier_n": len(carrier),
+        },
+        "direct": {
+            "trips": len(direct),
+            "completed": direct_done,
+            "active": direct_live,
+            "avg_profit_rub": _mean(profits),
+        },
     }
 
 

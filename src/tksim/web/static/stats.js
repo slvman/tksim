@@ -1107,6 +1107,52 @@ function daysSvg(w, stats) {
   };
 }
 
+function phaseNote(block) {
+  return `завершены ${absNum(block.completed)} · в деле ${absNum(block.active)}`;
+}
+
+/** Ячейка маржи. Нет рейсов с положительной базой — не «0 %». */
+function marginCell(pct, n, title, color, ink) {
+  if (!n || pct == null) {
+    const tip = `<b>${esc(title)}</b><br>по этим рейсам маржу не посчитать`;
+    return `<span class="cell is-empty" data-tip="${esc(tip)}"><b>нельзя посчитать</b><span>${esc(title)}</span></span>`;
+  }
+  const tip = `<b>${esc(title)}</b><br>${marginText(pct)} · рейсов ${absNum(n)}`;
+  return `<span class="cell" style="background:${color};color:${ink}" data-tip="${esc(tip)}"><b>${marginText(pct)}</b><span>${esc(title)}</span></span>`;
+}
+
+function marginSplitHtml(split) {
+  const via = (split && split.via) || { trips: 0 };
+  if (!via.trips) return { html: "", note: "Нет грузов через экспедитора." };
+  const html = [
+    marginCell(via.forwarder_margin_pct, via.forwarder_n, "экспедитор, к цене", "#6cb0f0", "#0b121a"),
+    marginCell(via.carrier_margin_pct, via.carrier_n, "ТК, к себестоимости", "#55c48b", "#0b121a"),
+  ].join("");
+  let note = `${phaseNote(via)}.`;
+  if (via.forwarder_n !== via.trips || via.carrier_n !== via.trips) {
+    const fwd = via.forwarder_n
+      ? `маржа экспедитора — по ${absNum(via.forwarder_n)} ${plural(via.forwarder_n, "рейсу", "рейсам", "рейсам")} с ценой`
+      : "маржу экспедитора не посчитать: нет положительной цены";
+    const car = via.carrier_n
+      ? `маржа ТК — по ${absNum(via.carrier_n)} ${plural(via.carrier_n, "рейсу", "рейсам", "рейсам")} с себестоимостью`
+      : "маржу ТК не посчитать: нет положительной себестоимости";
+    note += ` ${fwd[0].toUpperCase()}${fwd.slice(1)}. ${car[0].toUpperCase()}${car.slice(1)}.`;
+  } else {
+    note += ` Среднее по ${absNum(via.trips)} ${plural(via.trips, "рейсу", "рейсам", "рейсам")}, равный вес.`;
+  }
+  return { html, note };
+}
+
+function directProfitHtml(split) {
+  const direct = (split && split.direct) || { trips: 0 };
+  if (!direct.trips || direct.avg_profit_rub == null) return { html: "", note: "Нет прямых грузов без экспедитора." };
+  const value = Number(direct.avg_profit_rub);
+  const color = value < 0 ? "#f07167" : value > 0 ? "#55c48b" : "#5d6b7c";
+  const tip = `<b>средняя прибыль ТК</b><br>${signedRubText(value)} на рейс · ${phaseNote(direct)}`;
+  const html = `<span class="cell" style="background:${color};color:#0b121a" data-tip="${esc(tip)}"><b>${signedRubText(value)}</b><span>на рейс, ₽</span></span>`;
+  return { html, note: `${phaseNote(direct)}.` };
+}
+
 function setHtml(selector, html) {
   const node = reportEl.querySelector(selector);
   if (node) node.innerHTML = html;
@@ -1122,7 +1168,8 @@ function renderReport() {
   const stats = state.stats;
   const live = (state.freight.live || []).map((row) => row.vs_avg_pct);
   const widths = ["#rep-line", "#rep-dirs", "#rep-days"].map(chartWidth);
-  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, stats.dialogs, state.freight.directions, live, widths])) return;
+  const split = state.freight.trips && state.freight.trips.role_margin;
+  if (unchanged("report", [stats.days, stats.cargos, stats.companies, stats.offers, stats.ratings, stats.ladder, stats.dialogs, state.freight.directions, live, widths, split])) return;
   const first = stats.days[0];
   const last = stats.days[stats.days.length - 1];
   setHtml("#rep-range", `${dayLabel(first)} — ${dayLabel(last)} · ${stats.days.length} ${plural(stats.days.length, "день", "дня", "дней")} · грузов ${state.freight.cargos.created || 0} · сделок ${state.deals.length}`);
@@ -1137,6 +1184,12 @@ function renderReport() {
   const coverage = coverageHtml(stats);
   setHtml("#rep-coverage", coverage.html);
   setHtml("#rep-coverage-note", coverage.note);
+  const margin = marginSplitHtml(split);
+  setHtml("#rep-margin-split", margin.html);
+  setHtml("#rep-margin-note", margin.note);
+  const direct = directProfitHtml(split);
+  setHtml("#rep-direct-profit", direct.html);
+  setHtml("#rep-direct-note", direct.note);
   const directions = state.freight.directions || [];
   if (widths[1] > 0) setHtml("#rep-dirs", directions.length ? directionsSvg(widths[1], directions) : '<p class="freight-empty">Грузов ещё нет</p>');
   setHtml("#rep-dirs-note", directionsNote());

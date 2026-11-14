@@ -17,7 +17,7 @@ from tksim.rates.provider import FixtureRateProvider, GapRateProvider
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import Deal, WorldSim
 from tksim.web.app import create_app
-from tksim.web.snapshot import build_snapshot
+from tksim.web.snapshot import _role_margin, build_snapshot
 from tksim.world.engine import WorldEngine
 
 FIXTURE = Path(__file__).parent / "fixtures" / "average_prices_demo.json"
@@ -735,3 +735,119 @@ def test_trip_table_stage_money_and_bar(tmp_path: Path) -> None:
     # Машина уже в городе погрузки: подгона нет.
     assert payload["localParts"] == [["hold", 2], ["move", 3], ["hold", 2]]
     assert payload["progress"] == [0, 0.5, 1]
+
+
+def _party(role: str, revenue: int, cost: int, profit: int) -> dict[str, object]:
+    return {"role": role, "revenue_rub": revenue, "cost_rub": cost, "profit_rub": profit}
+
+
+def test_role_margin_averages_each_trip_and_skips_a_missing_base() -> None:
+    """Среднее маржи рейса, не маржа от уже сложенных сумм. Нет базы — не ноль."""
+    rows = [
+        {
+            "phase": "completed",
+            "money": [
+                _party("forwarder", 10_000, 9_000, 1_000),
+                _party("carrier", 9_000, 20_000, 1_000),
+            ],
+        },
+        {
+            "phase": "in_transit",
+            "money": [
+                _party("forwarder", 10_000, 5_000, 5_000),
+                _party("carrier", 5_000, 10_000, 9_000),
+            ],
+        },
+        {
+            "phase": "completed",
+            "money": [
+                _party("forwarder", 0, 0, 0),
+                _party("carrier", 4_000, 8_000, 4_000),
+            ],
+        },
+        {"phase": "completed", "money": [_party("carrier", 10_000, 6_000, 4_000)]},
+        {"phase": "waiting", "money": [_party("carrier", 2_000, 6_000, -4_000)]},
+        {"phase": "completed", "money": [_party("carrier", 1_000, 1_000, 0)]},
+        {"phase": "completed", "money": []},
+    ]
+    split = _role_margin(rows)
+    via = split["via"]
+    assert (via["trips"], via["completed"], via["active"]) == (3, 2, 1)
+    assert via["forwarder_n"] == 2
+    assert via["forwarder_margin_pct"] == pytest.approx((10 + 50) / 2)
+    assert via["carrier_n"] == 3
+    assert via["carrier_margin_pct"] == pytest.approx((5 + 90 + 50) / 3)
+    pooled = 100 * (1_000 + 9_000 + 4_000) / (20_000 + 10_000 + 8_000)
+    assert via["carrier_margin_pct"] != pytest.approx(pooled)
+    direct = split["direct"]
+    assert (direct["trips"], direct["completed"], direct["active"]) == (3, 2, 1)
+    assert direct["avg_profit_rub"] == pytest.approx(0)
+
+    empty = _role_margin([])
+    assert empty["via"]["trips"] == 0
+    assert empty["via"]["forwarder_margin_pct"] is None
+    assert empty["via"]["carrier_margin_pct"] is None
+    assert empty["direct"]["trips"] == 0
+    assert empty["direct"]["avg_profit_rub"] is None
+
+
+def test_role_margin_uses_deal_money_lines(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-A", state="delivered"))
+    sim.plans["C-A"] = _plan(
+        "C-A",
+        now,
+        depart_at=now - timedelta(hours=6),
+        arrive_pickup=now - timedelta(hours=6),
+        load_start=now - timedelta(hours=6),
+        load_end=now - timedelta(hours=3),
+        arrive_dest=now - timedelta(hours=1),
+        unload_end=now,
+    )
+    sim.deals["C-A"] = _deal("C-A", now, customer_price_rub=15_000, carrier_rate_rub=12_000)
+    sim.add_cargo(_cargo(now, cargo_id="C-B", state="in_transit", origin="kzn", dest="msk", origin_city_id=80, dest_city_id=3611))
+    sim.plans["C-B"] = _plan("C-B", now, origin_city="kzn", dest_city="msk")
+    sim.deals["C-B"] = _deal("C-B", now, customer_price_rub=22_000, carrier_rate_rub=9_000)
+    sim.add_cargo(_cargo(now, cargo_id="C-OWN", state="assigned", owner_company_id="ТК2", origin="msk", dest="yar"))
+    sim.plans["C-OWN"] = _plan(
+        "C-OWN",
+        now,
+        truck_id="ТК2-1",
+        dest_city="yar",
+        depart_at=now + timedelta(hours=2),
+        arrive_pickup=now + timedelta(hours=2),
+        load_start=now + timedelta(hours=2),
+        load_end=now + timedelta(hours=2),
+        arrive_dest=now + timedelta(hours=8),
+        unload_end=now + timedelta(hours=8),
+    )
+    sim.deals["C-OWN"] = _deal(
+        "C-OWN",
+        now,
+        kind="own_fleet",
+        customer_id="ТК2",
+        carrier_id="ТК2",
+        truck_id="ТК2-1",
+        customer_price_rub=18_000,
+        carrier_rate_rub=None,
+    )
+
+    trips = build_snapshot(sim, pulse=None)["freight"]["trips"]
+    split = trips["role_margin"]
+    forwarder = []
+    carrier = []
+    for cargo_id in ("C-A", "C-B"):
+        lines = {line["role"]: line for line in sim.deal_money(cargo_id)}
+        assert set(lines) == {"forwarder", "carrier"}
+        forwarder.append(100 * lines["forwarder"]["profit_rub"] / lines["forwarder"]["revenue_rub"])
+        carrier.append(100 * lines["carrier"]["profit_rub"] / lines["carrier"]["cost_rub"])
+    via = split["via"]
+    assert via["trips"] == 2 and via["completed"] == 1 and via["active"] == 1
+    assert via["forwarder_margin_pct"] == pytest.approx(sum(forwarder) / 2)
+    assert via["carrier_margin_pct"] == pytest.approx(sum(carrier) / 2)
+    own = sim.deal_money("C-OWN")
+    assert [line["role"] for line in own] == ["carrier"]
+    direct = split["direct"]
+    assert direct["trips"] == 1 and direct["completed"] == 0 and direct["active"] == 1
+    assert direct["avg_profit_rub"] == own[0]["profit_rub"]
