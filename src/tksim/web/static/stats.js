@@ -1111,34 +1111,29 @@ function phaseNote(block) {
   return `завершены ${absNum(block.completed)} · в деле ${absNum(block.active)}`;
 }
 
-/** Ячейка маржи. Нет рейсов с положительной базой — не «0 %». */
-function marginCell(pct, n, title, color, ink) {
+/** Доля прибыли на рейсе. Нет рейсов с положительной суммой — не «0 %». */
+function shareCell(pct, n, title, color, ink) {
   if (!n || pct == null) {
-    const tip = `<b>${esc(title)}</b><br>по этим рейсам маржу не посчитать`;
-    return `<span class="cell is-empty" data-tip="${esc(tip)}"><b>нельзя посчитать</b><span>${esc(title)}</span></span>`;
+    return "";
   }
-  const tip = `<b>${esc(title)}</b><br>${marginText(pct)} · рейсов ${absNum(n)}`;
+  const tip = `<b>${esc(title)}</b><br>${marginText(pct)} прибыли рейса · рейсов ${absNum(n)}<br><span class="t-mu">не маржа к цене и не маржа к себестоимости</span>`;
   return `<span class="cell" style="background:${color};color:${ink}" data-tip="${esc(tip)}"><b>${marginText(pct)}</b><span>${esc(title)}</span></span>`;
 }
 
 function marginSplitHtml(split) {
   const via = (split && split.via) || { trips: 0 };
   if (!via.trips) return { html: "", note: "Нет грузов через экспедитора." };
+  if (!via.split_n || via.forwarder_share_pct == null || via.carrier_share_pct == null) {
+    return { html: "", note: "Доли не посчитать: сумма прибылей нулевая или отрицательная." };
+  }
   const html = [
-    marginCell(via.forwarder_margin_pct, via.forwarder_n, "экспедитор, к цене", "#6cb0f0", "#0b121a"),
-    marginCell(via.carrier_margin_pct, via.carrier_n, "ТК, к себестоимости", "#55c48b", "#0b121a"),
+    shareCell(via.forwarder_share_pct, via.split_n, "экспедитор, доля прибыли", "#6cb0f0", "#0b121a"),
+    shareCell(via.carrier_share_pct, via.split_n, "ТК, доля прибыли", "#55c48b", "#0b121a"),
   ].join("");
-  let note = `${phaseNote(via)}.`;
-  if (via.forwarder_n !== via.trips || via.carrier_n !== via.trips) {
-    const fwd = via.forwarder_n
-      ? `маржа экспедитора — по ${absNum(via.forwarder_n)} ${plural(via.forwarder_n, "рейсу", "рейсам", "рейсам")} с ценой`
-      : "маржу экспедитора не посчитать: нет положительной цены";
-    const car = via.carrier_n
-      ? `маржа ТК — по ${absNum(via.carrier_n)} ${plural(via.carrier_n, "рейсу", "рейсам", "рейсам")} с себестоимостью`
-      : "маржу ТК не посчитать: нет положительной себестоимости";
-    note += ` ${fwd[0].toUpperCase()}${fwd.slice(1)}. ${car[0].toUpperCase()}${car.slice(1)}.`;
-  } else {
-    note += ` Среднее по ${absNum(via.trips)} ${plural(via.trips, "рейсу", "рейсам", "рейсам")}, равный вес.`;
+  let note = `${phaseNote(via)}. Среднее по ${absNum(via.split_n)} ${plural(via.split_n, "рейсу", "рейсам", "рейсам")}, равный вес.`;
+  const skipped = via.trips - via.split_n;
+  if (skipped > 0) {
+    note += ` ${absNum(skipped)} ${plural(skipped, "рейс", "рейса", "рейсов")} не ${plural(skipped, "вошёл", "вошли", "вошли")}: сумма прибылей не положительная.`;
   }
   return { html, note };
 }

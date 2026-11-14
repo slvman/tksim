@@ -569,6 +569,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     ):
         assert f'id="{slot}"' in page
     assert ">Распределение маржи<" in page and ">Прибыль ТК на прямом грузе<" in page
+    assert "Доли прибыли на рейсе" in page
+    assert "Не маржа к цене и не маржа к себестоимости." in page
     assert ">Диалоги<" in page
     for label in (
         "всего",
@@ -586,7 +588,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert "function directProfitHtml(" in stats_js.text
     assert "Нет грузов через экспедитора" in stats_js.text
     assert "Нет прямых грузов без экспедитора" in stats_js.text
-    assert "нельзя посчитать" in stats_js.text
+    assert "Доли не посчитать: сумма прибылей нулевая или отрицательная." in stats_js.text
+    assert "доля прибыли" in stats_js.text
     assert "stats.dialogs" in stats_js.text
     assert "role_margin" in stats_js.text
     assert stats_js.status_code == 200
@@ -603,9 +606,9 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert stats["dialogs"]["avg_replies"] is None
     assert stats["dialogs"]["refusals"] == {"low_rate": 0, "late": 0, "no_truck": 0}
     split = state["freight"]["trips"]["role_margin"]
-    assert split["via"]["trips"] == 0
-    assert split["via"]["forwarder_margin_pct"] is None
-    assert split["via"]["carrier_margin_pct"] is None
+    assert split["via"]["trips"] == 0 and split["via"]["split_n"] == 0
+    assert split["via"]["forwarder_share_pct"] is None
+    assert split["via"]["carrier_share_pct"] is None
     assert split["direct"]["trips"] == 0
     assert split["direct"]["avg_profit_rub"] is None
 

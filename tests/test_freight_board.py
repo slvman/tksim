@@ -741,14 +741,14 @@ def _party(role: str, revenue: int, cost: int, profit: int) -> dict[str, object]
     return {"role": role, "revenue_rub": revenue, "cost_rub": cost, "profit_rub": profit}
 
 
-def test_role_margin_averages_each_trip_and_skips_a_missing_base() -> None:
-    """Среднее маржи рейса, не маржа от уже сложенных сумм. Нет базы — не ноль."""
+def test_role_margin_averages_profit_shares_and_skips_a_non_positive_sum() -> None:
+    """Доля прибыли рейса, равный вес. Сумма не больше нуля в среднее не входит и не становится нулём."""
     rows = [
         {
             "phase": "completed",
             "money": [
                 _party("forwarder", 10_000, 9_000, 1_000),
-                _party("carrier", 9_000, 20_000, 1_000),
+                _party("carrier", 9_000, 8_000, 1_000),
             ],
         },
         {
@@ -761,8 +761,22 @@ def test_role_margin_averages_each_trip_and_skips_a_missing_base() -> None:
         {
             "phase": "completed",
             "money": [
-                _party("forwarder", 0, 0, 0),
-                _party("carrier", 4_000, 8_000, 4_000),
+                _party("forwarder", 8_000, 8_000, 0),
+                _party("carrier", 4_000, 0, 4_000),
+            ],
+        },
+        {
+            "phase": "completed",
+            "money": [
+                _party("forwarder", 10_000, 10_500, -500),
+                _party("carrier", 10_500, 11_000, -500),
+            ],
+        },
+        {
+            "phase": "waiting",
+            "money": [
+                _party("forwarder", 5_000, 4_800, 200),
+                _party("carrier", 4_800, 5_000, -200),
             ],
         },
         {"phase": "completed", "money": [_party("carrier", 10_000, 6_000, 4_000)]},
@@ -772,23 +786,38 @@ def test_role_margin_averages_each_trip_and_skips_a_missing_base() -> None:
     ]
     split = _role_margin(rows)
     via = split["via"]
-    assert (via["trips"], via["completed"], via["active"]) == (3, 2, 1)
-    assert via["forwarder_n"] == 2
-    assert via["forwarder_margin_pct"] == pytest.approx((10 + 50) / 2)
-    assert via["carrier_n"] == 3
-    assert via["carrier_margin_pct"] == pytest.approx((5 + 90 + 50) / 3)
-    pooled = 100 * (1_000 + 9_000 + 4_000) / (20_000 + 10_000 + 8_000)
-    assert via["carrier_margin_pct"] != pytest.approx(pooled)
+    assert (via["trips"], via["completed"], via["active"]) == (5, 3, 2)
+    assert via["split_n"] == 3
+    forwarder = (50 + 100 * 5_000 / 14_000 + 0) / 3
+    assert via["forwarder_share_pct"] == pytest.approx(forwarder)
+    assert via["carrier_share_pct"] == pytest.approx(100 - forwarder)
+    pooled = 100 * (1_000 + 5_000 + 0) / (2_000 + 14_000 + 4_000)
+    assert via["forwarder_share_pct"] != pytest.approx(pooled)
     direct = split["direct"]
     assert (direct["trips"], direct["completed"], direct["active"]) == (3, 2, 1)
     assert direct["avg_profit_rub"] == pytest.approx(0)
 
     empty = _role_margin([])
-    assert empty["via"]["trips"] == 0
-    assert empty["via"]["forwarder_margin_pct"] is None
-    assert empty["via"]["carrier_margin_pct"] is None
+    assert empty["via"]["trips"] == 0 and empty["via"]["split_n"] == 0
+    assert empty["via"]["forwarder_share_pct"] is None
+    assert empty["via"]["carrier_share_pct"] is None
     assert empty["direct"]["trips"] == 0
     assert empty["direct"]["avg_profit_rub"] is None
+
+    dead = _role_margin(
+        [
+            {
+                "phase": "completed",
+                "money": [
+                    _party("forwarder", 10_000, 10_000, 0),
+                    _party("carrier", 8_000, 9_000, -1_000),
+                ],
+            }
+        ]
+    )["via"]
+    assert dead["trips"] == 1 and dead["split_n"] == 0
+    assert dead["forwarder_share_pct"] is None
+    assert dead["carrier_share_pct"] is None
 
 
 def test_role_margin_uses_deal_money_lines(engine: WorldEngine) -> None:
@@ -836,16 +865,17 @@ def test_role_margin_uses_deal_money_lines(engine: WorldEngine) -> None:
     trips = build_snapshot(sim, pulse=None)["freight"]["trips"]
     split = trips["role_margin"]
     forwarder = []
-    carrier = []
     for cargo_id in ("C-A", "C-B"):
         lines = {line["role"]: line for line in sim.deal_money(cargo_id)}
         assert set(lines) == {"forwarder", "carrier"}
-        forwarder.append(100 * lines["forwarder"]["profit_rub"] / lines["forwarder"]["revenue_rub"])
-        carrier.append(100 * lines["carrier"]["profit_rub"] / lines["carrier"]["cost_rub"])
+        total = lines["forwarder"]["profit_rub"] + lines["carrier"]["profit_rub"]
+        assert total > 0
+        forwarder.append(100 * lines["forwarder"]["profit_rub"] / total)
     via = split["via"]
-    assert via["trips"] == 2 and via["completed"] == 1 and via["active"] == 1
-    assert via["forwarder_margin_pct"] == pytest.approx(sum(forwarder) / 2)
-    assert via["carrier_margin_pct"] == pytest.approx(sum(carrier) / 2)
+    assert via["trips"] == 2 and via["split_n"] == 2
+    assert via["completed"] == 1 and via["active"] == 1
+    assert via["forwarder_share_pct"] == pytest.approx(sum(forwarder) / 2)
+    assert via["carrier_share_pct"] == pytest.approx(100 - sum(forwarder) / 2)
     own = sim.deal_money("C-OWN")
     assert [line["role"] for line in own] == ["carrier"]
     direct = split["direct"]

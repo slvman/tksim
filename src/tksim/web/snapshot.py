@@ -468,33 +468,33 @@ def _trip_stats(sim: WorldSim, rows: list[dict[str, Any]], fleet: list[dict[str,
     }
 
 
-def _party_margin(row: dict[str, Any], role: str, base_key: str) -> float | None:
-    """Маржа одной стороны рейса: как ``lineMarginPct`` и блок «Деньги рейсов».
+def _role_profit(row: dict[str, Any], role: str) -> int:
+    return sum(int(line["profit_rub"]) for line in row["money"] if line["role"] == role)
 
-    Экспедитор — прибыль к цене заказчика (выручка). ТК — прибыль к себестоимости.
-    База не больше нуля — маржи нет, это не ноль.
-    """
-    lines = [line for line in row["money"] if line["role"] == role]
-    if not lines:
+
+def _profit_shares(row: dict[str, Any]) -> tuple[float, float] | None:
+    """Доли одной прибыли рейса. Сумма нулевая или отрицательная — доли нет, это не ноль."""
+    forwarder = _role_profit(row, "forwarder")
+    carrier = _role_profit(row, "carrier")
+    total = forwarder + carrier
+    if total <= 0:
         return None
-    base = sum(int(line[base_key]) for line in lines)
-    if base <= 0:
-        return None
-    profit = sum(int(line["profit_rub"]) for line in lines)
-    return 100.0 * profit / base
+    forwarder_share = 100.0 * forwarder / total
+    return forwarder_share, 100.0 - forwarder_share
 
 
 def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Средние маржи на рейсах через экспедитора и средняя прибыль ТК на прямых.
+    """Доли прибыли на рейсах через экспедитора и средняя прибыль ТК на прямых.
 
-    Суммы — ``profit_rub``, ``revenue_rub`` и ``cost_rub`` строк сделки, те же, что в
-    статистике рейсов. Рейс через экспедитора — в деньгах есть строка экспедитора.
+    Суммы — ``profit_rub`` строк сделки, те же, что в статистике рейсов.
+    Рейс через экспедитора — в деньгах есть строка экспедитора.
     Прямой — строка ТК есть, строки экспедитора нет (свой парк). Снятые сюда не входят:
     их нет среди рейсов. Завершённые и ещё в деле считаются вместе.
 
-    Усредняется маржа каждого такого рейса, равный вес. Это не доля от суммы прибылей
-    и не маржа, посчитанная по уже сложенным суммам. Прямая прибыль — среднее
-    ``profit_rub`` ТК по прямым рейсам. Нет рейсов — среднее пустое, не ноль.
+    Доля экспедитора — его прибыль к сумме прибылей экспедитора и ТК, доля ТК — остаток.
+    Усредняются доли рейса, равный вес. Сумма прибылей не больше нуля в среднее не входит.
+    Это не маржа к цене и не маржа к себестоимости. Прямая прибыль — среднее
+    ``profit_rub`` ТК по прямым рейсам. Нет рейсов или нет положительной суммы — пусто, не ноль.
     """
     via: list[dict[str, Any]] = []
     direct: list[dict[str, Any]] = []
@@ -506,13 +506,8 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
             via.append(row)
         elif any(line["role"] == "carrier" for line in money):
             direct.append(row)
-    forwarder = [margin for row in via if (margin := _party_margin(row, "forwarder", "revenue_rub")) is not None]
-    carrier = [margin for row in via if (margin := _party_margin(row, "carrier", "cost_rub")) is not None]
-    profits = [
-        float(sum(int(line["profit_rub"]) for line in row["money"] if line["role"] == "carrier"))
-        for row in direct
-        if any(line["role"] == "carrier" for line in row["money"])
-    ]
+    shares = [pair for row in via if (pair := _profit_shares(row)) is not None]
+    profits = [float(_role_profit(row, "carrier")) for row in direct]
 
     def phases(selected: list[dict[str, Any]]) -> tuple[int, int]:
         completed = sum(1 for row in selected if row.get("phase") == "completed")
@@ -525,10 +520,9 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "trips": len(via),
             "completed": via_done,
             "active": via_live,
-            "forwarder_margin_pct": _mean(forwarder),
-            "forwarder_n": len(forwarder),
-            "carrier_margin_pct": _mean(carrier),
-            "carrier_n": len(carrier),
+            "split_n": len(shares),
+            "forwarder_share_pct": _mean([pair[0] for pair in shares]),
+            "carrier_share_pct": _mean([pair[1] for pair in shares]),
         },
         "direct": {
             "trips": len(direct),
