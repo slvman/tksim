@@ -1538,17 +1538,21 @@ class CarrierAgent:
         partner_cost: float,
         *,
         threshold: float,
-        lift: float,
     ) -> bool:
         """Грубый отсев до плана: какое плечо первое, ещё неизвестно.
 
-        Порожний подгон только увеличивает себестоимость. Если ни один порядок
-        не проходит без него, с ним тоже не пройдёт.
+        Порожний подгон только увеличивает себестоимость. Общая маржа и покрытие
+        себестоимости обратного от этого только хуже: если ни один порядок не
+        проходит без подгона, с ним тоже не пройдёт.
+
+        Прибавка прибыли здесь не проверяется. Подгон первого плеча уменьшает его
+        прибыль и может сделать прибавку выполнимой, хотя на одном гружёном пробеге
+        она не сходилась. Её считают уже по полной себестоимости.
         """
         return self._travel_pair_allowed(
-            new_rate, new_cost, partner_rate, partner_cost, booked=False, threshold=threshold, lift=lift
+            new_rate, new_cost, partner_rate, partner_cost, booked=False, threshold=threshold, lift=0
         ) or self._travel_pair_allowed(
-            partner_rate, partner_cost, new_rate, new_cost, booked=False, threshold=threshold, lift=lift
+            partner_rate, partner_cost, new_rate, new_cost, booked=False, threshold=threshold, lift=0
         )
 
     def _round_pair(
@@ -2113,12 +2117,13 @@ class CarrierAgent:
                 continue
             else:
                 partner_rate = float(remembered.rate_rub)
-            # Порожний только увеличивает себестоимость: без него пара уже не проходит — план не нужен.
+            # Порожний только ухудшает маржу и покрытие себестоимости. Прибавку он может
+            # облегчить, поэтому здесь её не отсекаем: её посчитает полная себестоимость.
             loaded_partner = None if loaded_new is None else self.world._cost(partner, carrier_id)
             if loaded_new is None or loaded_partner is None:
                 continue
             if not self._either_order_allowed(
-                rate, loaded_new, partner_rate, loaded_partner, threshold=threshold, lift=lift
+                rate, loaded_new, partner_rate, loaded_partner, threshold=threshold
             ):
                 continue
             for truck in self.world._company_trucks(carrier_id):
@@ -2424,7 +2429,7 @@ class CarrierAgent:
             return []
         threshold, lift = self._pair_limits(inquiry.carrier_id)
         if not self._either_order_allowed(
-            inquiry.new_rate, loaded_new, memory_rate, loaded_partner, threshold=threshold, lift=lift
+            inquiry.new_rate, loaded_new, memory_rate, loaded_partner, threshold=threshold
         ):
             return []
         found: list[tuple[tuple[object, ...], _RoundInquiry]] = []

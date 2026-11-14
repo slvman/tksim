@@ -274,8 +274,12 @@ def minimum_second_leg_rate(
         minimum_combined_rate(first_rate, second_cost, first_cost, threshold_pct=threshold_pct),
     ]
     extra = (first_rate - first_cost) * (lift_pct / 100)
-    if extra > 0:
-        floors.append(max(0, math.ceil(second_cost + extra - 1e-9)))
+    # Огромный процент даёт inf: math.ceil от него падает, а конечной ставки всё равно нет.
+    # Пол себестоимости и порога круга остаётся; вызывающий увидит, что прибавка не сошлась.
+    if extra > 0 and math.isfinite(extra):
+        raw = second_cost + extra
+        if math.isfinite(raw):
+            floors.append(max(0, math.ceil(raw - 1e-9)))
     candidate = max(floors)
 
     def ok(rate: float) -> bool:

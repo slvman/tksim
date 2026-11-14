@@ -1008,6 +1008,44 @@ def test_version_five_at_the_node_cap_still_opens() -> None:
     parse_algorithm(upgraded)
 
 
+def test_version_six_at_the_node_cap_with_many_leg_closes_still_opens() -> None:
+    """120 блоков и девять закрытий плеча: проверка перед каждым, файл открывается."""
+    nodes: list[dict[str, Any]] = [
+        {"id": "start", "type": "start", "x": 0, "y": 0},
+        {"id": "stop", "type": "decline", "x": 280, "y": 0, "params": {"reason": "no_truck"}},
+        {"id": "deal", "type": "proposal", "x": 0, "y": 160},
+        {"id": "yes", "type": "confirm", "x": 280, "y": 160},
+    ]
+    edges = [
+        {"from": "start", "port": "next", "to": "stop"},
+        {"from": "deal", "port": "next", "to": "leg0"},
+    ]
+    for index in range(9):
+        close = f"leg{index}"
+        nodes.append({"id": close, "type": "close_round_leg", "x": 0, "y": 400 + index * 120})
+        nodes.append(
+            {
+                "id": f"no{index}",
+                "type": "decline",
+                "x": 280,
+                "y": 400 + index * 120,
+                "params": {"reason": "low_rate"},
+            }
+        )
+        edges.append({"from": close, "port": "yes", "to": "yes" if index == 8 else f"leg{index + 1}"})
+        edges.append({"from": close, "port": "no", "to": f"no{index}"})
+    nodes += [
+        {"id": f"s{index}", "type": "has_trucks", "x": 2000, "y": index * 100}
+        for index in range(MAX_NODES - len(nodes))
+    ]
+    assert len(nodes) == MAX_NODES
+    document = {"version": 6, "nodes": nodes, "edges": edges}
+    parse_algorithm(document)
+    upgraded = upgrade_document(document)
+    assert len(upgraded["nodes"]) == MAX_NODES + 9
+    parse_algorithm(upgraded)
+
+
 def test_scheme_without_the_cargo_branch_still_refuses(engine: WorldEngine) -> None:
     """Ветку стёрли и сохранили: занятый груз всё равно получает отказ, не тишину."""
     document = default_document()

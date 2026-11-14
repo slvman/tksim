@@ -102,7 +102,10 @@
       minimumCombinedRate(firstRate, secondCost, firstCost, thresholdPct),
     ];
     const extra = (firstRate - firstCost) * (liftPct / 100);
-    if (extra > 0) floors.push(Math.max(0, Math.ceil(secondCost + extra - 1e-9)));
+    if (extra > 0 && Number.isFinite(extra)) {
+      const raw = secondCost + extra;
+      if (Number.isFinite(raw)) floors.push(Math.max(0, Math.ceil(raw - 1e-9)));
+    }
     let candidate = Math.max(...floors);
     const ok = (rate) => roundPairAllowed(firstRate, rate, firstCost, secondCost, thresholdPct, liftPct);
     if (!ok(candidate)) candidate += 1;

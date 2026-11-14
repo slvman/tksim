@@ -181,6 +181,27 @@ def test_second_leg_at_cost_does_not_count_as_a_round_when_the_first_leg_is_in_p
     assert minimum_second_leg_rate(first_rate, second_cost, first_cost, threshold_pct=6, lift_pct=0) == second_cost
 
 
+def test_huge_lift_does_not_overflow_the_second_leg_rate() -> None:
+    """Конечный, но огромный процент не роняет math.ceil. Конечной ставки прибавки нет."""
+    rate = minimum_second_leg_rate(20_000, 10_000, 10_000, lift_pct=1e308)
+    assert rate == 10_001
+    assert not round_pair_allowed(20_000, rate, 10_000, 10_000, lift_pct=1e308)
+
+
+def test_deadhead_on_the_first_leg_can_satisfy_the_lift(engine: WorldEngine) -> None:
+    """Грубый отсев до плана не применяет прибавку: подгон первого плеча может её выполнить.
+
+    Ставки по 12 000 ₽, гружёные себестоимости по 10 000 ₽, прибавка 200 %.
+    Без подгона прибавка не сходится. Подгон первого на 1 000 ₽ опускает его прибыль
+    до 1 000 ₽, прибыль второго 2 000 ₽ — прибавка есть, общая маржа выше 5 %.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    assert sim.carrier._either_order_allowed(12_000, 10_000, 12_000, 10_000, threshold=5)
+    assert not round_pair_allowed(12_000, 12_000, 10_000, 10_000, threshold_pct=5, lift_pct=200)
+    assert round_pair_allowed(12_000, 12_000, 11_000, 10_000, threshold_pct=5, lift_pct=200)
+    assert not sim.carrier._either_order_allowed(1_000, 10_000, 1_000, 10_000, threshold=5)
+
+
 def test_outbound_counter_can_sit_below_its_cost(engine: WorldEngine) -> None:
     """Встречная по исходящему плечу — минимум пары, даже ниже себестоимости этого плеча.
 

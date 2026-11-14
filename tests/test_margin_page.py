@@ -311,6 +311,7 @@ def test_js_formulas_match_rules(tmp_path):
             [57523, 119590, 30450, 6, 0],
             [7001, 10000, 10000, 5, 20],
             [30000, 10000, 20000, 5, 20],
+            [20000, 10000, 10000, 5, 1e308],
         ],
         "minimumCombinedRate": [[pr, c, pc, t] for pr in [0, 34780, 63960, 500000] for c in [59645, 61500, 0] for pc in [32232, 61500] for t in [5, 0, 12.5]],
         "startingMarginPct": [[15, 20, s, ms, roll] for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)] for roll in [0, 0.37, 1]],
