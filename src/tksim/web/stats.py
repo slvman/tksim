@@ -15,6 +15,7 @@ from tksim.cargo.ladder import raise_ceiling_rub, unclaimed_max_raise_pct
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import Offer
+from tksim.web.feed import _dialog_deal
 from tksim.world.clock import MSK
 from tksim.world.movement import work_between
 
@@ -197,10 +198,7 @@ def _dialog_stats(sim: WorldSim) -> dict[str, Any]:
 
 
 def _conversation_has_deal(sim: WorldSim, conversation: Conversation) -> bool:
-    deal = sim.deals.get(conversation.cargo_id)
-    if deal is None or deal.kind != "carriage":
-        return False
-    return conversation.carrier_id == deal.carrier_id and conversation.forwarder_id == deal.customer_id
+    return _dialog_deal(sim, conversation) is not None
 
 
 def _conversation_refusal(offers: list[Offer]) -> str | None:

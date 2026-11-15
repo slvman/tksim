@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Any
 
 from tksim.bus.envelope import PREFIX
-from tksim.bus.local import BusMessage
+from tksim.bus.local import BusMessage, Conversation
 from tksim.cargo.model import Cargo
 from tksim.labels import label
 from tksim.sim.planner import TripPlan, load_deadline
@@ -16,6 +16,20 @@ from tksim.world.clock import MSK
 
 def dialogs_seq(sim: WorldSim) -> int:
     return len(sim.bus.messages) + sim.bus.closed_count + len(sim.deals)
+
+
+def _dialog_deal(sim: WorldSim, conversation: Conversation) -> Deal | None:
+    """Сделка этого диалога: перевозка Эксп→ТК тех же сторон.
+
+    Чужой свой парк и чужая перевозка на том же грузе диалог не помечают.
+    Тот же отбор, что фильтр «Сделка» и счётчик «со сделкой».
+    """
+    deal = sim.deals.get(conversation.cargo_id)
+    if deal is None or deal.kind != "carriage":
+        return None
+    if conversation.carrier_id != deal.carrier_id or conversation.forwarder_id != deal.customer_id:
+        return None
+    return deal
 
 
 def list_dialogs(
@@ -32,13 +46,10 @@ def list_dialogs(
             continue
         if cargo and conversation.cargo_id != cargo:
             continue
-        deal = sim.deals.get(conversation.cargo_id)
-        if with_deal:
-            # Только диалоги, закончившиеся сделкой Эксп→ТК (свой парк A2A не ведёт).
-            if deal is None or deal.kind != "carriage":
-                continue
-            if conversation.carrier_id != deal.carrier_id or conversation.forwarder_id != deal.customer_id:
-                continue
+        # Подпись «сделка» и фильтр «Сделка» смотрят на одну и ту же сделку диалога.
+        deal = _dialog_deal(sim, conversation)
+        if with_deal and deal is None:
+            continue
         messages = _messages(sim, conversation.conversation_id)
         last = messages[-1] if messages else None
         pending = sum(1 for message in messages if not message.acked)
