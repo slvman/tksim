@@ -121,7 +121,7 @@ def test_journal_offer_line_text():
         "Готов от 10\u00a0000 ₽.",
         {"type": "quote", "loaded_cost_rub": 10_000, "empty_km": 0, "empty_cost_rub": 0, "margin_rub": 1_200, "margin_pct": 12, "via_round": True},
     )
-    assert plain.replace("\u00a0", " ") == "Готов от 10 000 (рейс 10 000 + маржа 1 200 (12%) + круг"
+    assert plain.replace("\u00a0", " ") == "Готов от 10 000 (рейс 10 000 + маржа 1 200 (12% к себестоимости плеча) + круг"
     assert "порож" not in plain
 
 

@@ -417,8 +417,31 @@ def _pct_label(value: object) -> str:
     return f"{text}%"
 
 
+def _leg_margin_pct(envelope: dict[str, Any]) -> float | None:
+    """Прибыль плеча к его себестоимости: рейс плюс порожний.
+
+    У круга ``margin_pct`` в конверте — маржа машины, а ``margin_rub`` — насколько ставка
+    выше себестоимости этого плеча. Это не одна дробь: 65 708 рядом с 15,03% машины не делится.
+    """
+    rub = envelope.get("margin_rub")
+    if isinstance(rub, bool) or not isinstance(rub, (int, float)):
+        return None
+    cost = int(envelope.get("loaded_cost_rub") or 0) + int(envelope.get("empty_cost_rub") or 0)
+    if cost <= 0:
+        return None
+    return 100.0 * float(rub) / cost
+
+
 def _journal_margin(envelope: dict[str, Any]) -> str:
-    return f"маржа {_money(envelope['margin_rub'])} ({_pct_label(envelope.get('margin_pct'))})"
+    pct = envelope.get("margin_pct")
+    base = ""
+    # Круг: в скобках доля прибыли этого плеча, её можно сверить с рейсом и порожним в той же строке.
+    if envelope.get("via_round"):
+        realized = _leg_margin_pct(envelope)
+        if realized is not None:
+            pct = realized
+            base = " к себестоимости плеча"
+    return f"маржа {_money(envelope['margin_rub'])} ({_pct_label(pct)}{base})"
 
 
 def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
@@ -426,6 +449,8 @@ def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
 
     Порожние километры — в скобках после рублей. «база» здесь «рейс». Цена груза и
     основание ставки (потолок, ставка ТК, своя маржа) в строку не входят.
+    Прямой рейс: процент — маржа машины, от которой названа ставка. Круг: процент —
+    прибыль этого плеча к его себестоимости, не маржа машины и не порог пары.
     """
     kind = envelope.get("type")
     if kind in {"quote", "decline"} and "loaded_cost_rub" in envelope and "margin_rub" in envelope:
