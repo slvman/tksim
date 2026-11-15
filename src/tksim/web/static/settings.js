@@ -68,7 +68,7 @@ function summarizeMove() {
   const dwell = numberAt(form, "movement.load_unload_hours");
   setSum("#sum-move", [
     speed != null && speed > 0 ? ["", `${number(speed, 0)} км/ч`, " в рабочие часы"] : null,
-    dwell != null ? ["погрузка и выгрузка по ", `${number(dwell)} ч`] : null,
+    dwell != null ? ["погрузка и выгрузка по ", `${number(dwell)} ч`, ", каждая в одни сутки"] : null,
   ]);
 }
 

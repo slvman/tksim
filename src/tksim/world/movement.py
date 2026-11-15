@@ -219,3 +219,71 @@ def movement_seconds(km: int, speed_kmh: int) -> int:
 def add_movement(start: datetime, seconds: int, *, day_start: time, day_end: time) -> datetime:
     """Прибытие: рабочие секунды пути, конец дня перескакивает на следующее утро."""
     return add_work(start, seconds, day_start=day_start, day_end=day_end)
+
+
+def _ready(moment: datetime, day_start: time, day_end: time) -> datetime:
+    if in_work(moment, day_start, day_end) or is_exact_end(moment, day_end):
+        return moment
+    return snap_forward(moment, day_start, day_end)
+
+
+def _room_seconds(moment: datetime, day_start: time, day_end: time) -> float:
+    """Рабочие секунды до конца этих суток. На границе дня и вне дня — 0."""
+    if not in_work(moment, day_start, day_end):
+        return 0.0
+    return max(0.0, (_at(moment, day_end) - moment).total_seconds())
+
+
+def _plus(moment: datetime, seconds: float) -> datetime:
+    return moment + timedelta(microseconds=round(seconds * 1_000_000))
+
+
+def _dwell_seconds(seconds: float) -> float:
+    if seconds < 0:
+        raise ValueError("work seconds must be >= 0")
+    if seconds == 0:
+        return 0.0
+    if seconds * 1_000_000 < 0.5:
+        return 1e-6
+    return seconds
+
+
+def same_day_load(
+    start: datetime, seconds: float, *, day_start: time, day_end: time
+) -> tuple[datetime, datetime]:
+    """Начало и конец погрузки в одни рабочие сутки.
+
+    Окна до конца дня не хватает — начало переносится на следующее утро, и стоянка
+    целиком проходит там. Дольше рабочего дня она занимает сутки целиком и на утро
+    не перетекает. Ноль секунд оставляет момент.
+    """
+    ready = _ready(start, day_start, day_end)
+    need = _dwell_seconds(seconds)
+    if need == 0:
+        return ready, ready
+    day_len = float(day_length_seconds(day_start, day_end))
+    need = min(need, day_len)
+    if _room_seconds(ready, day_start, day_end) + 1e-9 < need:
+        ready = next_opening(ready, day_start, day_end)
+    end = _plus(ready, need)
+    close = _at(ready, day_end)
+    return ready, close if end > close else end
+
+
+def same_day_unload(start: datetime, seconds: float, *, day_start: time, day_end: time) -> datetime:
+    """Конец разгрузки в те же рабочие сутки, что и приезд.
+
+    Окно короче стоянки — конец на границе дня, хвост на следующее утро не переносится.
+    Ровно на границе разгружать уже негде: стоянка кончается в этот момент, а не утром.
+    Ноль секунд оставляет момент приезда.
+    """
+    ready = _ready(start, day_start, day_end)
+    need = _dwell_seconds(seconds)
+    if need == 0:
+        return ready
+    room = _room_seconds(ready, day_start, day_end)
+    if room <= 0:
+        return ready
+    end = _plus(ready, min(need, room))
+    close = _at(ready, day_end)
+    return close if end > close else end
