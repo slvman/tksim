@@ -157,6 +157,29 @@ def test_cargo_card_exposes_breakdown_in_round_messages(tmp_path) -> None:
         assert offer_detail["margin_rub"] == offer_detail["price_rub"] - offer_detail["rate_rub"]
 
 
+def test_round_quote_percent_is_this_leg_over_its_cost() -> None:
+    """Круг: скобки — прибыль плеча / (рейс + порожний), не маржа машины из конверта.
+
+    C-0694, ТК2: 65 708 / (49 000 + 22 299) = 92,16%. 15,03% — маржа машины, в строку не входит.
+    """
+    note = _rate_breakdown_note(
+        {
+            "type": "quote",
+            "loaded_cost_rub": 49_000,
+            "empty_km": 362,
+            "empty_cost_rub": 22_299,
+            "margin_rub": 65_708,
+            "margin_pct": 15.029444444444444,
+            "via_round": True,
+        }
+    )
+    assert note is not None
+    assert note.replace("\u00a0", " ") == (
+        "рейс 49 000 + порож. 22 299 (362 км) + маржа 65 708 (92.16% к себестоимости плеча) + круг"
+    )
+    assert "15.03" not in note
+
+
 def _money_note(value: int) -> str:
     return f"{value:,}".replace(",", "\u00a0")
 
