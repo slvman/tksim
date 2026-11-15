@@ -268,23 +268,19 @@ def _node(tmp_path, script: str) -> dict:
 @needs_node
 def test_card_head_facts_and_rounds(tmp_path):
     result = _node(tmp_path, HARNESS)
-    # Первая строка: направление, даты погрузки, ставка; номер и «создан» — в скобках. Вторая — только «Видят».
-    assert result["head"] == "msk → kzn · погрузка до 13.11 · начальная ставка 100 ₽ (C-1, создан 04.11)"
-    assert result["headPlanned"] == "msk → kzn · погрузка 05.11 · начальная ставка 100 ₽ (C-1, создан 04.11)"
-    assert result["headSpan"] == "msk → kzn · погрузка 05.11–06.11 · начальная ставка 100 ₽ (C-1, создан 04.11)"
-    assert "текущая" not in result["head"]
+    # Направление, даты без слов, ставка числом, номер в скобках. Вторая строка — только «Видят».
+    assert result["head"] == "msk → kzn · 04.11 - 13.11 · 100 ₽ (C-1)"
+    assert result["headPlanned"] == "msk → kzn · 05.11 · 100 ₽ (C-1)"
+    assert result["headSpan"] == "msk → kzn · 05.11 - 06.11 · 100 ₽ (C-1)"
+    assert "(" not in result["head"].split("(C-1")[0]
     assert result["headRaised"] == (
-        "msk → kzn · погрузка до 13.11 · "
-        "начальная ставка 100\u00a0000 ₽ · текущая ставка 120\u00a0000 ₽ "
-        "(C-1, создан 04.11)"
+        "msk → kzn · 04.11 - 13.11 · 120\u00a0000 ₽ (100\u00a0000 ₽) (C-1)"
     )
-    assert result["headNoPrice"] == "msk → kzn · погрузка до 13.11 (C-1, создан 04.11)"
+    assert result["headNoPrice"] == "msk → kzn · 04.11 - 13.11 (C-1)"
     assert result["headZero"] == result["headNoPrice"]
-    assert result["headBlind"] == result["headNoPrice"]
-    assert result["headFlat"] == (
-        "msk → kzn · погрузка до 13.11 · начальная ставка 100\u00a0000 ₽ (C-1, создан 04.11)"
-    )
-    assert "текущая" not in result["headFlat"]
+    assert result["headBlind"] == "msk → kzn · 04.11 - 13.11 · 120\u00a0000 ₽ (C-1)"
+    assert result["headFlat"] == "msk → kzn · 04.11 - 13.11 · 100\u00a0000 ₽ (C-1)"
+    assert "(" not in result["headFlat"].split("(C-1")[0]
     assert result["seen"] == "Видят Эксп1"
     assert result["seenNone"] == "Видят —"
     for head in (
@@ -294,15 +290,16 @@ def test_card_head_facts_and_rounds(tmp_path):
         result["expired"],
         result["headRaised"],
         result["headNoPrice"],
+        result["headFlat"],
+        result["headBlind"],
     ):
         assert not re.search(r"\d\d:\d\d", head)
         assert "поиск" not in head and "видят" not in head.lower()
-        assert head.index("msk → kzn") < head.index("погрузка") < head.index("(C-1")
-    for head in (result["head"], result["headPlanned"], result["headSpan"], result["headRaised"], result["headFlat"]):
-        assert head.index("погрузка") < head.index("начальная ставка") < head.index("(C-1")
-    assert result["headRaised"].index("начальная ставка") < result["headRaised"].index("текущая ставка")
-    for head in (result["headNoPrice"], result["headZero"], result["headBlind"]):
-        assert "₽" not in head and "ставка" not in head
+        assert "погрузка" not in head and "создан" not in head and "ставка" not in head
+        assert head.endswith("(C-1)")
+    assert result["headRaised"].index("120") < result["headRaised"].index("(100")
+    for head in (result["headNoPrice"], result["headZero"]):
+        assert "₽" not in head
     assert result["expired"] == result["head"]
     assert result["dealHref"].endswith("?cargo=C-1")
     assert result["tripHref"].endswith("?trip=C-1")

@@ -405,11 +405,33 @@ function shownRub(value) {
   return rounded > 0 ? rounded : null;
 }
 
+/** День «dd.mm» или пусто. Прочерк из `day` в шапку не берём. */
+function headDay(value) {
+  if (!value) return "";
+  const text = day(value);
+  return text && text !== "—" ? text : "";
+}
+
+/** Две разные даты — «dd.mm - dd.mm», одна — как есть. */
+function headSpan(from, to) {
+  if (from && to && from !== to) return `${from} - ${to}`;
+  return from || to || "";
+}
+
 /**
- * Ставка заказчика в шапке. Карточка уже отдаёт её в `price_rub`,
- * а подъём — событием груза с `previous_price_rub`.
- * Начальная — ставка до первого подъёма; если подъёмов нет, сама `price_rub`.
- * Текущая пишется рядом, только когда она выше начальной.
+ * Даты без слов. Есть рейс — дни стоянки на погрузке.
+ * Нет рейса — день появления и срок, до которого груз ещё можно погрузить.
+ */
+function cargoDateText(card) {
+  const trip = card.trip;
+  if (trip && trip.load_start) return headSpan(headDay(trip.load_start), headDay(trip.load_end));
+  return headSpan(headDay(card.created_at), headDay(card.load_deadline));
+}
+
+/**
+ * Ставка заказчика числом. Карточка отдаёт текущую в `price_rub`,
+ * подъём — событием груза с `previous_price_rub` (ставка до первого подъёма).
+ * Число — текущая. Начальная в скобках, только если отличается.
  */
 function cargoRateText(card) {
   const raises = (card.events || []).filter(
@@ -423,32 +445,21 @@ function cargoRateText(card) {
   } else {
     initial = current;
   }
-  if (initial == null) return "";
-  const parts = [`начальная ставка ${money(initial)} ₽`];
-  if (current != null && current > initial) parts.push(`текущая ставка ${money(current)} ₽`);
-  return parts.join(" · ");
+  if (current == null) return "";
+  const text = `${money(current)} ₽`;
+  if (initial != null && initial !== current) return `${text} (${money(initial)} ₽)`;
+  return text;
 }
 
 /**
- * Первая строка шапки: направление, даты погрузки, ставка, затем в скобках номер и дата появления.
- * Днями, без времени. Окна погрузки нет: есть рейс — день погрузки по плану (оба дня, если они разные),
- * нет — до какого дня груз ещё можно погрузить.
+ * Первая строка шапки: направление, даты, ставка, номер в скобках.
+ * Днями, без времени и без подписей «погрузка» и «создан».
  */
 function cargoHeadText(card) {
   const direction =
     card.origin && card.dest && typeof cityName === "function" ? `${cityName(card.origin)} → ${cityName(card.dest)}` : "";
-  let load = "";
-  const trip = card.trip;
-  if (trip && trip.load_start) {
-    const start = day(trip.load_start);
-    const end = trip.load_end ? day(trip.load_end) : "";
-    load = end && end !== start ? `погрузка ${start}–${end}` : `погрузка ${start}`;
-  } else if (card.load_deadline) {
-    load = `погрузка до ${day(card.load_deadline)}`;
-  }
-  const tail = [card.id, card.created_at ? `создан ${day(card.created_at)}` : ""].filter(Boolean);
-  const body = [direction, load, cargoRateText(card)].filter(Boolean).join(" · ");
-  const end = tail.length ? `(${tail.join(", ")})` : "";
+  const body = [direction, cargoDateText(card), cargoRateText(card)].filter(Boolean).join(" · ");
+  const end = card.id ? `(${card.id})` : "";
   if (body && end) return `${body} ${end}`;
   return body || end;
 }
