@@ -453,7 +453,7 @@ class LiveSession:
         scenario = apply_system_settings(self.engine.scenario, settings)
         self.engine.scenario = scenario
         self.sim.generator.scenario = scenario
-        self.sim.generator.sync_rates()
+        self.sim.generator.sync_rates(self.engine.clock.now)
         self.sim.bus.dialog_limit = scenario.policy.open_dialogs_max
         self.pulse.window = timedelta(seconds=settings.sim_hour_seconds)
         self.pulse.day_start = scenario.day_start

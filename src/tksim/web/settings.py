@@ -174,12 +174,15 @@ class SystemSettings:
                 _need(policy, "open_dialogs_max", "Открытых диалогов"),
                 "Открытых диалогов",
             ),
-            carrier_per_day=_positive_float(_need(cargo, "carrier_per_day", "Грузов ТК в сутки"), "Грузов ТК в сутки"),
-            forwarder_per_day=_positive_float(
+            # 0 — эта категория грузов не даёт. Пустое поле сюда не доходит: его не пускает форма.
+            carrier_per_day=_non_negative_float(
+                _need(cargo, "carrier_per_day", "Грузов ТК в сутки"), "Грузов ТК в сутки"
+            ),
+            forwarder_per_day=_non_negative_float(
                 _need(cargo, "forwarder_per_day", "Грузов экспедитора в сутки"),
                 "Грузов экспедитора в сутки",
             ),
-            shared_per_day=_positive_float(
+            shared_per_day=_non_negative_float(
                 _need(cargo, "shared_per_day", "Общих лотов в сутки"), "Общих лотов в сутки"
             ),
             shared_min=shared_min,

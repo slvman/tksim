@@ -575,7 +575,7 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         shared_min=int(row["shared_min"]),
         shared_max=int(row["shared_max"]),
         expire_days=int(row["expire_days"]),
-        shared_per_day=_positive_float(row["shared_per_day"], "cargo.shared_per_day"),
+        shared_per_day=_non_negative_float(row["shared_per_day"], "cargo.shared_per_day"),
         ladder_step_hours=ladder_step_hours,
         unclaimed_raise_pct=unclaimed_raise_pct,
         unclaimed_raise_max_carrier_pct=unclaimed_raise_max_carrier_pct,
