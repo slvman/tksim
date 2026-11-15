@@ -114,6 +114,7 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
             "history": _limit_tail(history),
         },
         "trips": _company_trips(sim, snap["trips"], company_id),
+        "stats": _company_stats(sim, snap, company_id, company.kind),
         "daily_agent": company_id == DAILY_COMPANY,
         "daily_call": None if sim.daily_call is None else dict(sim.daily_call),
         "parameter_journal": [row.public() for row in sim.parameter_journal if row.company_id == company_id],
@@ -124,6 +125,79 @@ def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
         "bus_mode": snap["bus_mode"],
         "rates_label": snap["rates_label"],
     }
+
+
+def _company_stats(sim: WorldSim, snap: dict[str, Any], company_id: str, kind: str) -> dict[str, Any]:
+    """Сводка за весь прогон для плиток вверху страницы: рейсы, пробег, деньги, грузы, парк.
+
+    Рейс считается своим, если компания получает по нему деньги: ТК — как перевозчик, экспедитор — как заказчик.
+    Снятые грузы в рейсы не входят. Маржа — как в правилах: у экспедитора от выручки, у ТК от себестоимости.
+    """
+    freight = snap["freight"]["trips"]
+    rows = [*freight["in_transit_rows"], *freight["waiting_rows"], *freight["completed_rows"]]
+    mine = [row for row in rows if any(line["company_id"] == company_id for line in row["money"])]
+    lines = [line for row in mine for line in row["money"] if line["company_id"] == company_id]
+    revenue = sum(int(line["revenue_rub"]) for line in lines)
+    cost = sum(int(line["cost_rub"]) for line in lines)
+    profit = sum(int(line["profit_rub"]) for line in lines)
+    loaded = sum(int(row["loaded_km"]) for row in mine)
+    # Порожний пробег — расход ТК. У экспедитора машин нет, и чужой подгон ему не приписывается.
+    empty = sum(int(row["deadhead_km"]) for row in mine) if kind == "carrier" else 0
+    completed = sum(1 for row in mine if row["phase"] == "completed")
+    rounds = {
+        frozenset(leg["cargo_id"] for leg in row["round_trip"]["legs"]) for row in mine if row["round_trip"] is not None
+    }
+    cargos = [row for row in snap["cargos"] if company_id in row["visibility"] or row["owner"] == company_id]
+    delivered = sum(1 for row in cargos if row["state"] == "delivered")
+    expired = sum(1 for row in cargos if row["state"] == "expired")
+    series = next((row for row in snap["stats"]["companies"] if row["id"] == company_id), None)
+    carrier = next((row for row in freight["carriers"] if row["id"] == company_id), None)
+    head = next(row for row in snap["companies"] if row["id"] == company_id)
+    return {
+        "trips": {
+            "total": len(mine),
+            "active": len(mine) - completed,
+            "completed": completed,
+            "rounds": len(rounds),
+        },
+        "km": {
+            "loaded": loaded,
+            "empty": empty,
+            "total": loaded + empty,
+            "empty_share_pct": None if loaded + empty == 0 else 100.0 * empty / (loaded + empty),
+            "avg_loaded": None if not mine else loaded / len(mine),
+        },
+        "money": {
+            "revenue_rub": revenue,
+            "cost_rub": cost,
+            "profit_rub": profit,
+            "margin_pct": _margin_pct(profit, cost if kind == "carrier" else revenue),
+            "rub_per_km": None if loaded + empty == 0 else revenue / (loaded + empty),
+            "earned_rub": head["earned_rub"],
+            "expected_rub": head["expected_rub"],
+            "fixed_rub": 0 if series is None else series["fixed_rub"],
+            "days": snap["stats"]["days"],
+            "cum_rub": [] if series is None else series["cum_rub"],
+        },
+        "cargos": {
+            "total": len(cargos),
+            "delivered": delivered,
+            "expired": expired,
+            "live": len(cargos) - delivered - expired,
+        },
+        "fleet": None
+        if carrier is None
+        else {
+            "trucks": head["counts"]["trucks"],
+            "free": head["counts"]["free"],
+            "utilization_pct": carrier["utilization_pct"],
+            "idle_pct": carrier["idle_pct"],
+        },
+    }
+
+
+def _margin_pct(profit: int, base: int) -> float | None:
+    return None if base <= 0 else 100.0 * profit / base
 
 
 def _limit_rows(rows: list[Any], *, limit: int = COMPANY_OFFERS_LIMIT) -> list[Any]:
