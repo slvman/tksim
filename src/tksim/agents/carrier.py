@@ -53,12 +53,15 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class RememberedOffer:
-    """Груз, который экспедитор уже предлагал этой ТК, и ставка того предложения."""
+    """Груз, который экспедитор уже показывал этой ТК, и ставка, если она названа.
+
+    Запрос цены пишет те же поля, но ``rate_rub`` пустой: ставки экспедитора ещё нет.
+    """
 
     cargo_id: str
     forwarder_id: str
     offer_id: str
-    rate_rub: float
+    rate_rub: float | None
     conversation_id: str | None
     epoch: int
 
@@ -76,13 +79,17 @@ class _RatePoll:
 
 @dataclass(frozen=True, slots=True)
 class _RateLeg:
-    """Одно плечо круга. ``known`` — свой груз, уже взятый рейс или подтверждённая ставка."""
+    """Одно плечо круга. ``known`` — свой груз, уже взятый рейс или подтверждённая ставка.
+
+    ``needs_rate`` — запомненный запрос цены: груз виден, ставки экспедитора ещё нет.
+    """
 
     key: tuple[object, ...]
     known: bool
     beats_direct: bool
     partner_cargo_id: str
     partner_offer_id: str | None
+    needs_rate: bool = False
 
 
 def _rate_leg_rank(leg: _RateLeg) -> tuple[object, ...]:
@@ -176,7 +183,8 @@ class CarrierAgent:
         # Ответ «груз в силе» по номеру запроса: (подтверждён, ставка). Пока запрос и ставка те же, второй круг не нужен.
         self._answered: dict[tuple[str, str], tuple[bool, float]] = {}
         # Ответ опроса ставки. В отличие от `_answered`, сам по себе сделку не открывает.
-        self._rate_answers: dict[tuple[str, str], tuple[bool, float]] = {}
+        # Второе поле пустое — груз в силе, но экспедитор ставку ещё не назвал.
+        self._rate_answers: dict[tuple[str, str], tuple[bool, float | None]] = {}
         self._solo_only: set[tuple[str, str]] = set()
         self._memory_epoch: dict[str, int] = {}
         # Груз уже сверен с памятью до этого номера и с этой ставкой. Повторный тик его не пересчитывает:
@@ -349,6 +357,7 @@ class CarrierAgent:
         self.world._offer_epoch += 1
         if cargo is not None:
             self.world._rating(offer.forwarder_id, carrier_id).asked.add(cargo.cargo_id)
+            self._remember(offer)
         return self._settle_priced(offer)
 
     def _on_offer(self, carrier_id: str, envelope: dict[str, Any], conversation_id: str) -> bool:
@@ -1198,6 +1207,10 @@ class CarrierAgent:
         Свой груз, уже взятый рейс и подтверждённая ставка не опрашиваются. Если лучшее
         оставшееся плечо уже известно, вопросов нет. По одному оцениваемому запросу
         одновременно в полёте один ``round_ask``, и сделок здесь нет.
+
+        Запрос цены без ставки тоже виден. Числом он не оценивается: ноль вместо ставки
+        не подставляется. Если плечо с уже названной ставкой круг дешевле прямой не держит,
+        по такому запросу один раз уходит тот же вопрос.
         """
         if any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values()):
             return True
@@ -1209,26 +1222,54 @@ class CarrierAgent:
             return False
         direct_rate = int(direct["rate_rub"])
         legs = self._ranked_rate_legs(offer.carrier_id, cargo, direct_rate)
-        if not any(leg.beats_direct for leg in legs):
+        if not any(leg.beats_direct or leg.needs_rate for leg in legs):
             return False
         for index, leg in enumerate(legs):
+            if leg.needs_rate:
+                continue
             if leg.known:
                 return False
-            later = legs[index + 1 :]
+            later = [other for other in legs[index + 1 :] if not other.needs_rate]
             if not leg.beats_direct and not any(other.beats_direct for other in later):
-                return False
+                break
             remembered = self.memory.get(offer.carrier_id, {}).get(leg.partner_cargo_id)
-            if remembered is None:
+            if remembered is None or remembered.rate_rub is None:
                 continue
             if self._send_rate_poll(offer, remembered):
                 return True
+        for leg in legs:
+            if not leg.needs_rate:
+                continue
+            remembered = self.memory.get(offer.carrier_id, {}).get(leg.partner_cargo_id)
+            if remembered is None or remembered.rate_rub is not None:
+                continue
+            if self._send_rate_poll(offer, remembered):
+                return True
+        return False
+
+    def _pair_reaches(self, carrier_id: str, cargo: Cargo, partner: Cargo) -> bool:
+        """Машина успевает свезти оба груза подряд. Деньги не считаются: ставки может ещё не быть."""
+        now = self.world.engine.clock.now
+        leg_ids = {cargo.cargo_id, partner.cargo_id}
+        for truck in self.world._company_trucks(carrier_id):
+            if any(binding.end > now for binding in truck.bindings):
+                continue
+            for partner_first in (False, True):
+                first_cargo = partner if partner_first else cargo
+                second_cargo = cargo if partner_first else partner
+                first = plan_trip(self.world.engine, truck, first_cargo)
+                if first is None or self._blocks_pair(carrier_id, first, leg_ids):
+                    continue
+                if self._second_plan(truck, first, second_cargo) is not None:
+                    return True
         return False
 
     def _ranked_rate_legs(self, carrier_id: str, cargo: Cargo, direct_rate: int) -> list[_RateLeg]:
         """Плечи круга по убыванию выгоды. Один груз — один раз, в своём лучшем варианте.
 
         Неподтверждённое предложение входит по запомненной ставке. Известное плечо при том же
-        ключе стоит раньше.
+        ключе стоит раньше. Запрос без ставки в прибыль не подставляется: его видно отдельно,
+        пока по нему ещё не спрашивали.
         """
         found: dict[str, _RateLeg] = {}
 
@@ -1278,6 +1319,19 @@ class CarrierAgent:
                 )
                 continue
             record = self._rate_answers.get((carrier_id, remembered.offer_id))
+            if remembered.rate_rub is None:
+                # Ставки ещё нет. Пока по этому запросу не спрашивали — плечо видно кругу.
+                # Ответ без числа и отказ вопрос не повторяют и в расчёт не входят.
+                if record is None and self._pair_reaches(carrier_id, cargo, partner_cargo):
+                    found[cargo_id] = _RateLeg(
+                        key=(1, cargo_id),
+                        known=False,
+                        beats_direct=False,
+                        partner_cargo_id=cargo_id,
+                        partner_offer_id=remembered.offer_id,
+                        needs_rate=True,
+                    )
+                continue
             if (
                 record is not None
                 and not record[0]
@@ -1710,7 +1764,7 @@ class CarrierAgent:
             cargo_id=offer.cargo_id,
             forwarder_id=offer.forwarder_id,
             offer_id=offer.offer_id,
-            rate_rub=float(offer.rate_rub),
+            rate_rub=None if offer.ask_price else float(offer.rate_rub),
             conversation_id=offer.conversation_id,
             epoch=epoch,
         )
@@ -2115,6 +2169,9 @@ class CarrierAgent:
             elif held is not None:
                 # Экспедитор эту ставку уже назвал. Второй круг по тому же запросу не нужен.
                 continue
+            elif remembered.rate_rub is None:
+                # Запрос цены виден, но закрывать пару нечем: ставки ещё нет, ноль не подставляем.
+                continue
             else:
                 partner_rate = float(remembered.rate_rub)
             # Порожний только ухудшает маржу и покрытие себестоимости. Прибавку он может
@@ -2362,6 +2419,9 @@ class CarrierAgent:
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
+        elif envelope.get("valid"):
+            # Груз в силе, ставки в ответе нет. Ноль сюда не пишется и сделку не открывает.
+            self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, None)
         else:
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (False, 0.0)
         offer = self.world.offers.get(poll.priced_offer_id)
@@ -2379,7 +2439,7 @@ class CarrierAgent:
         """Ставка из опроса цены или из закрытия пары, если запрос и число не менялись."""
         for store in (self._rate_answers, self._answered):
             record = store.get((carrier_id, offer_id))
-            if record is None or not record[0]:
+            if record is None or not record[0] or record[1] is None:
                 continue
             rate = self._usable_rate(offer_id, record[1])
             if rate is not None:
@@ -2395,7 +2455,9 @@ class CarrierAgent:
 
     def _usable_rate(self, offer_id: str, rate: float) -> float | None:
         offer = self.world.offers.get(offer_id)
-        if offer is None or offer.state in {"released", "confirmed"} or float(offer.rate_rub) != rate:
+        if offer is None or offer.ask_price or offer.state in {"released", "confirmed"}:
+            return None
+        if float(offer.rate_rub) != rate:
             return None
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
