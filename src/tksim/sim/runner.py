@@ -975,6 +975,8 @@ class WorldSim:
         cost = 0
         profit = 0
         recognized: list[bool] = []
+        starts: list[datetime] = []
+        ends: list[datetime] = []
         for leg_id in (cargo_id, deal.pair_cargo_id):
             cargo = self.cargos.get(leg_id)
             line = next((row for row in self.deal_money(leg_id) if row["role"] == "carrier"), None)
@@ -983,6 +985,10 @@ class WorldSim:
             plan = self.plans.get(leg_id)
             depart_at = None if plan is None else plan.depart_at
             load_at = None if plan is None else plan.load_start
+            if plan is not None and plan.depart_at is not None:
+                starts.append(plan.depart_at)
+            if plan is not None and plan.unload_end is not None:
+                ends.append(plan.unload_end)
             empty_km = int(line.get("empty_km") or 0)
             empty_rub = int(line.get("empty_cost_rub") or 0)
             pieces.append(
@@ -1034,6 +1040,9 @@ class WorldSim:
             "profit_rub": profit,
             "margin_pct": None if cost <= 0 else 100.0 * profit / cost,
             "recognized": all(recognized),
+            # Сутки карточки «₽/день»: от выезда первого плеча до конца выгрузки последнего.
+            "depart_at": None if not starts else min(starts).isoformat(),
+            "unload_end": None if not ends else max(ends).isoformat(),
         }
 
     def _run_cost(self, cargo: Cargo, carrier_id: str) -> int:

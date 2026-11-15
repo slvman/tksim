@@ -495,11 +495,28 @@ function carrierEmpty(line) {
   return { km, rub, from: line.empty_from, to: line.empty_to };
 }
 
-/** Деньги сделки по сторонам: выручка, расход, порожний этого груза, прибыль и маржа.
+/** Сутки занятости: от выезда (уже с порожним) до конца выгрузки. Нет плана или нулевой ход — null. */
+function tripDays(span) {
+  if (!span || !span.depart_at || !span.unload_end) return null;
+  const start = Date.parse(span.depart_at);
+  const end = Date.parse(span.unload_end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return (end - start) / 86400000;
+}
+
+/** Прибыль в сутки: целые рубли, как остальные деньги карточки. Нет длительности — прочерк. */
+function rubPerDay(profit, span) {
+  const days = tripDays(span);
+  if (days == null || profit == null || Number.isNaN(Number(profit))) return "—";
+  return signedMoney(Number(profit) / days);
+}
+
+/** Деньги сделки по сторонам: выручка, расход, порожний этого груза, прибыль, ₽/день и маржа.
  * Колонка «Расход на пор.пробег» — рубли deadhead_km этой ТК, уже внутри её расхода.
  * Нет порожнего — пусто, не ноль сверху. Подпись роли рядом с компанией не пишем.
+ * «₽/день» — прибыль стороны / сутки этого рейса (выезд → конец выгрузки). span — план груза.
  */
-function cardMoneyTable(lines) {
+function cardMoneyTable(lines, span) {
   const earned = lines.length > 0 && lines.every((line) => line.recognized);
   const rows = lines.map((line) => {
     const tr = document.createElement("tr");
@@ -509,12 +526,15 @@ function cardMoneyTable(lines) {
     cost.title = empty ? `${costName}: включая ${emptyRunLabel(empty.km, empty.rub, empty.from, empty.to)}` : costName;
     const emptyCell = cardCell("td", empty ? money(empty.rub) : "—", "num");
     if (empty) emptyCell.title = emptyRunLabel(empty.km, empty.rub, empty.from, empty.to);
+    const days = tripDays(span);
+    const perDay = days == null ? null : Number(line.profit_rub) / days;
     tr.append(
       cardCell("td", line.company_id),
       cardCell("td", money(line.revenue_rub), "num"),
       cost,
       emptyCell,
       cardCell("td", signedMoney(line.profit_rub), `num ${signClass(line.profit_rub)}`),
+      cardCell("td", rubPerDay(line.profit_rub, span), `num ${signClass(perDay)}`),
       cardCell("td", pctOne(lineMarginPct(line)), "num"),
     );
     return tr;
@@ -525,6 +545,7 @@ function cardMoneyTable(lines) {
     ["Расход", "num", "у экспедитора — ставка ТК, у ТК — себестоимость рейса"],
     ["Расход на пор.пробег", "num", "рубли порожнего пробега этого груза, уже внутри расхода ТК"],
     ["Прибыль", "num"],
+    ["₽/день", "num", "прибыль / сутки от выезда до конца выгрузки"],
     ["Маржа", "num", "у экспедитора — от цены заказчика, у ТК — от себестоимости"],
   ], rows);
 }
@@ -546,6 +567,7 @@ function cardRoundTable(round, currentId) {
         cardCell("td", "—", "num"),
         cardCell("td", `${money(leg.cost_rub)} ₽`, "num"),
         cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
+        cardCell("td", "—", "num"),
         cardCell("td", leg.recognized ? "заработано" : "", "card-mark"),
       );
       return tr;
@@ -572,17 +594,21 @@ function cardRoundTable(round, currentId) {
       cardCell("td", money(leg.revenue_rub), "num"),
       cardCell("td", money(leg.cost_rub), "num"),
       cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
+      cardCell("td", "—", "num"),
       cardCell("td", leg.recognized ? "заработано" : "", "card-mark"),
     );
     return tr;
   });
   const total = document.createElement("tr");
   total.className = "card-total";
+  const roundDays = tripDays(round);
+  const roundPerDay = roundDays == null ? null : Number(round.profit_rub) / roundDays;
   total.append(
     cardCell("td", `Доход ${round.carrier_id} с круга`),
     cardCell("td", money(round.revenue_rub), "num"),
     cardCell("td", money(round.cost_rub), "num"),
     cardCell("td", signedMoney(round.profit_rub), `num ${signClass(round.profit_rub)}`),
+    cardCell("td", rubPerDay(round.profit_rub, round), `num ${signClass(roundPerDay)}`),
     cardCell("td", `маржа ${pctOne(round.margin_pct)}`, "num"),
   );
   rows.push(total);
@@ -591,6 +617,7 @@ function cardRoundTable(round, currentId) {
     ["Ставка ТК", "num"],
     ["Себестоимость", "num"],
     ["Прибыль", "num"],
+    ["₽/день", "num", "прибыль круга / сутки от выезда первого плеча до конца выгрузки последнего"],
     ["", "num", "маржа круга — (ставки − себестоимости) / себестоимости, как в правиле пары"],
   ], rows);
 }
@@ -604,7 +631,7 @@ function cargoFacts(card, polls) {
   }
   if (card.deal) rows.push(["Сделка", cardEntityLink("cargo", card.id, cardDealText(card))]);
   if (card.trip) rows.push(["Рейс", cardEntityLink("trip", card.id, cardTripText(card.trip))]);
-  if (card.deal && card.deal.money && card.deal.money.length) rows.push(["Деньги", cardMoneyTable(card.deal.money)]);
+  if (card.deal && card.deal.money && card.deal.money.length) rows.push(["Деньги", cardMoneyTable(card.deal.money, card.trip)]);
   if (card.deal && card.deal.round_trip) rows.push(["Круг", cardRoundTable(card.deal.round_trip, card.id)]);
   return rows;
 }

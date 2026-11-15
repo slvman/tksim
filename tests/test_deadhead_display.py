@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 from pathlib import Path
@@ -60,7 +61,7 @@ function describe(table) {
 const out = {};
 for (const [key, block] of Object.entries(payload)) {
   out[key] = {
-    money: describe(cardMoneyTable(block.money)),
+    money: describe(cardMoneyTable(block.money, block.trip || null)),
     round: describe(cardRoundTable(block.round, block.current)),
   };
 }
@@ -113,6 +114,18 @@ def _book(sim: WorldSim, first, second, truck) -> None:
 
 def _flat(text: str) -> str:
     return text.replace("\xa0", "").replace("\u202f", "").replace(" ", "")
+
+
+def _js_round(value: float) -> int:
+    """Как Math.round: половина к +∞."""
+    return math.floor(value + 0.5)
+
+
+def _signed(value: int) -> str:
+    if value == 0:
+        return "0"
+    sign = "+" if value > 0 else "−"
+    return f"{sign}{abs(value)}"
 
 
 def _text(table: dict) -> str:
@@ -200,6 +213,8 @@ def test_between_leg_stays_on_the_next_cargo_and_shows_in_money_and_round(engine
     out_plan = sim.plans["C-OUT"]
     next_plan = sim.plans["C-NEXT"]
     assert out_plan.depart_at < out_plan.load_start < next_plan.depart_at < next_plan.load_start
+    assert round_trip["depart_at"] == out_plan.depart_at.isoformat()
+    assert round_trip["unload_end"] == next_plan.unload_end.isoformat()
     kinds = [(leg["kind"], leg["cargo_id"]) for leg in round_trip["legs"]]
     assert kinds == [
         ("empty", "C-OUT"),
@@ -214,7 +229,15 @@ def test_between_leg_stays_on_the_next_cargo_and_shows_in_money_and_round(engine
         tmp_path,
         {
             "out": {"money": sim.deal_money("C-OUT"), "round": round_trip, "current": "C-OUT"},
-            "next": {"money": sim.deal_money("C-NEXT"), "round": round_trip, "current": "C-NEXT"},
+            "next": {
+                "money": sim.deal_money("C-NEXT"),
+                "round": round_trip,
+                "current": "C-NEXT",
+                "trip": {
+                    "depart_at": next_plan.depart_at.isoformat(),
+                    "unload_end": next_plan.unload_end.isoformat(),
+                },
+            },
         },
     )
     out_money = view["out"]["money"]
@@ -242,6 +265,16 @@ def test_between_leg_stays_on_the_next_cargo_and_shows_in_money_and_round(engine
     total = round_rows[-1]
     assert total["className"] == "card-total"
     assert str(round_trip["cost_rub"]) in _flat(" ".join(total["cells"]))
+    day_at = view["next"]["round"]["head"].index("₽/день")
+    assert all(row["cells"][day_at] == "—" for row in round_rows[:-1])
+    days = (next_plan.unload_end - out_plan.depart_at).total_seconds() / 86400
+    assert _flat(total["cells"][day_at]) == _signed(_js_round(round_trip["profit_rub"] / days))
+    money_day = next_money["head"].index("₽/день")
+    cargo_days = (next_plan.unload_end - next_plan.depart_at).total_seconds() / 86400
+    for line in sim.deal_money("C-NEXT"):
+        row = next(item for item in next_money["rows"] if item["cells"][0] == line["company_id"])
+        assert _flat(row["cells"][money_day]) == _signed(_js_round(line["profit_rub"] / cargo_days))
+    assert all(row["cells"][out_money["head"].index("₽/день")] == "—" for row in out_money["rows"])
 
 
 def test_zero_deadhead_does_not_show_an_empty_cost(engine: WorldEngine, tmp_path: Path) -> None:
