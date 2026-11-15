@@ -81,7 +81,8 @@ class _RatePoll:
 class _RateLeg:
     """Одно плечо круга. ``known`` — свой груз, уже взятый рейс или подтверждённая ставка.
 
-    ``needs_rate`` — запомненный запрос цены: груз виден, ставки экспедитора ещё нет.
+    ``needs_rate`` — запомненный запрос цены по грузу, которого ТК прямо не видит:
+    ставки экспедитора ещё нет. Свой груз и общий лот на доске сюда не входят.
     """
 
     key: tuple[object, ...]
@@ -1204,13 +1205,15 @@ class CarrierAgent:
     def _defer_rate_polls(self, offer: Offer) -> bool:
         """Спросить одно чужое плечо — самое выгодное. Следующее только если это уже не в силе.
 
-        Свой груз, уже взятый рейс и подтверждённая ставка не опрашиваются. Если лучшее
-        оставшееся плечо уже известно, вопросов нет. По одному оцениваемому запросу
-        одновременно в полёте один ``round_ask``, и сделок здесь нет.
+        Свой груз, уже взятый рейс, общий лот на доске этой ТК и подтверждённая ставка
+        не опрашиваются. Память после запроса цены видимый лот чужим плечом не делает.
+        Если лучшее оставшееся плечо уже известно, вопросов нет. По одному оцениваемому
+        запросу одновременно в полёте один ``round_ask``, и сделок здесь нет.
 
-        Запрос цены без ставки тоже виден. Числом он не оценивается: ноль вместо ставки
-        не подставляется. Если плечо с уже названной ставкой круг дешевле прямой не держит,
-        по такому запросу один раз уходит тот же вопрос.
+        Запрос цены без ставки по грузу, которого ТК прямо не видит, тоже виден.
+        Числом он не оценивается: ноль вместо ставки не подставляется. Если плечо
+        с уже названной ставкой круг дешевле прямой не держит, по такому запросу
+        один раз уходит тот же вопрос.
         """
         if any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values()):
             return True
@@ -1268,8 +1271,9 @@ class CarrierAgent:
         """Плечи круга по убыванию выгоды. Один груз — один раз, в своём лучшем варианте.
 
         Неподтверждённое предложение входит по запомненной ставке. Известное плечо при том же
-        ключе стоит раньше. Запрос без ставки в прибыль не подставляется: его видно отдельно,
-        пока по нему ещё не спрашивали.
+        ключе стоит раньше. Запрос без ставки по грузу, которого ТК прямо не видит, в прибыль
+        не подставляется: его видно отдельно, пока по нему ещё не спрашивали. Свой груз и
+        общий лот на доске из памяти в этот список не входят.
         """
         found: dict[str, _RateLeg] = {}
 
@@ -1309,6 +1313,10 @@ class CarrierAgent:
             partner_cargo = self.world.cargos.get(cargo_id)
             if partner_offer is None or partner_cargo is None or partner_cargo.state not in {"new", "searching"}:
                 continue
+            if self._seen_directly(carrier_id, partner_cargo):
+                # Свой груз и общий лот на доске. Ставка экспедитора не лучше начальной цены,
+                # а цены нет — это не ноль. Память запроса такой груз чужим плечом не делает.
+                continue
             held = self._known_rate(carrier_id, remembered.offer_id)
             if held is not None:
                 consider(
@@ -1320,8 +1328,9 @@ class CarrierAgent:
                 continue
             record = self._rate_answers.get((carrier_id, remembered.offer_id))
             if remembered.rate_rub is None:
-                # Ставки ещё нет. Пока по этому запросу не спрашивали — плечо видно кругу.
+                # Ставки ещё нет, и груз ТК прямо не видит. Пока не спрашивали — плечо видно кругу.
                 # Ответ без числа и отказ вопрос не повторяют и в расчёт не входят.
+                # Ноль вместо ставки не пишется.
                 if record is None and self._pair_reaches(carrier_id, cargo, partner_cargo):
                     found[cargo_id] = _RateLeg(
                         key=(1, cargo_id),
@@ -1728,6 +1737,16 @@ class CarrierAgent:
             rates.append((partner, rate))
         rates.sort(key=lambda item: item[0].cargo_id)
         return rates
+
+    def _seen_directly(self, carrier_id: str, cargo: Cargo) -> bool:
+        """Свой груз или общий лот на доске этой ТК.
+
+        Экспедитора по нему не спрашивают: ни «какая ставка?», ни «ещё в силе?».
+        Его ставка не лучше начальной цены груза. Цены нет — это не ноль.
+        """
+        if carrier_id not in cargo.visibility:
+            return False
+        return cargo.shared or cargo.owner_company_id == carrier_id
 
     def _posted_rate(self, carrier_id: str, partner: Cargo) -> float | None:
         if partner.price_rub is None:
@@ -2154,6 +2173,9 @@ class CarrierAgent:
                 continue
             partner = self.world.cargos.get(cargo_id)
             if partner is None or partner.state not in {"new", "searching"}:
+                continue
+            if self._seen_directly(carrier_id, partner):
+                # Видимый груз не переспрашиваем и его цену ставкой экспедитора не подставляем.
                 continue
             remembered_offer = self.world.offers.get(remembered.offer_id)
             if remembered_offer is None:
