@@ -128,6 +128,11 @@ def _signed(value: int) -> str:
     return f"{sign}{abs(value)}"
 
 
+def _unsign(text: str) -> int:
+    flat = _flat(text).replace("−", "-").replace("+", "")
+    return int(flat)
+
+
 def _text(table: dict) -> str:
     return " ".join([*table["head"], *(" ".join(row["cells"]) for row in table["rows"])])
 
@@ -265,6 +270,14 @@ def test_between_leg_stays_on_the_next_cargo_and_shows_in_money_and_round(engine
     total = round_rows[-1]
     assert total["className"] == "card-total"
     assert str(round_trip["cost_rub"]) in _flat(" ".join(total["cells"]))
+    profit_at = view["next"]["round"]["head"].index("Прибыль")
+    run_at = view["next"]["round"]["head"].index("Прибыль нарастающим итогом")
+    running = 0
+    for row in round_rows[:-1]:
+        running += _unsign(row["cells"][profit_at])
+        assert _flat(row["cells"][run_at]) == _signed(running)
+    assert _flat(round_rows[-1]["cells"][run_at]) == _signed(running)
+    assert running == round_trip["profit_rub"]
     day_at = view["next"]["round"]["head"].index("₽/день")
     assert all(row["cells"][day_at] == "—" for row in round_rows[:-1])
     days = (next_plan.unload_end - out_plan.depart_at).total_seconds() / 86400

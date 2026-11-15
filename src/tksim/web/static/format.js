@@ -550,13 +550,39 @@ function cardMoneyTable(lines, span) {
   ], rows);
 }
 
+/** Нарастающий итог прибыли по строкам круга в том порядке, как они нарисованы.
+ * Пустая цепочка — null, не ноль. Строки вне круга сюда не входят.
+ */
+function chainRunning(legs) {
+  const values = [];
+  let sum = 0;
+  let any = false;
+  for (const leg of legs || []) {
+    if (leg == null || leg.profit_rub == null || leg.profit_rub === "") {
+      values.push(null);
+      continue;
+    }
+    const profit = Number(leg.profit_rub);
+    if (!Number.isFinite(profit)) {
+      values.push(null);
+      continue;
+    }
+    sum += profit;
+    any = true;
+    values.push(sum);
+  }
+  return { values, total: any ? sum : null };
+}
+
 /**
  * Доход ТК с круга: оба плеча одной машины и итог. Маржа — как в правиле пары:
  * (ставки − себестоимости) / себестоимости. Порожний — своя строка под грузом,
  * чья себестоимость его уже включает; в цифре гружёного плеча этих рублей нет.
+ * «Прибыль нарастающим итогом» — сумма прибылей строк с начала этой таблицы.
  */
 function cardRoundTable(round, currentId) {
-  const rows = round.legs.map((leg) => {
+  const running = chainRunning(round.legs);
+  const rows = round.legs.map((leg, index) => {
     const tr = document.createElement("tr");
     if (leg.kind === "empty") {
       tr.className = "card-empty";
@@ -567,6 +593,7 @@ function cardRoundTable(round, currentId) {
         cardCell("td", "—", "num"),
         cardCell("td", `${money(leg.cost_rub)} ₽`, "num"),
         cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
+        cardCell("td", signedMoney(running.values[index]), `num ${signClass(running.values[index])}`),
         cardCell("td", "—", "num"),
         cardCell("td", leg.recognized ? "заработано" : "", "card-mark"),
       );
@@ -594,6 +621,7 @@ function cardRoundTable(round, currentId) {
       cardCell("td", money(leg.revenue_rub), "num"),
       cardCell("td", money(leg.cost_rub), "num"),
       cardCell("td", signedMoney(leg.profit_rub), `num ${signClass(leg.profit_rub)}`),
+      cardCell("td", signedMoney(running.values[index]), `num ${signClass(running.values[index])}`),
       cardCell("td", "—", "num"),
       cardCell("td", leg.recognized ? "заработано" : "", "card-mark"),
     );
@@ -608,6 +636,7 @@ function cardRoundTable(round, currentId) {
     cardCell("td", money(round.revenue_rub), "num"),
     cardCell("td", money(round.cost_rub), "num"),
     cardCell("td", signedMoney(round.profit_rub), `num ${signClass(round.profit_rub)}`),
+    cardCell("td", signedMoney(running.total), `num ${signClass(running.total)}`),
     cardCell("td", rubPerDay(round.profit_rub, round), `num ${signClass(roundPerDay)}`),
     cardCell("td", `маржа ${pctOne(round.margin_pct)}`, "num"),
   );
@@ -617,6 +646,7 @@ function cardRoundTable(round, currentId) {
     ["Ставка ТК", "num"],
     ["Себестоимость", "num"],
     ["Прибыль", "num"],
+    ["Прибыль нарастающим итогом", "num", "прибыль строк круга с начала цепочки до этой строки"],
     ["₽/день", "num", "прибыль круга / сутки от выезда первого плеча до конца выгрузки последнего"],
     ["", "num", "маржа круга — (ставки − себестоимости) / себестоимости, как в правиле пары"],
   ], rows);

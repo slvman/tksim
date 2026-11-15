@@ -510,6 +510,10 @@ dialog.sheet {
   overflow: auto;
 }
 
+#cargo-dialog.sheet {
+  width: min(1080px, 96vw);
+}
+
 #dialogs li { padding: 6px 2px; border-top: 1px solid var(--line); }
 #cargo-events { list-style: none; margin: 0; padding: 0; }
 #cargo-events li { padding: 3px 2px; border-top: 1px solid var(--line); }
