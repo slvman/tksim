@@ -56,6 +56,7 @@ class RememberedOffer:
     """Груз, который экспедитор уже показывал этой ТК, и ставка, если она названа.
 
     Запрос цены пишет те же поля, но ``rate_rub`` пустой: ставки экспедитора ещё нет.
+    Она появляется, когда экспедитор называет её в ответе на вопрос «ещё в силе? какая ставка?».
     """
 
     cargo_id: str
@@ -1212,7 +1213,8 @@ class CarrierAgent:
         Запрос цены без ставки по грузу, которого ТК прямо не видит, тоже виден.
         Числом он не оценивается: ноль вместо ставки не подставляется. Если плечо
         с уже названной ставкой круг дешевле прямой не держит, по такому запросу
-        один раз уходит тот же вопрос.
+        один раз уходит тот же вопрос. Экспедитор называет в ответе свою ставку,
+        и дальше плечо считается как названное.
         """
         if any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values()):
             return True
@@ -1785,10 +1787,32 @@ class CarrierAgent:
             cargo_id=offer.cargo_id,
             forwarder_id=offer.forwarder_id,
             offer_id=offer.offer_id,
-            rate_rub=None if offer.ask_price else float(offer.rate_rub),
+            rate_rub=self._named_by_forwarder(offer),
             conversation_id=offer.conversation_id,
             epoch=epoch,
         )
+
+    @staticmethod
+    def _named_by_forwarder(offer: Offer) -> float | None:
+        """Ставка экспедитора по запросу. У запроса цены её нет, пока экспедитор не назвал её в ответе."""
+        if offer.ask_price and not offer.rate_rub:
+            return None
+        return float(offer.rate_rub)
+
+    def _note_named_rate(self, carrier_id: str, offer_id: str) -> None:
+        """Экспедитор назвал ставку по запросу цены: плечо в памяти теперь со ставкой.
+
+        Память пишется заново, как при новом предложении: свой груз и общий лот, которые
+        это плечо уже просмотрели без ставки, увидят его снова. Память уже про другой
+        запрос этого груза или ставка в ней есть — ничего не меняется.
+        """
+        offer = self.world.offers.get(offer_id)
+        if offer is None or offer.carrier_id != carrier_id or self._named_by_forwarder(offer) is None:
+            return
+        remembered = self.memory.get(carrier_id, {}).get(offer.cargo_id)
+        if remembered is None or remembered.offer_id != offer_id or remembered.rate_rub is not None:
+            return
+        self._remember(offer)
 
     def _pair_waiting(self, carrier_id: str, cargo_id: str) -> bool:
         return any(item.carrier_id == carrier_id and item.new_cargo_id == cargo_id for item in self._pending.values())
@@ -2451,6 +2475,8 @@ class CarrierAgent:
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
+            # По запросу цены экспедитор назвал ставку этим ответом.
+            self._note_named_rate(poll.carrier_id, poll.partner_offer_id)
         elif envelope.get("valid"):
             # Груз в силе, ставки в ответе нет. Ноль сюда не пишется и сделку не открывает.
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, None)
@@ -2487,9 +2513,10 @@ class CarrierAgent:
 
     def _usable_rate(self, offer_id: str, rate: float) -> float | None:
         offer = self.world.offers.get(offer_id)
-        if offer is None or offer.ask_price or offer.state in {"released", "confirmed"}:
+        if offer is None or offer.state in {"released", "confirmed"}:
             return None
-        if float(offer.rate_rub) != rate:
+        # Запрос цены держит ставку, только если экспедитор назвал её в ответе на вопрос ТК.
+        if self._named_by_forwarder(offer) != rate:
             return None
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:

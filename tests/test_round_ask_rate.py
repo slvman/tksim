@@ -1,0 +1,217 @@
+"""На вопрос ТК «ещё в силе? какая ставка?» экспедитор называет свою ставку и по запросу цены."""
+
+from __future__ import annotations
+
+from test_ask_price import _ask, _human, _round_asks
+from test_phase1_sim import _cargo
+from tksim.agents.rules import minimum_combined_rate, offer_rate
+from tksim.cargo.ladder import Ladder
+from tksim.cargo.model import Cargo
+from tksim.rates.provider import GapRateProvider
+from tksim.sim.runner import WorldSim
+from tksim.sim.types import Offer, _money
+from tksim.world.engine import WorldEngine
+
+
+def _back(now, price: float) -> Cargo:
+    return _cargo(
+        now,
+        cargo_id="C-BACK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=price,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=price, ceiling_rub=price),
+    )
+
+
+def _out(now) -> Cargo:
+    return _cargo(
+        now,
+        cargo_id="C-ASK",
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+
+
+def _price_asked(engine: WorldEngine, cargo: Cargo) -> tuple[WorldSim, Offer]:
+    """Экспедитор запросил цену, ТК1 назвала свою. Своей ставки экспедитор в диалоге ещё не называл."""
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim._targets = lambda forwarder_id, cargo: ["ТК1"]
+    sim.add_cargo(cargo)
+    sim._forwarders()
+    sim._carriers()
+    ask = next(offer for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id)
+    assert ask.ask_price and ask.state == "quoted" and ask.rate_rub == 0
+    return sim, ask
+
+
+def _carrier_asks(sim: WorldSim, offer: Offer, round_id: str = "ТК1:inbound") -> dict:
+    conversation_id = sim.carrier._reopen(offer)
+    assert conversation_id
+    sim._post_message(
+        conversation_id=conversation_id,
+        sender=offer.carrier_id,
+        recipient=offer.forwarder_id,
+        text=f"Груз {offer.cargo_id} ещё в силе? Какая ставка?",
+        envelope={
+            "run": sim.engine.run_id,
+            "type": "round_ask",
+            "round_id": round_id,
+            "offer_id": offer.offer_id,
+            "cargo_id": offer.cargo_id,
+        },
+    )
+    assert sim._forwarder_inbox(offer.forwarder_id)
+    return _answers(sim)[-1]
+
+
+def _answers(sim: WorldSim) -> list[dict]:
+    return [
+        message.envelope
+        for message in sim.bus.messages.values()
+        if message.envelope and message.envelope.get("type") == "round_answer"
+    ]
+
+
+def _answer_texts(sim: WorldSim) -> list[str]:
+    return [
+        _human(message.text)
+        for message in sim.bus.messages.values()
+        if message.envelope and message.envelope.get("type") == "round_answer"
+    ]
+
+
+def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldEngine) -> None:
+    """Ставка ТК слишком выше потолка: диалог закрыт без своей цены. На вопрос ТК цена называется.
+
+    Сумма — ставка раунда: цена × (1 − маржа переговоров). Второй ответ её повторяет,
+    хотя цена груза уже выросла. Переговоры экспедитора этот ответ не двигает.
+    """
+    sim, ask = _price_asked(engine, _back(engine.clock.now, 15_000.0))
+    negotiation = sim.negotiations["C-BACK"]
+    ceiling = offer_rate(15_000, 10)
+    assert ask.counter_rate_rub == 18_720 and ask.counter_rate_rub > ceiling * 1.10
+    sim._forwarders()
+    assert ask.high_ask_closed and ask.state == "quoted" and ask.rate_rub == 0
+    assert not sim.bus.conversations[ask.conversation_id or ""].open
+    sent = [item.envelope["type"] for item in sim.bus.messages.values() if item.envelope]
+    assert sent == ["ask_price", "quote"]
+
+    answer = _carrier_asks(sim, ask)
+
+    rate = offer_rate(15_000, negotiation.margin_pct)
+    assert rate == 12_750 and rate < ceiling
+    assert answer["valid"] is True and answer["rate_rub"] == rate
+    assert _answer_texts(sim) == [f"Да, груз C-BACK в силе, ставка {_money(rate)} ₽."]
+    assert ask.rate_rub == rate and ask.ask_price and ask.state == "quoted"
+    assert negotiation.offered == {"ТК1": ask.offer_id} and negotiation.queue == []
+
+    sim.cargos["C-BACK"].price_rub = 17_000.0
+    again = _carrier_asks(sim, ask, "ТК1:inbound-2")
+
+    assert again["valid"] is True and again["rate_rub"] == rate
+    assert ask.rate_rub == rate
+    sent = [item.envelope["type"] for item in sim.bus.messages.values() if item.envelope]
+    assert sent == ["ask_price", "quote", "round_ask", "round_answer", "round_ask", "round_answer"]
+
+
+def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine: WorldEngine) -> None:
+    """Ставка ТК укладывается в потолок: экспедитор платит ровно её, и в ответе та же сумма.
+
+    Ставка раунда ниже, но этой ТК она бы не ушла: следом идёт «Моя ставка» по её же сумме.
+    """
+    sim, ask = _price_asked(engine, _back(engine.clock.now, 21_000.0))
+    negotiation = sim.negotiations["C-BACK"]
+    assert ask.counter_rate_rub == 18_720 <= offer_rate(21_000, 10)
+    assert offer_rate(21_000, negotiation.margin_pct) < 18_720
+
+    answer = _carrier_asks(sim, ask)
+
+    assert answer["valid"] is True and answer["rate_rub"] == 18_720
+    assert _answer_texts(sim) == [f"Да, груз C-BACK в силе, ставка {_money(18_720)} ₽."]
+
+    sim._forwarders()
+    last = list(sim.bus.messages_in(ask.conversation_id or ""))[-1]
+    assert last.envelope is not None and last.envelope["type"] == "offer"
+    assert last.envelope["rate_rub"] == 18_720 and last.envelope["offer_id"] != ask.offer_id
+    assert _human(last.text) == f"Моя ставка {_money(18_720)} ₽."
+
+
+def test_price_request_without_negotiation_or_price_still_has_no_number(engine: WorldEngine) -> None:
+    """Переговоров по грузу у экспедитора нет — ставки он не знает, ноль в ответ не идёт."""
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    _ask(sim, _back(engine.clock.now, 15_000.0), "back")
+    ask = sim.offers["back"]
+    assert "C-BACK" not in sim.negotiations
+
+    answer = _carrier_asks(sim, ask)
+
+    assert answer["valid"] is True and "rate_rub" not in answer
+    assert _answer_texts(sim) == ["Да, груз C-BACK в силе, ставка ещё не названа."]
+    assert ask.rate_rub == 0
+    assert sim.carrier.memory["ТК1"]["C-BACK"].rate_rub is None
+
+
+def test_named_rate_becomes_the_round_leg_and_the_pair_closes_at_it(engine: WorldEngine) -> None:
+    """Обратный груз известен ТК только по запросу цены. Названная в ответе ставка — плечо круга.
+
+    ТК спрашивает один раз, запоминает сумму и называет по прямому грузу ставку круга, а не
+    прямую. Сделка по обратному грузу закрывается по той же сумме.
+    """
+    now = engine.clock.now
+    sim, back = _price_asked(engine, _back(now, 15_000.0))
+    sim._forwarders()
+    assert back.high_ask_closed and sim.carrier.memory["ТК1"]["C-BACK"].rate_rub is None
+    rate = offer_rate(15_000, sim.negotiations["C-BACK"].margin_pct)
+
+    _ask(sim, _out(now), "ask")
+    polls = _round_asks(sim)
+    assert [item["cargo_id"] for item in polls] == ["C-BACK"] and polls[0]["with_cargo_id"] == "C-ASK"
+    assert sim.offers["ask"].state == "sent"
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert [item["rate_rub"] for item in _answers(sim)] == [rate]
+    assert len(_round_asks(sim)) == 1
+    remembered = sim.carrier.memory["ТК1"]["C-BACK"]
+    assert remembered.rate_rub == rate and remembered.offer_id == back.offer_id
+    direct = sim.carrier._direct_rate_detail("ТК1", sim.cargos["C-ASK"])
+    assert direct is not None and direct["rate_rub"] == 11_200
+    round_rate = minimum_combined_rate(rate, 10_000, 10_000)
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == round_rate < 11_200
+    assert quote.round_cargo_id == "C-BACK" and quote.round_offer_id == back.offer_id
+    assert sim.deals == {}
+
+    assert sim._on_offer(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": "ask-priced",
+            "cargo_id": "C-ASK",
+            "forwarder_id": "Эксп1",
+            "rate_rub": round_rate,
+            "round": 2,
+        },
+        quote.conversation_id,
+    )
+    priced = sim.offers["ask-priced"]
+    assert priced.round_cargo_id == "C-BACK" and len(_round_asks(sim)) == 1
+    priced.state = "proposed"
+    assert sim.carrier._on_propose("ТК1", {"offer_id": "ask-priced"})
+
+    assert set(sim.deals) == {"C-ASK", "C-BACK"}
+    assert sim.deals["C-BACK"].carrier_rate_rub == rate
+    assert sim.deals["C-ASK"].carrier_rate_rub == round_rate
+    assert sim.deals["C-BACK"].truck_id == sim.deals["C-ASK"].truck_id
+    assert back.state == "confirmed" and back.rate_rub == rate
+    tail = [
+        (message.envelope["type"], message.envelope.get("rate_rub"))
+        for message in sim.bus.messages_in(back.conversation_id or "")
+        if message.envelope
+    ][-4:]
+    assert tail == [("round_answer", rate), ("propose_deal", rate), ("deal_confirm", None), ("scheduled", None)]
