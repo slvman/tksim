@@ -1017,6 +1017,8 @@ a.nav-link:hover { color: #f0b429; -webkit-text-fill-color: #f0b429; }
 .freight-table td.num,
 .freight-table th.num { text-align: right; padding-right: 12px; }
 .freight-empty { color: var(--muted); }
+#panel-live-cargos .toolbar { margin-bottom: 6px; }
+#panel-live-cargos .toolbar h2 { margin: 0; }
 .vs-up { color: #9ec5e8; }
 .vs-down { color: var(--danger); }
 /* ---------- Таблицы рейсов: «В пути», «Ожидание», «Завершённые» ---------- */

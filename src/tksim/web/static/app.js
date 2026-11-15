@@ -21,6 +21,8 @@ const dialogCompany = document.querySelector("#dialog-company");
 const dialogCargo = document.querySelector("#dialog-cargo");
 const dialogCargos = document.querySelector("#dialog-cargos");
 const dialogStatus = document.querySelector("#dialog-status");
+const liveOrigin = document.querySelector("#live-origin");
+const liveDest = document.querySelector("#live-dest");
 const dialog = document.querySelector("#event-dialog");
 const eventTitle = document.querySelector("#event-title");
 const eventTime = document.querySelector("#event-time");
@@ -769,6 +771,7 @@ function renderFreight() {
   if (typeof renderCargoFunnel === "function") renderCargoFunnel(cargoStats);
   if (typeof renderTripStats === "function") renderTripStats(tripStats);
   renderDirectionTable(freight.directions || []);
+  fillLiveCityFilters();
   renderLiveCargos(freight.live || []);
   renderFreightTrips("trips-transit", tripStats.in_transit_rows || [], "Нет рейсов в пути");
   renderFreightTrips("trips-waiting", tripStats.waiting_rows || [], "Нет ожидающих рейсов");
@@ -807,8 +810,38 @@ function renderDirectionTable(rows) {
   );
 }
 
+function fillLiveCityFilters() {
+  if (!state || !liveOrigin || !liveDest) return;
+  const pairs = state.cities.map((city) => [city.code, city.name]);
+  fillSelect(liveOrigin, "Все города погрузки", pairs);
+  fillSelect(liveDest, "Все города разгрузки", pairs);
+}
+
+function liveCargoQuery() {
+  return {
+    origin: liveOrigin ? liveOrigin.value : "",
+    dest: liveDest ? liveDest.value : "",
+  };
+}
+
+/** Пустой город — все. Список на экране, массив грузов не меняется. */
+function filterLiveCargos(rows, origin, dest) {
+  const from = origin || "";
+  const to = dest || "";
+  return rows.filter((row) => (!from || row.origin === from) && (!to || row.dest === to));
+}
+
+function visibleLiveCargos(rows) {
+  const query = liveCargoQuery();
+  return filterLiveCargos(rows || [], query.origin, query.dest);
+}
+
 function liveCargoIds() {
-  return uniqueIds(((state && state.freight && state.freight.live) || []).map((row) => row.id));
+  return uniqueIds(visibleLiveCargos((state && state.freight && state.freight.live) || []).map((row) => row.id));
+}
+
+function syncLiveCargoPager() {
+  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
 }
 
 /** Живой груз: те же STATUS_RU, кроме in_transit — «в пути», не «в рейсе». */
@@ -819,28 +852,40 @@ function cargoStateRu(state) {
 
 function renderLiveCargos(rows) {
   const body = document.querySelector("#live-cargos tbody");
+  const count = document.querySelector("#live-cargos-count");
   if (!body) return;
-  const sig = rows.map((row) => [
-    row.id,
-    row.updated_at,
-    row.price_rub,
-    row.vs_avg_pct,
-    row.avg_rub,
-    row.state,
-    row.carrier_id,
-    (row.visibility || []).join(","),
-  ]);
+  const query = liveCargoQuery();
+  const visible = filterLiveCargos(rows, query.origin, query.dest);
+  if (count) count.textContent = String(visible.length);
+  const sig = {
+    origin: query.origin,
+    dest: query.dest,
+    total: rows.length,
+    rows: visible.map((row) => [
+      row.id,
+      row.origin,
+      row.dest,
+      row.updated_at,
+      row.price_rub,
+      row.vs_avg_pct,
+      row.avg_rub,
+      row.state,
+      row.carrier_id,
+      (row.visibility || []).join(","),
+    ]),
+  };
   if (unchanged("freight-live", sig)) return;
-  if (!rows.length) {
+  if (!visible.length) {
     const tr = document.createElement("tr");
-    const td = cell("Нет живых грузов", "freight-empty");
+    const td = cell(rows.length ? "Нет живых грузов по фильтру" : "Нет живых грузов", "freight-empty");
     td.colSpan = 8;
     tr.append(td);
     body.replaceChildren(tr);
+    syncLiveCargoPager();
     return;
   }
   body.replaceChildren(
-    ...rows.map((row) => {
+    ...visible.map((row) => {
       const tr = document.createElement("tr");
       const direction = document.createElement("td");
       const link = document.createElement("a");
@@ -875,7 +920,7 @@ function renderLiveCargos(rows) {
       return tr;
     }),
   );
-  if (typeof cargoPager !== "undefined" && typeof cargoDialog !== "undefined" && cargoDialog.open) cargoPager.sync();
+  syncLiveCargoPager();
 }
 
 function freightListIds(listId) {
@@ -1941,6 +1986,12 @@ dialogCargo.addEventListener("input", () => {
   if (!dialogCargo.value.trim()) dialogsSoon(true);
 });
 dialogSearch.addEventListener("input", () => renderDialogs());
+function rerenderLiveCargos() {
+  if (!state || !state.freight) return;
+  renderLiveCargos(state.freight.live || []);
+}
+if (liveOrigin) liveOrigin.addEventListener("change", rerenderLiveCargos);
+if (liveDest) liveDest.addEventListener("change", rerenderLiveCargos);
 // Смена статуса: «сделка» ходит на сервер (with_deal), открыт/закрыт — поверх полного списка.
 dialogStatus.addEventListener("change", () => dialogsSoon(true));
 const cargoPager = bindEntityPager(document.querySelector("#cargo-pager"), {
