@@ -35,7 +35,9 @@ from tksim.web.algorithm import (
 )
 from tksim.web.company import build_company
 from tksim.web.company_settings import (
+    CompanyPatch,
     apply_company_patch,
+    copy_settings_patch,
     load_company_overlay,
     parse_company_patch,
     patch_from_company,
@@ -554,15 +556,59 @@ class LiveSession:
                 raise KeyError(company_id) from exc
             cities = {city.sim_code for city in self.engine.scenario.cities}
             patch = parse_company_patch(payload, kind=company.kind, cities=cities)
-            scenario = apply_company_patch(self.engine.scenario, company_id, patch)
-            self.engine.scenario = scenario
-            self.sim.generator.scenario = scenario
-            pending = self.engine.sync_roster()
-            write_company_patch(self.company_settings_path, company_id, patch)
-            body = self._company_settings_payload(company_id)
-            assert body is not None
-            body["fleet_pending"] = [truck_id for truck_id in pending if truck_id.startswith(f"{company_id}-")]
-            return body
+            return self._commit_company_patch(company_id, patch)
+
+    def copy_company_settings(self, company_id: str, source_id: Any) -> dict[str, Any]:
+        """Записать в текущую ТК настройки другой. Имя, машины и история не переносятся."""
+        self._reject_if_model()
+        with self._exclusive():
+            if not isinstance(source_id, str) or not source_id.strip():
+                raise SettingsError("Выберите ТК, с которой скопировать настройки")
+            source_id = source_id.strip()
+            if source_id == company_id:
+                raise SettingsError("Выберите другую ТК")
+            try:
+                self.engine.scenario.find_company(company_id)
+            except KeyError as exc:
+                raise KeyError(company_id) from exc
+            try:
+                source = self.engine.scenario.find_company(source_id)
+            except KeyError as exc:
+                raise SettingsError("Нет такой компании") from exc
+            target = self.engine.scenario.find_company(company_id)
+            if target.kind != "carrier" or source.kind != "carrier":
+                raise SettingsError("Скопировать настройки можно только между ТК")
+            patch = copy_settings_patch(
+                patch_from_company(self.engine.scenario, source_id),
+                patch_from_company(self.engine.scenario, company_id),
+            )
+            return self._commit_company_patch(company_id, patch)
+
+    def _commit_company_patch(self, company_id: str, patch: CompanyPatch) -> dict[str, Any]:
+        scenario = apply_company_patch(self.engine.scenario, company_id, patch)
+        self.engine.scenario = scenario
+        self.sim.generator.scenario = scenario
+        pending = self.engine.sync_roster()
+        write_company_patch(self.company_settings_path, company_id, patch)
+        self._store_company_tuning(company_id)
+        body = self._company_settings_payload(company_id)
+        assert body is not None
+        body["fleet_pending"] = [truck_id for truck_id in pending if truck_id.startswith(f"{company_id}-")]
+        return body
+
+    def _store_company_tuning(self, company_id: str) -> None:
+        """Пять чисел порога в файле схемы — те же, что в прогоне. Узлы схемы не подменяются.
+
+        Файл не трогаем, если эти числа и так совпали: чужой вариант и вариант по умолчанию остаются.
+        """
+        company = self.engine.scenario.find_company(company_id)
+        if company.kind != "carrier":
+            return
+        store = load_store(self.algorithm_path)
+        if store.effective(company_id).params.tuning() == company.tuning.as_dict():
+            return
+        store.companies[company_id] = company.flow
+        write_store(self.algorithm_path, store)
 
     def is_carrier(self, company_id: str) -> bool:
         with self._lock:

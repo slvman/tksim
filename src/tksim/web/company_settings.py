@@ -12,7 +12,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from tksim.scenario import Scenario, truck_specs
+from tksim.algorithm import PARAM_SPECS
+from tksim.scenario import TUNING_FIELDS, CarrierTuning, Scenario, truck_specs, with_company_tuning
 from tksim.web.settings import SettingsError
 
 _FORBIDDEN = (
@@ -51,7 +52,10 @@ _CARRIER_FIELDS = (
     "empty_cost_rub_per_km",
     "second_leg_profit_lift_pct",
     "fleet_size",
+    *TUNING_FIELDS,
 )
+# Подписи — те же, что у чисел схемы. Новых имён у порога нет.
+_TUNING_LABEL = {spec.key: spec.label for spec in PARAM_SPECS}
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +85,8 @@ class CompanyPatch:
     empty_cost_rub_per_km: float | None
     second_leg_profit_lift_pct: float | None
     fleet_size: int | None
+    # Пять чисел порога котировки. У экспедитора нет.
+    tuning: CarrierTuning | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -114,6 +120,8 @@ class CompanyPatch:
             payload["second_leg_profit_lift_pct"] = self.second_leg_profit_lift_pct
         if self.fleet_size is not None:
             payload["fleet_size"] = self.fleet_size
+        if self.tuning is not None:
+            payload.update(self.tuning.as_dict())
         return payload
 
 
@@ -152,6 +160,7 @@ def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
         empty_cost_rub_per_km=company.empty_cost_rub_per_km,
         second_leg_profit_lift_pct=company.second_leg_profit_lift_pct,
         fleet_size=None if company.kind != "carrier" else company.fleet_size,
+        tuning=None if company.kind != "carrier" else company.tuning,
     )
 
 
@@ -212,9 +221,7 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         carrier_offer_window_min=window_min,
         carrier_offer_window_max=window_max,
         carrier_stall_max_min=_int(data["carrier_stall_max_min"], "Пауза ради выгодного / «в круг»", minimum=0),
-        carrier_stall_floor_real_s=_int(
-            data["carrier_stall_floor_real_s"], "Пол паузы ради выгодного", minimum=0
-        ),
+        carrier_stall_floor_real_s=_int(data["carrier_stall_floor_real_s"], "Пол паузы ради выгодного", minimum=0),
         cost_rub_per_km=None
         if kind != "carrier"
         else _float(data["cost_rub_per_km"], "Себестоимость гружёного рейса, ₽/км", positive=True),
@@ -225,7 +232,18 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         if kind != "carrier"
         else _float(data["second_leg_profit_lift_pct"], "Прибавка второго плеча, %"),
         fleet_size=None if kind != "carrier" else _int(data["fleet_size"], "Машин в парке", minimum=1),
+        tuning=None if kind != "carrier" else _tuning(data),
     )
+
+
+def copy_settings_patch(source: CompanyPatch, target: CompanyPatch) -> CompanyPatch:
+    """Настройки источника для текущей ТК.
+
+    Имени в патче нет. Число машин остаётся у текущей: парк и его история не переезжают.
+    """
+    if source.tuning is None or target.tuning is None or source.fleet_size is None or target.fleet_size is None:
+        raise SettingsError("Скопировать настройки можно только между ТК")
+    return replace(source, fleet_size=target.fleet_size)
 
 
 def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch) -> Scenario:
@@ -242,15 +260,19 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
         or patch.empty_cost_rub_per_km is None
         or patch.second_leg_profit_lift_pct is None
         or patch.fleet_size is None
+        or patch.tuning is None
     ):
-        raise SettingsError("У ТК нужны себестоимость гружёного и порожнего пробега, прибавка второго плеча и число машин")
+        raise SettingsError(
+            "У ТК нужны себестоимость гружёного и порожнего пробега, прибавка второго плеча, число машин и порог"
+        )
     if current.kind != "carrier" and (
         patch.cost_rub_per_km is not None
         or patch.empty_cost_rub_per_km is not None
         or patch.second_leg_profit_lift_pct is not None
         or patch.fleet_size is not None
+        or patch.tuning is not None
     ):
-        raise SettingsError("У экспедитора нет себестоимости рейса и парка")
+        raise SettingsError("У экспедитора нет себестоимости рейса, парка и порога котировки")
     city = scenario.city(patch.home)
     companies = []
     for company in scenario.companies:
@@ -304,7 +326,11 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
         volume_m3=sample.volume_m3,
         body_type=sample.body_type,
     )
-    return replace(scenario, companies=companies_t, trucks=trucks)
+    updated = replace(scenario, companies=companies_t, trucks=trucks)
+    if current.kind == "carrier" and patch.tuning is not None:
+        # Те же пять чисел — в прогоне и в схеме этой ТК. Узлы схемы не подменяются.
+        updated = with_company_tuning(updated, company_id, patch.tuning)
+    return updated
 
 
 def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
@@ -346,6 +372,9 @@ def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
                 **cast(dict[str, Any], payload),
                 "second_leg_profit_lift_pct": company.second_leg_profit_lift_pct,
             }
+        # Старый оверлей без пяти чисел порога: оставить порог, который у компании уже есть.
+        if company.kind == "carrier" and isinstance(payload, dict) and any(key not in payload for key in TUNING_FIELDS):
+            payload = {**company.tuning.as_dict(), **cast(dict[str, Any], payload)}
         patch = parse_company_patch(payload, kind=company.kind, cities=cities)
         scenario = apply_company_patch(scenario, company_id, patch)
     return scenario
@@ -373,6 +402,20 @@ def _int(value: Any, label: str, *, minimum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise SettingsError(f"{label}: нужно целое число ≥ {minimum}")
     return value
+
+
+def _tuning(data: dict[str, Any]) -> CarrierTuning:
+    """Пять чисел как в схеме: границы не подставляются, пустое не становится нулём или константой."""
+    return CarrierTuning(**{key: _unbounded(data[key], _TUNING_LABEL[key]) for key in TUNING_FIELDS})
+
+
+def _unbounded(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SettingsError(f"{label}: нужно число")
+    number = float(value)
+    if not math.isfinite(number):
+        raise SettingsError(f"{label}: нужно число")
+    return number
 
 
 def _float(value: Any, label: str, *, positive: bool = False) -> float:

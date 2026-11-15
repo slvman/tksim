@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tksim.algorithm import PARAM_SPECS
 from tksim.ledger import daily_fixed_rub
-from tksim.scenario import load_scenario, scenario_path
+from tksim.scenario import TUNING_FIELDS, CarrierTuning, load_scenario, scenario_path, with_company_tuning
 from tksim.sim.planner import _free_slot
 from tksim.web.app import create_app
 from tksim.web.company_settings import load_company_overlay, patch_from_company
@@ -31,7 +32,11 @@ def _app(tmp_path: Path, db: str = "web.sqlite"):
 
 def _body(client: TestClient, company_id: str) -> dict:
     payload = client.get(f"/api/companies/{company_id}/settings").json()
-    return {key: value for key, value in payload.items() if key not in {"id", "name", "kind", "companies", "cities", "fleet_pending"}}
+    return {
+        key: value
+        for key, value in payload.items()
+        if key not in {"id", "name", "kind", "companies", "cities", "fleet_pending"}
+    }
 
 
 def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
@@ -277,6 +282,185 @@ def test_system_settings_keep_company_margin(tmp_path: Path) -> None:
         company = client.app.state.session.engine.scenario.find_company("Эксп3")
         assert company.policy.margin_floor_pct == 7
         assert company.policy.open_dialogs_max == system["policy"]["open_dialogs_max"]
+
+
+_TUNING_LABEL = {spec.key: spec.label for spec in PARAM_SPECS}
+
+
+def _trucks(engine, company_id: str) -> dict[str, tuple]:
+    return {
+        truck.truck_id: (
+            truck.state,
+            truck.city,
+            truck.cargo_id,
+            tuple((binding.cargo_id, binding.origin, binding.dest) for binding in truck.bindings),
+        )
+        for truck in engine.trucks.values()
+        if truck.company_id == company_id
+    }
+
+
+def test_threshold_fields_roundtrip_and_reject_empty(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        page = client.get("/company/ТК1/settings").text
+        for key in TUNING_FIELDS:
+            assert _TUNING_LABEL[key] in page
+            assert f'data-key="{key}"' in page
+        assert 'id="sec-threshold" data-for="carrier"' in page
+        assert 'id="copy-settings"' in page
+        carrier = client.get("/api/companies/ТК1/settings").json()
+        assert {key: carrier[key] for key in TUNING_FIELDS} == {
+            "home_direction_margin": 4,
+            "idle_margin_discount": 1,
+            "chain_surcharge": 3,
+            "round_trip_margin_pct": 5,
+            "concession_step": 0,
+        }
+        forwarder = client.get("/api/companies/Эксп1/settings").json()
+        assert not set(TUNING_FIELDS) & set(forwarder)
+        scheme = client.get("/api/companies/ТК1/algorithm").json()["algorithm"]
+        body = _body(client, "ТК1")
+        body["home_direction_margin"] = 0
+        body["idle_margin_discount"] = 0
+        body["chain_surcharge"] = -1.5
+        body["round_trip_margin_pct"] = 0
+        body["concession_step"] = 0
+        saved = client.post("/api/companies/ТК1/settings", json=body)
+        assert saved.status_code == 200
+        assert {key: saved.json()[key] for key in TUNING_FIELDS} == {key: body[key] for key in TUNING_FIELDS}
+        assert {key: _body(client, "ТК1")[key] for key in TUNING_FIELDS} == {key: body[key] for key in TUNING_FIELDS}
+        company = client.app.state.session.sim._company("ТК1")
+        assert company.tuning == CarrierTuning(0, 0, -1.5, 0, 0)
+        assert company.flow.params.home_direction_margin == 0
+        assert company.flow.params.chain_surcharge == -1.5
+        assert company.flow.params.concession_step == 0
+        assert company.flow.params.out_direction_margin == scheme["params"]["out_direction_margin"]
+        updated = client.get("/api/companies/ТК1/algorithm").json()["algorithm"]
+        assert updated["nodes"] == scheme["nodes"]
+        assert updated["edges"] == scheme["edges"]
+        assert updated["params"]["home_direction_margin"] == 0
+        assert client.app.state.session.sim._company("ТК2").tuning == CarrierTuning()
+        defaults = client.get("/api/companies/ТК1/settings/defaults").json()
+        assert defaults["home_direction_margin"] == 4
+        assert defaults["concession_step"] == 0
+        empty = dict(body)
+        empty["concession_step"] = None
+        refused = client.post("/api/companies/ТК1/settings", json=empty)
+        assert refused.status_code == 422
+        assert "нужно число" in refused.json()["detail"]
+        assert "Шаг уступки" in refused.json()["detail"]
+        empty["concession_step"] = ""
+        assert client.post("/api/companies/ТК1/settings", json=empty).status_code == 422
+        missing = dict(body)
+        missing.pop("round_trip_margin_pct")
+        assert client.post("/api/companies/ТК1/settings", json=missing).status_code == 422
+        assert _body(client, "ТК1")["round_trip_margin_pct"] == 0
+        assert _body(client, "ТК1")["concession_step"] == 0
+        forwarder_body = _body(client, "Эксп1")
+        forwarder_body["home_direction_margin"] = 9
+        assert client.post("/api/companies/Эксп1/settings", json=forwarder_body).status_code == 422
+
+    with TestClient(_app(tmp_path, "again.sqlite")) as client:
+        assert {key: _body(client, "ТК1")[key] for key in TUNING_FIELDS} == {
+            "home_direction_margin": 0,
+            "idle_margin_discount": 0,
+            "chain_surcharge": -1.5,
+            "round_trip_margin_pct": 0,
+            "concession_step": 0,
+        }
+        assert client.get("/api/companies/ТК1/algorithm").json()["algorithm"]["params"]["chain_surcharge"] == -1.5
+        assert _body(client, "ТК2")["home_direction_margin"] == 4
+
+
+def test_legacy_overlay_keeps_threshold_already_on_the_company(tmp_path: Path) -> None:
+    scenario = with_company_tuning(load_scenario(), "ТК1", CarrierTuning(home_direction_margin=9, concession_step=2))
+    body = patch_from_company(scenario, "ТК1").to_dict()
+    for key in TUNING_FIELDS:
+        body.pop(key)
+    body["margin_pct"] = 18
+    path = tmp_path / "companies.json"
+    path.write_text(json.dumps({"ТК1": body}), encoding="utf-8")
+    restored = load_company_overlay(scenario, path).find_company("ТК1")
+    assert restored.tuning == CarrierTuning(home_direction_margin=9, concession_step=2)
+    assert restored.flow.params.home_direction_margin == 9
+    assert restored.flow.params.concession_step == 2
+    assert restored.policy.margin_pct == 18
+    assert restored.name == "ТК1"
+
+
+def test_copy_settings_leaves_name_trucks_and_other_companies(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        source = _body(client, "ТК2")
+        source["home"] = "kzn"
+        source["fixed_cost_rub_per_month"] = 100_000
+        source["cost_rub_per_km"] = 81
+        source["empty_cost_rub_per_km"] = 55
+        source["second_leg_profit_lift_pct"] = 15
+        source["margin_pct"] = 19
+        source["carrier_offer_window_min"] = 3
+        source["carrier_offer_window_max"] = 11
+        source["fleet_size"] = 7
+        source["home_direction_margin"] = 6.5
+        source["idle_margin_discount"] = 0
+        source["chain_surcharge"] = 2
+        source["round_trip_margin_pct"] = 8
+        source["concession_step"] = 1.5
+        assert client.post("/api/companies/ТК2/settings", json=source).status_code == 200
+        session = client.app.state.session
+        engine = session.engine
+        truck = engine.trucks["ТК1-1"]
+        now = engine.clock.now
+        truck.state = "in_transit"
+        truck.city = "kzn"
+        truck.cargo_id = "C-KEEP"
+        truck.bindings.append(Binding("C-KEEP", "msk", "kzn", now, now + timedelta(hours=4)))
+        names = {company.company_id: company.name for company in engine.scenario.companies}
+        trucks = {company_id: _trucks(engine, company_id) for company_id in ("ТК1", "ТК2", "ТК3")}
+        fleet = {
+            company_id: engine.scenario.find_company(company_id).fleet_size for company_id in ("ТК1", "ТК2", "ТК3")
+        }
+        third = _body(client, "ТК3")
+        journal = len(session.journal)
+        deals = set(session.sim.deals)
+        ledger = len(session.sim.ledger)
+        parameters = list(session.sim.parameter_journal)
+        refused = client.post("/api/companies/ТК1/settings/copy", json={})
+        assert refused.status_code == 422
+        assert client.post("/api/companies/ТК1/settings/copy", json={"source": "ТК1"}).status_code == 422
+        assert client.post("/api/companies/ТК1/settings/copy", json={"source": "Эксп1"}).status_code == 422
+        assert client.post("/api/companies/Эксп1/settings/copy", json={"source": "ТК2"}).status_code == 422
+        assert client.post("/api/companies/ТК1/settings/copy", json={"source": "нет"}).status_code == 422
+        assert _body(client, "ТК1")["cost_rub_per_km"] == 75
+        copied = client.post("/api/companies/ТК1/settings/copy", json={"source": "ТК2"})
+        assert copied.status_code == 200
+        current = _body(client, "ТК1")
+        for key, value in _body(client, "ТК2").items():
+            if key == "fleet_size":
+                assert current[key] == fleet["ТК1"]
+            else:
+                assert current[key] == value
+        assert current["fleet_size"] == 5
+        assert current["home_direction_margin"] == 6.5
+        assert current["idle_margin_discount"] == 0
+        assert current["concession_step"] == 1.5
+        assert copied.json()["name"] == names["ТК1"]
+        assert {company.company_id: company.name for company in engine.scenario.companies} == names
+        assert _trucks(engine, "ТК1") == trucks["ТК1"]
+        assert _trucks(engine, "ТК2") == trucks["ТК2"]
+        assert _trucks(engine, "ТК3") == trucks["ТК3"]
+        assert engine.scenario.find_company("ТК2").fleet_size == fleet["ТК2"] == 7
+        assert engine.scenario.find_company("ТК3").fleet_size == fleet["ТК3"]
+        assert _body(client, "ТК3") == third
+        assert _body(client, "ТК2")["home"] == "kzn"
+        assert _body(client, "ТК2")["home_direction_margin"] == 6.5
+        assert engine.scenario.find_company("ТК3").tuning == CarrierTuning()
+        assert engine.scenario.find_company("ТК2").tuning.home_direction_margin == 6.5
+        assert len(session.journal) == journal
+        assert set(session.sim.deals) == deals
+        assert len(session.sim.ledger) == ledger
+        assert session.sim.parameter_journal == parameters
+        assert "ТК1-6" not in engine.trucks
+        assert "ТК2-6" in engine.trucks
 
 
 def test_fanout_is_read_from_the_company(tmp_path: Path) -> None:

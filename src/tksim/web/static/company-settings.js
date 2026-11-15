@@ -130,6 +130,21 @@ function summarizePoll() {
   ]);
 }
 
+function summarizeThreshold() {
+  const home = numberAt(form, "home_direction_margin");
+  const idle = numberAt(form, "idle_margin_discount");
+  const chain = numberAt(form, "chain_surcharge");
+  const round = numberAt(form, "round_trip_margin_pct");
+  const step = numberAt(form, "concession_step");
+  setSum("#sum-threshold", [
+    home != null ? ["домой ", `${number(home)} п.`] : null,
+    idle != null ? ["простой ", `${number(idle)} п.`] : null,
+    chain != null ? ["не домой ", `${number(chain)} п.`] : null,
+    round != null ? ["круг ", `${number(round)} %`] : null,
+    step != null ? ["уступка ", `${number(step)} п.`] : null,
+  ]);
+}
+
 function summarizeAnswer() {
   const low = numberAt(form, "carrier_offer_window_min");
   const high = numberAt(form, "carrier_offer_window_max");
@@ -153,6 +168,7 @@ function summarizeRating() {
 function summarize() {
   summarizeCompany();
   summarizeFleet();
+  summarizeThreshold();
   summarizeMargin();
   summarizePoll();
   summarizeAnswer();
@@ -163,6 +179,34 @@ function pendingNote(data) {
   const pending = data.fleet_pending || [];
   return pending.length ? `До сброса ещё в рейсе: ${pending.join(", ")}` : "";
 }
+
+const copyBox = document.querySelector("#copy-settings");
+const copySource = document.querySelector("#copy-source");
+const copyButton = document.querySelector("#copy-apply");
+let copyBusy = false;
+
+function fillCopySources(companies, currentId, kind) {
+  const carriers = (companies || []).filter((company) => company.kind === "carrier" && company.id !== currentId);
+  copyBox.hidden = kind !== "carrier" || carriers.length === 0;
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Выберите ТК";
+  copySource.replaceChildren(
+    placeholder,
+    ...carriers.map((company) => {
+      const option = document.createElement("option");
+      option.value = company.id;
+      option.textContent = company.name;
+      return option;
+    }),
+  );
+  copySource.value = "";
+  copyButton.disabled = true;
+}
+
+copySource.addEventListener("change", () => {
+  copyButton.disabled = copyBusy || !copySource.value;
+});
 
 const page = SettingsKit.create({
   form,
@@ -224,7 +268,47 @@ function show(data) {
     page.buildNav(data.id, data.companies || []);
     navBuilt = true;
   }
+  fillCopySources(data.companies || [], data.id, data.kind);
 }
+
+copyButton.addEventListener("click", async () => {
+  const sourceId = copySource.value;
+  if (!sourceId || !companyId || copyBusy) return;
+  const sourceName = copySource.selectedOptions[0]?.textContent || sourceId;
+  copyBusy = true;
+  copyButton.disabled = true;
+  try {
+    let response;
+    try {
+      response = await fetch(`/api/companies/${encodeURIComponent(companyId)}/settings/copy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: sourceId }),
+      });
+    } catch {
+      page.setMessage("Сервер недоступен", "err");
+      return;
+    }
+    if (!response.ok) {
+      let detail = "Не скопировалось";
+      try {
+        const body = await response.json();
+        if (typeof body.detail === "string") detail = body.detail;
+      } catch {
+        /* текст ошибки остаётся общим */
+      }
+      page.setMessage(detail, "err");
+      return;
+    }
+    const saved = await response.json();
+    show(saved);
+    page.fill(saved);
+    page.setMessage(`Скопированы настройки «${sourceName}».`, "ok");
+  } finally {
+    copyBusy = false;
+    copyButton.disabled = !copySource.value;
+  }
+});
 
 async function load(id) {
   page.setSaveUrl(`/api/companies/${encodeURIComponent(id)}/settings`);
