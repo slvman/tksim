@@ -305,11 +305,12 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
             short = "Ещё в силе? Какая ставка?"
         elif kind == "round_answer":
             rate = envelope.get("rate_rub")
-            short = (
-                f"В силе, ставка {_money(float(rate))} ₽."
-                if envelope.get("valid") and rate is not None
-                else "Уже не предлагаю."
-            )
+            if not envelope.get("valid"):
+                short = "Уже не предлагаю."
+            elif rate is None:
+                short = "В силе, ставка не названа."
+            else:
+                short = f"В силе, ставка {_money(float(rate))} ₽."
         short = _journal_short(short, envelope)
         offer = sim.offers.get(envelope.get("offer_id") or "")
         detail: dict[str, Any] = {

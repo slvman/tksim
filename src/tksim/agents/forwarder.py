@@ -179,21 +179,47 @@ class ForwarderAgent:
         return True
 
     def _on_round_ask(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
-        """В силе ли груз и какая ставка уже названа. Запрос цены новую сумму не получает."""
+        """В силе ли груз и какая ставка на этот момент.
+
+        Свою ставку экспедитор знает и называет её по текущей цене груза (``_asked_rate``):
+        и по запросу цены, где её ещё не было, и вместо суммы, названной раньше. Сумма
+        записывается за запросом. Исключение — опрос, по которому ТК ещё отвечает или уже
+        ответила «Готов» (``sent``, ``ready``, ``proposed``, ``agreed``): там ставка в торге,
+        и ответ её повторяет.
+
+        Снятый запрос (новый раунд, таймаут окна) не значит, что груз ушёл. Пока экспедитор
+        ведёт по нему переговоры, он называет ставку на этот момент, и запрос снова в силе
+        для ТК. «Уже не предлагаю» — только если груз забран, снят или переговоров нет.
+        """
         offer = self.world.offers.get(str(envelope.get("offer_id") or ""))
         cargo = None if offer is None else self.world.cargos.get(offer.cargo_id)
         valid = (
             offer is not None
             and offer.forwarder_id == forwarder_id
-            and offer.state not in {"released", "confirmed"}
+            and offer.state != "confirmed"
             and cargo is not None
             and cargo.state in {"new", "searching"}
             and cargo.cargo_id not in self.world.deals
         )
         if offer is None or not self.world._conversation_open(offer.conversation_id):
             return False
-        # Запрос цены ставки не содержит. Ноль из offer.rate_rub здесь не ставка.
-        named = None if not valid or offer.ask_price else float(offer.rate_rub)
+        named: float | None = None
+        if valid and cargo is not None:
+            stale = offer.state == "released"
+            if offer.state in {"released", "declined", "quoted"} or (offer.ask_price and not offer.rate_rub):
+                asked = self._asked_rate(forwarder_id, offer.carrier_id, cargo)
+                if asked:
+                    offer.rate_rub = float(asked)
+                    if stale:
+                        # Для ТК запрос снова в силе. В раунд экспедитора он не возвращается.
+                        offer.state = "quoted" if offer.ask_price else "declined"
+                    self.world._offer_epoch += 1
+                elif stale:
+                    valid = False
+        if valid:
+            # Запрос цены без переговоров или без цены груза: ноль из offer.rate_rub не ставка.
+            if offer.rate_rub or not offer.ask_price:
+                named = float(offer.rate_rub)
         cargo_id = str(envelope.get("cargo_id") or offer.cargo_id)
         fields: dict[str, Any] = {
             "round_id": envelope.get("round_id"),
@@ -217,6 +243,24 @@ class ForwarderAgent:
             envelope=answer,
         )
         return True
+
+    def _asked_rate(self, forwarder_id: str, carrier_id: str, cargo: Cargo) -> int | None:
+        """Ставка экспедитора для этой ТК, пока в диалоге был только запрос цены.
+
+        Та же сумма, что в раунде со ставкой: приемлемая встречная самой ТК — ровно она,
+        иначе ставка раунда (``_round_rate``). Переговоры по грузу ведёт не этот экспедитор
+        или у груза нет цены — называть нечего.
+        """
+        negotiation = self.world.negotiations.get(cargo.cargo_id)
+        if negotiation is None or negotiation.forwarder_id != forwarder_id or cargo.price_rub is None:
+            return None
+        counters = self._counters(cargo, negotiation)
+        return counters.get(carrier_id, self._round_rate(cargo, negotiation, counters))
+
+    @staticmethod
+    def _round_rate(cargo: Cargo, negotiation: Negotiation, counters: dict[str, int]) -> int:
+        """Ставка раунда: цена × (1 − маржа), не выше самой дешёвой приемлемой встречной."""
+        return min([offer_rate(cargo.price_rub or 0, negotiation.margin_pct), *counters.values()])
 
     def announce_closed(self, offer: Offer, plan: TripPlan) -> None:
         """Пара уже подтверждена в диалоге: «Рейс назначен» и снятие остальных запросов по этому грузу."""
@@ -565,7 +609,7 @@ class ForwarderAgent:
                 self._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
             return
         margin_rate = offer_rate(cargo.price_rub or 0, negotiation.margin_pct)
-        rate = min([margin_rate, *counters.values()])
+        rate = self._round_rate(cargo, negotiation, counters)
         negotiation.queue = list(targets)
         negotiation.pending_rates = {carrier_id: float(counters.get(carrier_id, rate)) for carrier_id in targets}
         negotiation.pending_basis = {
@@ -798,8 +842,9 @@ class ForwarderAgent:
     def _send_release(self, offer: Offer) -> None:
         """Снимает запрос. «Снимаю.» — только если экспедитор уже назвал ставку.
 
-        Запрос цены (``ask_price`` в ``sent`` или ``quoted``) ставки экспедитора не содержит.
-        Диалог закрывается молча, как при новом раунде и в конце дня.
+        Запрос цены (``ask_price`` в ``sent`` или ``quoted``) опросом со ставкой не был.
+        Диалог закрывается молча, как при новом раунде и в конце дня, даже если экспедитор
+        успел назвать сумму в ответе на вопрос ТК: предложения по ней ТК не получала.
         """
         prior = offer.state
         self.world._stop_stall(offer)
