@@ -327,8 +327,8 @@ def test_stall_duration_follows_carrier_stall_max_min(engine: WorldEngine) -> No
     assert (b.stall_until - engine.clock.now).total_seconds() == 15 * 60
 
 
-def test_carrier_stalls_for_a_round_trip_rival_even_when_solo_is_weaker(engine: WorldEngine) -> None:
-    """Соперник с меньшей соло-выгодой, но с кругом на уже взятом рейсе — ТК ждёт ``carrier_stall_max_min``."""
+def test_carrier_compares_both_rounds_before_waiting_for_a_rival(engine: WorldEngine) -> None:
+    """Оба кандидата дополняют взятое плечо: более выгодный круг не ждёт более слабый."""
     sim = _sim(engine, ("ТК1",))
     now = engine.clock.now
     for truck in sim._company_trucks("ТК1")[1:]:
@@ -351,7 +351,7 @@ def test_carrier_stalls_for_a_round_trip_rival_even_when_solo_is_weaker(engine: 
     plan = plan_trip(engine, truck, first)
     assert plan is not None
     assert sim._commit(plan, kind="own_fleet", customer="ТК1", rate=100_000, offer_id=None)
-    # kzn→msk: соло слабее, чем у «дешёвого», но пара с C-LEG1 сильнее соло дешёвого.
+    # kzn→msk: соло слабее второго кандидата, но пара с C-LEG1 сильнее его соло.
     round_back = _cargo(
         now,
         cargo_id="C-ROUND",
@@ -360,7 +360,7 @@ def test_carrier_stalls_for_a_round_trip_rival_even_when_solo_is_weaker(engine: 
         origin_city_id=80,
         dest_city_id=3611,
     )
-    # kzn→yar: соло выше, чем у C-ROUND, но ниже прибыли пары LEG1+ROUND.
+    # kzn→yar тоже дополняет C-LEG1, поэтому сравнивать надо прибыль обеих пар.
     solo_better = _cargo(
         now,
         cargo_id="C-SOLO",
@@ -387,12 +387,12 @@ def test_carrier_stalls_for_a_round_trip_rival_even_when_solo_is_weaker(engine: 
     cheap_solo = 71_100 - cheap_cost
     pair = 100_000 + 68_000 - first_cost - rival_cost
     assert rival_solo < cheap_solo < pair
+    assert sim.carrier._rival_profit(cheap, truck.truck_id) > pair
     neg = _negotiation(sim, solo_better, "Эксп2", {"ТК1": "solo"})
     assert sim._advance_negotiation("Эксп2", solo_better, neg)
     assert cheap.state == "proposed"
     sim._carriers()
-    assert cheap.state == "proposed" and cheap.stall_until is not None and "solo" in sim.stalled
-    assert (cheap.stall_until - engine.clock.now).total_seconds() == 40 * 60
+    assert cheap.state == "agreed" and cheap.stall_until is None and "solo" not in sim.stalled
 
 
 def _timeout_setup(engine: WorldEngine, *, both_stall: bool):

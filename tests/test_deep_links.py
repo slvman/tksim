@@ -245,6 +245,7 @@ const b = el(2);
 const c = el(3);
 const items = [a, b, c];
 const list = {
+  dataset: { id: "local-1" },
   querySelectorAll(sel) {
     if (sel === ".bubble.is-target") return items.filter((item) => item.classList.contains("is-target"));
     return [];

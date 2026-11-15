@@ -61,7 +61,7 @@ const SettingsKit = (() => {
     return node;
   }
 
-  function create({ form, onChange, onSaved }) {
+  function create({ form, onChange, onSaved, onFill }) {
     const message = document.querySelector("#settings-message");
     const bar = document.querySelector(".set-bar");
     const barState = bar.querySelector(".set-bar-state");
@@ -77,8 +77,12 @@ const SettingsKit = (() => {
     let modelLock = false;
     let modelOn = false;
     let editHeld = false;
+    const editorId = globalThis.crypto?.randomUUID?.() || `editor-${Date.now()}-${Math.random()}`;
+    let editSequence = 0;
     let readEpoch = 0;
     let modelSource = null;
+    let pageActive = true;
+    let reconcileModel = false;
 
     form.noValidate = true;
 
@@ -183,16 +187,24 @@ const SettingsKit = (() => {
 
     /** Несохранённые поля держат прогон. Нет полей — паузу редактора снимаем. */
     function syncEditHold() {
+      if (!pageActive) return;
       const held = dirtyRows > 0;
       if (held === editHeld) return;
+      postEditHold(held);
+    }
+
+    function postEditHold(held) {
       editHeld = held;
+      const sequence = ++editSequence;
       fetch("/api/sim/editing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ held }),
+        body: JSON.stringify({ held, editor_id: editorId, sequence }),
         keepalive: true,
+      }).then((response) => {
+        if (!response.ok) throw new Error("edit hold failed");
       }).catch(() => {
-        editHeld = !held;
+        if (sequence === editSequence) editHeld = null;
       });
     }
 
@@ -213,7 +225,7 @@ const SettingsKit = (() => {
     }
 
     /** Модель закончила: подставить её параметры и убрать несохранённый ввод, без перезагрузки. */
-    async function reloadAfterModel() {
+    async function reloadAfterModel({ preserveDirty = false } = {}) {
       if (!saveUrl) {
         setModelLock(false);
         return;
@@ -244,18 +256,20 @@ const SettingsKit = (() => {
       }
       if (token !== readEpoch) return;
       const changed = serverDiffersFromSaved(data);
-      fill(data);
+      if (!preserveDirty || changed) fill(data);
       setModelLock(false);
       if (changed) setMessage("Модель записала новые параметры.", "info");
-      else if (hadDirty) setMessage("Несохранённый ввод сброшен.", "info");
+      else if (hadDirty && !preserveDirty) setMessage("Несохранённый ввод сброшен.", "info");
       else setMessage("");
     }
 
     function watchModel() {
       const connect = () => {
+        if (!pageActive) return;
         const source = new EventSource("/api/stream?lite=1");
         modelSource = source;
         source.onmessage = (event) => {
+          if (!pageActive || source !== modelSource) return;
           let payload;
           try {
             payload = JSON.parse(event.data);
@@ -263,20 +277,30 @@ const SettingsKit = (() => {
             return;
           }
           const on = payload.daily_call != null;
+          if (reconcileModel) {
+            reconcileModel = false;
+            modelOn = on;
+            if (on) setModelLock(true);
+            else reloadAfterModel({ preserveDirty: true });
+            return;
+          }
           if (on === modelOn) return;
           modelOn = on;
           if (on) setModelLock(true);
           else reloadAfterModel();
         };
         source.onerror = () => {
-          if (source.readyState !== 2) return;
-          setTimeout(connect, 2000);
+          if (!pageActive || source !== modelSource || source.readyState !== 2) return;
+          setTimeout(() => {
+            if (source === modelSource) connect();
+          }, 2000);
         };
       };
       connect();
     }
 
     function fill(data) {
+      if (onFill) onFill(data);
       for (const input of inputs()) {
         const value = valueAt(data, input.dataset.key);
         if (value == null) continue;
@@ -535,15 +559,17 @@ const SettingsKit = (() => {
       event.returnValue = "";
     });
     window.addEventListener("pagehide", () => {
+      pageActive = false;
       if (modelSource) modelSource.close();
-      if (!editHeld) return;
-      editHeld = false;
-      fetch("/api/sim/editing", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ held: false }),
-        keepalive: true,
-      }).catch(() => {});
+      if (editHeld === false) return;
+      postEditHold(false);
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (!event.persisted) return;
+      pageActive = true;
+      reconcileModel = true;
+      syncEditHold();
+      watchModel();
     });
     watchModel();
 

@@ -424,9 +424,8 @@ class ForwarderAgent:
             if offer_id is not None:
                 if offer is None or not self._awaits_rate_answer(offer):
                     continue
-            if offer is not None and carrier_ask_too_high(rate, self._gap_reference_rate(offer, ceiling)):
-                self._close_high_ask_dialog(offer)
-                continue
+            # _counters уже оставил только доступные встречные: прежняя ставка
+            # отклонённого предложения больше не ограничивает точное принятие.
             batch.append((carrier_id, rate))
             exact.add(carrier_id)
         for carrier_id, offer_id in negotiation.offered.items():
@@ -443,7 +442,9 @@ class ForwarderAgent:
                 or offer.counter_rate_rub <= ceiling
             ):
                 continue
-            if carrier_ask_too_high(offer.counter_rate_rub, self._gap_reference_rate(offer, ceiling)):
+            if offer.high_ask_closed or carrier_ask_too_high(
+                offer.counter_rate_rub, self._gap_reference_rate(offer, ceiling)
+            ):
                 self._close_high_ask_dialog(offer)
                 continue
             batch.append((carrier_id, ceiling))
@@ -478,6 +479,7 @@ class ForwarderAgent:
 
     def _close_high_ask_dialog(self, offer: Offer) -> None:
         """Ставка ТК слишком выше ставки экспедитора — свою цену не предлагаем, диалог закрываем."""
+        offer.high_ask_closed = True
         if offer.conversation_id and self.world._conversation_open(offer.conversation_id):
             self.world.bus.close(offer.conversation_id)
 
@@ -562,11 +564,13 @@ class ForwarderAgent:
             for carrier_id in targets:
                 self._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
             return
-        rate = min([offer_rate(cargo.price_rub or 0, negotiation.margin_pct), *counters.values()])
+        margin_rate = offer_rate(cargo.price_rub or 0, negotiation.margin_pct)
+        rate = min([margin_rate, *counters.values()])
         negotiation.queue = list(targets)
         negotiation.pending_rates = {carrier_id: float(counters.get(carrier_id, rate)) for carrier_id in targets}
         negotiation.pending_basis = {
-            carrier_id: ("counter" if carrier_id in counters else "margin") for carrier_id in targets
+            carrier_id: ("counter" if carrier_id in counters or rate < margin_rate else "margin")
+            for carrier_id in targets
         }
         self._outreach_next(forwarder_id, cargo, negotiation)
 

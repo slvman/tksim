@@ -241,7 +241,7 @@ def minimum_combined_rate(
     if cost < 0 or partner_cost < 0:
         raise ValueError("cost must be >= 0")
     need = (cost + partner_cost) * (100 + threshold_pct) - partner_rate * 100
-    if need <= 0:
+    if need < 0:
         return 0
     candidate = int(need // 100) + 1
     if not combined_margin_clears(candidate, partner_rate, cost, partner_cost, threshold_pct=threshold_pct):

@@ -288,7 +288,7 @@ async function flush() {
   input.dispatch("input");
   await flush();
   assert.deepEqual(
-    editingPosts().map((call) => call.body),
+    editingPosts().map((call) => ({ held: call.body.held })),
     [{ held: true }],
     "несохранённое поле ставит паузу",
   );
@@ -298,7 +298,7 @@ async function flush() {
   await flush();
   assert.equal(input.value, "70");
   assert.deepEqual(
-    editingPosts().map((call) => call.body),
+    editingPosts().map((call) => ({ held: call.body.held })),
     [{ held: true }, { held: false }],
     "отмена правки снимает паузу редактора",
   );
@@ -325,13 +325,13 @@ async function flush() {
   assert.equal(message.textContent, "Модель записала новые параметры.");
   assert.equal(form.querySelector(".set-bar-state").textContent, "Изменений нет");
   const release = calls.slice(postsBeforeEnd).filter((call) => call.url === "/api/sim/editing");
-  assert.deepEqual(release.map((call) => call.body), [{ held: false }]);
+  assert.deepEqual(release.map((call) => ({ held: call.body.held })), [{ held: false }]);
 
   input.value = "91";
   input.dispatch("input");
   await flush();
   const held = editingPosts().at(-1);
-  assert.deepEqual(held.body, { held: true });
+  assert.equal(held.body.held, true);
   box.server = { movement: { speed_kmh: 90 } };
   EventSource.latest.emit({ lite: true, daily_call: { company_id: "ТК1", sim_date: "02.11.2026" } });
   await flush();
@@ -344,7 +344,7 @@ async function flush() {
   assert.equal(message.textContent, "Несохранённый ввод сброшен.");
   assert.equal(form.inert, false);
   assert.equal(reloaded.count, 0);
-  assert.deepEqual(editingPosts().slice(beforeReset).map((call) => call.body), [{ held: false }]);
+  assert.deepEqual(editingPosts().slice(beforeReset).map((call) => ({ held: call.body.held })), [{ held: false }]);
 
   const beforeClean = editingPosts().length;
   EventSource.latest.emit({ lite: true, daily_call: { company_id: "ТК1", sim_date: "03.11.2026" } });
@@ -363,7 +363,25 @@ async function flush() {
   windowListeners.dispatch("pagehide");
   await flush();
   assert.equal(EventSource.latest.readyState, 2);
-  assert.deepEqual(editingPosts().slice(beforeHide).map((call) => call.body), [{ held: false }]);
+  assert.deepEqual(editingPosts().slice(beforeHide).map((call) => ({ held: call.body.held })), [{ held: false }]);
+  const oldSource = EventSource.latest;
+  windowListeners.dispatch("pageshow", { persisted: true });
+  await flush();
+  assert.notEqual(EventSource.latest, oldSource, "возврат из bfcache создаёт новый поток");
+  assert.equal(editingPosts().at(-1).body.held, true, "несохранённая правка снова держит паузу");
+  EventSource.latest.emit({ lite: true, daily_call: null });
+  await flush();
+  assert.equal(input.value, "95", "сверка неизменившегося сервера сохраняет ввод");
+  EventSource.latest.emit({ lite: true, daily_call: { company_id: "ТК1" } });
+  assert.equal(form.inert, true);
+  box.server = { movement: { speed_kmh: 105 } };
+  EventSource.latest.emit({ lite: true, daily_call: null });
+  await flush();
+  assert.equal(input.value, "105");
+  const posts = editingPosts().map((call) => call.body);
+  assert.equal(new Set(posts.map((body) => body.editor_id)).size, 1);
+  assert.ok(posts[0].editor_id);
+  assert.deepEqual(posts.map((body) => body.sequence), posts.map((_, index) => index + 1));
 })().catch((error) => {
   console.error(error);
   process.exit(1);

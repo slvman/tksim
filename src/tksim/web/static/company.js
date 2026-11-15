@@ -98,8 +98,13 @@ function paintList(key, list, rows, renderItem, emptyText) {
   }
   if (renderSigs.get(key) === sig) return;
   try {
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const items = data.map(renderItem);
     list.replaceChildren(...items);
+    if (focused) {
+      const link = [...list.querySelectorAll("[data-key]")].find((item) => item.dataset.key === focused);
+      if (link) link.focus({ preventScroll: true });
+    }
     if (!items.length && emptyText) {
       const empty = document.createElement("li");
       empty.textContent = emptyText;
@@ -728,7 +733,8 @@ function renderChat(list, conversationId, messages, me) {
   const link = currentEntityLink();
   const wantReply =
     link && link.kind === "dialog" && String(link.id) === String(conversationId) ? link.reply : null;
-  if (wantReply != null && focusChatReply(list, wantReply)) return;
+  if (wantReply != null && focusChatReply(list, wantReply, { once: true })) return;
+  delete list.dataset.replyTarget;
   if (stick) list.scrollTop = list.scrollHeight;
 }
 
@@ -748,6 +754,7 @@ async function openThread(id, opts) {
   else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [target];
   if (refresh && entityFetchStale(openThreadId, target, threadDialog.open)) return;
   const gen = refresh ? threadGen : ++threadGen;
+  if (!refresh) delete document.querySelector("#thread-messages").dataset.replyTarget;
   openThreadId = target;
   threadFetchWant = target;
   const response = await api(`/api/dialogs/${encodeURIComponent(target)}`);

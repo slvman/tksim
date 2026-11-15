@@ -82,6 +82,32 @@ def test_reset_keeps_the_edit_hold(tmp_path: Path) -> None:
         assert client.post("/api/sim/editing", json={"held": False}).json()["paused"] is False
 
 
+def test_multiple_editors_release_only_their_own_hold_and_ignore_late_requests(tmp_path: Path) -> None:
+    with _app(tmp_path) as client:
+        def editing(editor, sequence, held):
+            return client.post("/api/sim/editing", json={
+                "editor_id": editor, "sequence": sequence, "held": held,
+            }).json()["paused"]
+
+        assert editing("system", 1, True)
+        assert editing("company", 1, True)
+        assert editing("system", 2, False)
+        assert client.post("/api/sim/reset").json()["clock"]["paused"]
+        assert not editing("company", 2, False)
+        assert not editing("system", 1, True)
+        assert not editing("company", 1, True)
+        assert editing("company", 4, True)
+        assert editing("company", 3, False)
+        assert not editing("company", 5, False)
+
+
+def test_model_page_reports_the_actual_switch(tmp_path: Path) -> None:
+    with _app(tmp_path) as client:
+        for enabled in (True, False, True):
+            assert client.post("/api/sim/model", json={"enabled": enabled}).status_code == 200
+            assert client.get("/api/model").json()["enabled"] is enabled
+
+
 class _Hold:
     def __init__(self) -> None:
         self.started = threading.Event()
