@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from test_unclaimed_raise import _cargo
 from tksim.agents.rules import (
+    away_tail,
     carrier_margin,
     chain_margin,
     combined_margin_clears,
@@ -55,6 +56,13 @@ def _model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
         response = client.get("/api/margin-model")
         assert response.status_code == 200
         return response.json()
+
+
+def test_round_page_counts_the_chain_from_the_first_unload():
+    """Порог второго плеча на /margin считает хвост по выгрузке первого, не по его погрузке."""
+    source = (STATIC / "margin.js").read_text(encoding="utf-8")
+    assert "secondLegAwayTrips(unload," in source
+    assert "pickup === carrier.home" not in source
 
 
 def test_margin_model_carries_live_inputs(tmp_path, monkeypatch):
@@ -229,6 +237,7 @@ for (const [name, rows] of Object.entries(cases.calls)) {
       case "directionMargin": return M.directionMargin(...args);
       case "idleRelief": return M.idleRelief(...args);
       case "chainMargin": return M.chainMargin(...args);
+      case "secondLegAwayTrips": return M.secondLegAwayTrips(...args);
       case "carrierMargin": return M.carrierMargin({ direction: args[0], idleHours: args[1], awayTrips: args[2], idleDiscount: args[3], chainSurcharge: args[4] });
       case "passesMargin": return M.passesMargin(...args);
       case "minimumRate": return M.minimumRate(...args);
@@ -286,6 +295,13 @@ def test_js_formulas_match_rules(tmp_path):
         "directionMargin": [[o, d, h, hm] for o, d, h in [("kzn", "msk", "msk"), ("msk", "kzn", "msk"), ("kzn", "sam", "msk"), ("msk", "msk", "msk")] for hm in [4, 0, -2.5, 7]],
         "idleRelief": [[h, d] for h in [-5, 0, 1, 2.9, 3, 13, 24, 25, 100] for d in [0, 1, 0.5, 2.5]],
         "chainMargin": [[n, s] for n in [0, 1, 2, 3, 4] for s in [0, 3, 2.5, 5]],
+        "secondLegAwayTrips": [
+            ["kzn", "msk", 0],
+            ["msk", "msk", 0],
+            ["msk", "msk", 2],
+            ["kzn", "msk", 2],
+            ["nnov", "msk", 1],
+        ],
         "carrierMargin": [[dir_, idle, away, disc, ch] for dir_ in [4, 10, 12, 40, -1] for idle in [0, 5, 13, 30] for away in [0, 2, 5] for disc, ch in [(1, 3), (2.5, 0.5)]],
         "passesMargin": [[r, c, m] for r in rates for c in costs for m in margins],
         "minimumRate": [[c, m] for c in costs for m in margins],
@@ -328,6 +344,9 @@ def test_js_formulas_match_rules(tmp_path):
         "directionMargin": [direction_margin(o, d, h, home_margin=hm) for o, d, h, hm in calls["directionMargin"]],
         "idleRelief": [idle_relief(h, per_three_hours=d) for h, d in calls["idleRelief"]],
         "chainMargin": [chain_margin(n, per_trip=s) for n, s in calls["chainMargin"]],
+        "secondLegAwayTrips": [
+            away_tail(["away"] * before + [unload], home) for unload, home, before in calls["secondLegAwayTrips"]
+        ],
         "carrierMargin": [
             carrier_margin(direction=a, idle_hours=b, away_trips=c, idle_discount=d, chain_surcharge=e)
             for a, b, c, d, e in calls["carrierMargin"]
@@ -362,6 +381,10 @@ def test_js_formulas_match_rules(tmp_path):
     }
     for name, values in expected.items():
         assert result[name] == values, name
+    # Дом msk, первое плечо msk → kzn, хвост до него 0: цепочка второго — 1, маржа 15, не 12.
+    assert result["secondLegAwayTrips"][0] == 1
+    assert carrier_margin(direction=12, idle_hours=0, away_trips=1) == 15
+    assert carrier_margin(direction=12, idle_hours=0, away_trips=0) == 12
 
     for case, got in zip(sims, result["sims"], strict=True):
         for key, value in case["expect"].items():

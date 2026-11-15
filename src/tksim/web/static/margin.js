@@ -1197,7 +1197,7 @@
     const thr = c.tuning.round_trip_margin_pct;
     const lift = carrier.second_leg_profit_lift_pct == null ? 20 : carrier.second_leg_profit_lift_pct;
     const pairMin = M.minimumSecondLegRate(r1, c2, c1, thr, lift);
-    const away = pickup === carrier.home ? 0 : c.away + 1;
+    const away = M.secondLegAwayTrips(unload, carrier.home, c.away);
     const m2 = M.truckMargin({ origin: pickup, dest: drop, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
     const single = M.minimumRate(c2, m2.margin);
     const combined = ((r1 + r2 - c1 - c2) / (c1 + c2)) * 100;
