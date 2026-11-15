@@ -98,6 +98,7 @@ def test_model_rejects_settings_save_until_it_finishes(tmp_path: Path) -> None:
     hold = _Hold()
     with _app(tmp_path) as client:
         session = client.app.state.session
+        session.set_model(True)
         session.sim.daily_agent = DailyParameterAgent(hold, timeout_s=60)
         speed = client.get("/api/settings").json()["movement"]["speed_kmh"]
         company = client.get("/api/companies/ТК1/settings").json()

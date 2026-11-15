@@ -104,8 +104,8 @@ class WorldSim:
         self.rotation = 0
         self.price_raises: list[PriceRaise] = []
         self.daily_agent = daily_agent
-        # Выключатель модели на главной: False — конец дня проходит без вызова, числа не меняются.
-        self.daily_enabled = True
+        # Выключатель модели. По умолчанию выключено: конец дня без вызова, числа схемы не меняются.
+        self.daily_enabled = False
         self.parameter_journal: list[ParameterDay] = []
         # Пока дневной агент ждёт сеть: {company_id, sim_date}. Снимок отдаёт это в браузер.
         self.daily_call: dict[str, str] | None = None

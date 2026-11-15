@@ -149,6 +149,8 @@ def _world(
         seed=4,
         daily_agent=DailyParameterAgent(client, timeout_s=timeout_s, every_n_days=every_n_days),
     )
+    # Эти тесты проверяют сам вызов. В прогоне без настройки модель выключена.
+    sim.daily_enabled = True
     if isinstance(client, Script):
         client.sim = sim
     return engine, sim
@@ -444,6 +446,7 @@ def test_journal_row_reaches_the_company_page(tmp_path: Path) -> None:
     script = Script(["{}"])
     session = LiveSession(tmp_path / "live.sqlite", seed=4)
     assert session.sim.daily_agent is not None
+    session.set_model(True)
     session.sim.daily_agent = DailyParameterAgent(script)
     script.sim = session.sim
     try:
@@ -889,6 +892,7 @@ class _Hold:
 def test_snapshot_shows_the_daily_call_while_the_model_works(tmp_path: Path) -> None:
     hold = _Hold()
     session = LiveSession(tmp_path / "live.sqlite", seed=4)
+    session.set_model(True)
     session.sim.daily_agent = DailyParameterAgent(hold, timeout_s=60)
     idle = session.snapshot()
     assert idle["daily_call"] is None
@@ -923,14 +927,86 @@ def test_snapshot_shows_the_daily_call_while_the_model_works(tmp_path: Path) -> 
         session.close()
 
 
-def test_model_switch_skips_daily_call(tmp_path: Path) -> None:
-    """Выключатель на главной: конец дня проходит без вызова модели, сброс выключатель не возвращает."""
-    app = create_app(db_path=tmp_path / "switch.sqlite", seed=4, autostart=False)
+def test_unspecified_model_switch_skips_the_call_and_still_closes_the_day(
+    scenario: Scenario, tmp_path: Path
+) -> None:
+    """Настройка не задана — тот же конец дня, что при явном выключении: опрос снимается, вызова нет."""
+    script = Script([_json()])
+    engine = WorldEngine(scenario, seed=4, db_path=tmp_path / "off.sqlite", run_id="off")
+    sim = WorldSim(engine, GapRateProvider(), seed=4, daily_agent=DailyParameterAgent(script))
+    script.sim = sim
+    offer = Offer(
+        offer_id="O-OPEN",
+        cargo_id="C-OPEN",
+        forwarder_id="Эксп1",
+        carrier_id="ТК1",
+        round=1,
+        rate_rub=1,
+        state="sent",
+    )
+    sim.offers[offer.offer_id] = offer
+    try:
+        assert sim.daily_enabled is False
+        sim.run_until(MORNING)
+        assert script.prompts == []
+        assert sim.parameter_journal == []
+        assert engine.clock.now == MORNING
+        assert offer.state == "released"
+        assert offer.reason == "day_end"
+    finally:
+        engine.close()
+
+
+def test_model_switch_defaults_off_and_keeps_a_saved_on(tmp_path: Path) -> None:
+    """Новая фирма и новый прогон без файла — выключено. Сохранённое true не затирается. Сброс выбор не возвращает."""
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    saved = kept / "model_switch.json"
+    original = '{"enabled": true, "note": "user"}\n'
+    saved.write_text(original, encoding="utf-8")
+    kept_app = create_app(
+        db_path=kept / "switch.sqlite",
+        seed=4,
+        autostart=False,
+        settings_path=kept / "system_settings.json",
+    )
+    with TestClient(kept_app) as client:
+        session = kept_app.state.session
+        assert client.get("/api/state").json()["model_enabled"] is True
+        assert session.sim.daily_enabled is True
+        assert saved.read_text(encoding="utf-8") == original
+        client.post("/api/sim/reset")
+        assert client.get("/api/state").json()["model_enabled"] is True
+        assert saved.read_text(encoding="utf-8") == original
+
+    blank = tmp_path / "blank"
+    blank.mkdir()
+    untouched = blank / "model_switch.json"
+    untouched.write_text("{}\n", encoding="utf-8")
+    blank_app = create_app(
+        db_path=blank / "switch.sqlite",
+        seed=4,
+        autostart=False,
+        settings_path=blank / "system_settings.json",
+    )
+    with TestClient(blank_app) as client:
+        assert client.get("/api/state").json()["model_enabled"] is False
+        assert untouched.read_text(encoding="utf-8") == "{}\n"
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    app = create_app(
+        db_path=fresh / "switch.sqlite",
+        seed=4,
+        autostart=False,
+        settings_path=fresh / "system_settings.json",
+    )
+    switch_file = fresh / "model_switch.json"
     with TestClient(app) as client:
         session = app.state.session
-        assert client.get("/api/state").json()["model_enabled"] is True
-        assert client.post("/api/sim/model", json={"enabled": False}).json() == {"model_enabled": False}
         assert client.get("/api/state").json()["model_enabled"] is False
+        assert session.sim.daily_enabled is False
+        assert not switch_file.exists()
         script = Script([_json()])
         session.sim.daily_agent = DailyParameterAgent(script)
         script.sim = session.sim
@@ -938,13 +1014,21 @@ def test_model_switch_skips_daily_call(tmp_path: Path) -> None:
         session._capture()
         assert script.prompts == []
         assert [item for item in session.journal if item["type"] == "parameters"] == []
-        assert any(item["title"].startswith("Модель выключена") for item in session.journal)
 
+        assert client.post("/api/sim/model", json={"enabled": True}).json() == {"model_enabled": True}
+        assert session.sim.daily_enabled is True
+        assert json.loads(switch_file.read_text(encoding="utf-8"))["enabled"] is True
+        assert any(item["title"] == "Модель включена" for item in session.journal)
+        client.post("/api/sim/reset")
+        assert session.sim.daily_enabled is True
+        assert client.get("/api/state").json()["model_enabled"] is True
+
+        assert client.post("/api/sim/model", json={"enabled": False}).json() == {"model_enabled": False}
+        assert json.loads(switch_file.read_text(encoding="utf-8"))["enabled"] is False
         client.post("/api/sim/reset")
         assert session.sim.daily_enabled is False
         assert client.get("/api/state").json()["model_enabled"] is False
-
-        client.post("/api/sim/model", json={"enabled": True})
-        assert session.sim.daily_enabled is True
-        assert any(item["title"] == "Модель включена" for item in session.journal)
-    assert 'id="model-switch"' in (Path(__file__).parents[1] / "src/tksim/web/static/index.html").read_text()
+    page = (Path(__file__).parents[1] / "src/tksim/web/static/index.html").read_text(encoding="utf-8")
+    assert 'id="model-switch"' in page
+    assert 'aria-checked="false"' in page
+    assert "Модель: выкл" in page

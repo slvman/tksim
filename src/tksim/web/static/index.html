@@ -21,7 +21,7 @@
     <button type="button" id="pause" class="pause">Пауза</button>
     <button type="button" id="step" title="До следующего события">Шаг</button>
     <button type="button" id="reset" title="Новый прогон с тем же зерном">Сброс</button>
-    <button type="button" id="model-switch" class="model-switch" role="switch" aria-checked="true" title="Вызывать модель в конце дня. Выключено — прогон идёт без вызова, параметры ТК не меняются.">Модель: вкл</button>
+    <button type="button" id="model-switch" class="model-switch is-off" role="switch" aria-checked="false" title="Вызывать модель в конце дня. Выключено — прогон идёт без вызова, параметры ТК не меняются.">Модель: выкл</button>
     <div id="sim-error" class="sim-error" role="alert" hidden></div>
     <div id="offline" class="offline" role="status" hidden>Сервер недоступен — пробую подключиться снова…</div>
     <div id="daily-call" class="daily-call" role="status" hidden>
@@ -320,6 +320,6 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=etk147"></script>
   <script src="/static/stats.js?v=etk171"></script>
-  <script src="/static/app.js?v=etk169"></script>
+  <script src="/static/app.js?v=etk172"></script>
 </body>
 </html>

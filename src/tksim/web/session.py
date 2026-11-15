@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -59,6 +60,45 @@ from tksim.web.snapshot import build_snapshot
 from tksim.world.engine import TruckRuntime, WorldEngine
 
 
+def model_switch_path(settings_path: Path) -> Path:
+    """Рядом с ``system_settings.json``. В git не входит."""
+    return Path(settings_path).with_name("model_switch.json")
+
+
+def load_model_enabled(path: Path) -> bool:
+    """Нет файла, нет поля ``enabled`` или это не boolean — выключено. Файл не переписывается."""
+    if not path.is_file():
+        return False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(raw, dict) or "enabled" not in raw:
+        return False
+    enabled = raw["enabled"]
+    if not isinstance(enabled, bool):
+        return False
+    return enabled
+
+
+def write_model_enabled(path: Path, enabled: bool) -> None:
+    """Записать выбор пользователя. Остальные ключи файла остаются."""
+    payload: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            raw = None
+        if isinstance(raw, dict):
+            payload = {key: raw[key] for key in raw}
+    payload["enabled"] = enabled
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
 class _Hold:
     """Замок снимка, который дневной вызов отпускает на время сети. Мир при этом остаётся занят."""
 
@@ -99,8 +139,10 @@ class LiveSession:
         self._world = threading.Lock()
         self._hold_box: _Hold | None = None
         self._daily_announced = False
-        # Выключатель модели живёт дольше прогона: «Сброс» его не возвращает.
-        self.model_enabled = True
+        # Выключатель живёт дольше прогона: «Сброс» его не возвращает.
+        # Нет файла — выключено. Сохранённое true читается как есть и при старте не затирается.
+        self.model_switch_path = model_switch_path(self.settings_path)
+        self.model_enabled = load_model_enabled(self.model_switch_path)
         self.subscribers: dict[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop] = {}
         self.pulse = pulse or DialogPulse()
         self.system = SystemSettings.from_scenario(load_scenario())
@@ -360,6 +402,7 @@ class LiveSession:
                 return
             self.model_enabled = enabled
             self.sim.daily_enabled = enabled
+            write_model_enabled(self.model_switch_path, enabled)
             self._append(
                 "clock",
                 [],

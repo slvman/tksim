@@ -381,10 +381,10 @@ function renderSpeeds() {
   pauseBtn.classList.toggle("is-paused", state.clock.paused);
 }
 
-/** Выключатель модели: снимок без поля (старый сервер) считается «включено». */
+/** Выключатель модели: нет снимка или нет поля — выключено. */
 function renderModelSwitch() {
   if (!modelBtn) return;
-  const on = !state || state.model_enabled !== false;
+  const on = Boolean(state && state.model_enabled === true);
   modelBtn.textContent = on ? "Модель: вкл" : "Модель: выкл";
   modelBtn.setAttribute("aria-checked", on ? "true" : "false");
   modelBtn.classList.toggle("is-off", !on);
@@ -1849,7 +1849,7 @@ if (modelBtn) {
     if (!state) return;
     modelBtn.disabled = true;
     try {
-      const body = await postJson("/api/sim/model", { enabled: state.model_enabled === false });
+      const body = await postJson("/api/sim/model", { enabled: state.model_enabled !== true });
       if (!body || !state) return;
       state.model_enabled = body.model_enabled;
       renderModelSwitch();

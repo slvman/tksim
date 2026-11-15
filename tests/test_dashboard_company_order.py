@@ -207,7 +207,7 @@ def test_api_lists_keep_scenario_order(tmp_path: Path) -> None:
     assert state_ids == SCENARIO_ORDER
     assert list_ids == SCENARIO_ORDER
     assert 'id="companies"' in page
-    assert "/static/app.js?v=etk169" in page
+    assert "/static/app.js?v=etk172" in page
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")

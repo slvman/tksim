@@ -164,6 +164,7 @@ def test_delivery_at_close_is_in_that_days_model_input(engine):
             return "{}"
 
     sim.daily_agent = DailyParameterAgent(Capture())
+    sim.daily_enabled = True
     sim._process(plan.unload_end)
     payload = json.loads(prompts[0].split("Данные ТК1:\n")[1])
     assert payload["deals"][0]["recognized"] is True
