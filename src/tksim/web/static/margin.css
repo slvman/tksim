@@ -65,7 +65,7 @@ body.margin-page { overflow: hidden; }
   align-items: end;
 }
 .mg-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.mg-grid-round { grid-template-columns: repeat(3, minmax(0, 260px)); margin: 4px 0 6px; }
+.mg-grid-round { grid-template-columns: repeat(4, minmax(0, 220px)); margin: 4px 0 6px; }
 .mg-grid label, .mg-inline {
   display: flex;
   flex-direction: column;

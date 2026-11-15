@@ -40,6 +40,7 @@
     controls: null,
     hoverIndex: null,
     roundRate: new Map(),
+    roundPickup: null,
   };
 
   const $ = (selector) => document.querySelector(selector);
@@ -1158,25 +1159,37 @@
 
   /* ---------- круг ---------- */
 
+  function roundRateKey(c, pickup, drop) {
+    return `${c.origin}>${c.dest}>${pickup}>${drop}>${c.carrierId}`;
+  }
+
   function renderRound(sim, c) {
-    const from = c.dest;
-    $("#rt-from").textContent = cityName(from);
-    const select = $("#rt-dest");
-    const previous = select.value;
-    select.replaceChildren();
+    const unload = c.dest;
+    const originSelect = $("#rt-origin");
+    const destSelect = $("#rt-dest");
+    const prevDrop = destSelect.value;
+    const pickup = state.roundPickup && state.data.cities.some((item) => item.code === state.roundPickup) ? state.roundPickup : unload;
+    originSelect.replaceChildren();
+    for (const item of state.data.cities) originSelect.append(option(item.code, item.name));
+    originSelect.value = pickup;
+    destSelect.replaceChildren();
     for (const item of state.data.cities) {
-      if (item.code === from) continue;
-      select.append(option(item.code, item.name));
+      if (item.code === pickup) continue;
+      destSelect.append(option(item.code, item.name));
     }
-    select.value = [...select.options].some((item) => item.value === previous) && previous ? previous : c.origin !== from ? c.origin : select.options[0].value;
-    const second = select.value;
+    const dropOk = prevDrop && prevDrop !== pickup && [...destSelect.options].some((item) => item.value === prevDrop);
+    destSelect.value = dropOk ? prevDrop : c.origin !== pickup ? c.origin : destSelect.options[0].value;
+    const drop = destSelect.value;
     const carrier = company(c.carrierId);
-    const lane = laneOf(from, second);
+    const lane = laneOf(pickup, drop);
     const c1 = sim.cost;
     const r1 = sim.deal ? sim.deal.rate : sim.quote ? sim.quote.rate : sim.threshold(0);
-    const c2 = M.loadedCost(carrier.cost_rub_per_km, lane.km);
-    const startPrice = lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, state.data.ladder.start_delta, state.data.ladder.ceiling_delta).start : c2;
-    const key = `${c.origin}>${c.dest}>${second}>${c.carrierId}`;
+    const deadheadKm = kmBetween(unload, pickup);
+    const loaded2 = lane ? M.loadedCost(carrier.cost_rub_per_km, lane.km) : 0;
+    const empty2 = M.emptyCost(carrier.empty_cost_rub_per_km, deadheadKm);
+    const c2 = loaded2 + empty2;
+    const startPrice = lane && lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, state.data.ladder.start_delta, state.data.ladder.ceiling_delta).start : c2;
+    const key = roundRateKey(c, pickup, drop);
     const rateInput = $("#rt-rate");
     if (!state.roundRate.has(key)) state.roundRate.set(key, startPrice);
     rateInput.value = state.roundRate.get(key);
@@ -1184,8 +1197,8 @@
     const thr = c.tuning.round_trip_margin_pct;
     const lift = carrier.second_leg_profit_lift_pct == null ? 20 : carrier.second_leg_profit_lift_pct;
     const pairMin = M.minimumSecondLegRate(r1, c2, c1, thr, lift);
-    const away = from === carrier.home ? 0 : c.away + 1;
-    const m2 = M.truckMargin({ origin: from, dest: second, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
+    const away = pickup === carrier.home ? 0 : c.away + 1;
+    const m2 = M.truckMargin({ origin: pickup, dest: drop, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
     const single = M.minimumRate(c2, m2.margin);
     const combined = ((r1 + r2 - c1 - c2) / (c1 + c2)) * 100;
     const mathClears = M.combinedMarginClears(r1, r2, c1, c2, thr);
@@ -1195,7 +1208,10 @@
     const roundProfit = r1 + r2 - c1 - c2;
     const lifts = roundProfit + 1e-6 >= needProfit;
     const clears = M.roundPairAllowed(r1, r2, c1, c2, thr, lift);
-    $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}; машина уже в ${cityName(from)}, порожнего нет`;
+    const emptyNote = deadheadKm
+      ? `порожний до второго плеча ${num(deadheadKm, 0)} км × ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км = ${rub(empty2)}, он в себестоимости и в прибыли`
+      : `погрузка в ${cityName(unload)}, порожнего до второго плеча нет`;
+    $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}; ${emptyNote}`;
 
     const host = $("#roundtrip");
     host.replaceChildren();
@@ -1241,6 +1257,11 @@
       html("b", {}, pct(combined, 2)),
       clears ? ` > ${num(thr)} % — пара проходит.` : mathClears && !covers ? ` > ${num(thr)} %, но обратное плечо ниже своей себестоимости — пару не берём.` : mathClears && covers && !lifts ? ` > ${num(thr)} % и плечо на себестоимости, но прибыль круга ${rub(roundProfit)} меньше ${rub(needProfit)} — пару не берём.` : ` — не больше ${num(thr)} %, пары нет.`
     );
+    if (empty2 > 0) {
+      text.append(
+        ` Себестоимость второго плеча ${rub(c2)} = гружёное ${rub(loaded2)} + порожний до погрузки ${rub(empty2)}. Прибыль второго плеча ${rub(r2 - c2)} уже без этого пробега.`
+      );
+    }
     if (mathClears && !covers) text.append(" Обратное плечо должно покрывать свою себестоимость. Исходящее может быть ниже.");
     if (mathClears && covers && !lifts) {
       text.append(
@@ -1325,16 +1346,22 @@
       render();
     });
     $("#hm-metric").addEventListener("change", () => renderHeatmap(state.controls));
+    $("#rt-origin").addEventListener("change", () => {
+      const c = state.controls;
+      const value = $("#rt-origin").value;
+      state.roundPickup = value === c.dest ? null : value;
+      renderRound(state.sim, c);
+    });
     $("#rt-dest").addEventListener("change", () => renderRound(state.sim, state.controls));
     $("#rt-rate").addEventListener("change", () => {
       const c = state.controls;
-      const key = `${c.origin}>${c.dest}>${$("#rt-dest").value}>${c.carrierId}`;
+      const key = roundRateKey(c, $("#rt-origin").value, $("#rt-dest").value);
       state.roundRate.set(key, Math.max(0, finite($("#rt-rate").value, 0)));
       renderRound(state.sim, c);
     });
     $("#rt-reset").addEventListener("click", () => {
       const c = state.controls;
-      state.roundRate.delete(`${c.origin}>${c.dest}>${$("#rt-dest").value}>${c.carrierId}`);
+      state.roundRate.delete(roundRateKey(c, $("#rt-origin").value, $("#rt-dest").value));
       renderRound(state.sim, c);
     });
     let timer = null;
