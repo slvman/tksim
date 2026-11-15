@@ -106,7 +106,7 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="load-unload">Длительность погрузки/разгрузки</label>
-                  <p class="field-hint">Стоянка в рабочих часах на погрузке и отдельно такая же на выгрузке. Полный рейс добавляет это время дважды. 0 — мгновенно, отдельного окна нет.</p>
+                  <p class="field-hint">Стоянка в рабочих часах на погрузке и отдельно такая же на выгрузке. Разгрузка кончается в тот же рабочий день: если до конца дня меньше этих часов, она короче и на утро не переносится. Погрузка начинается, только если успевает закончиться в тот же день, иначе — следующим утром. 0 — мгновенно, отдельного окна нет.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="load-unload" name="load-unload" type="number" min="0" step="any" data-key="movement.load_unload_hours" data-type="float" data-unit="ч" required><i>ч</i></span>
@@ -306,6 +306,6 @@
     </main>
   </div>
   <script src="/static/settings-kit.js?v=s3"></script>
-  <script src="/static/settings.js?v=s3"></script>
+  <script src="/static/settings.js?v=s4"></script>
 </body>
 </html>

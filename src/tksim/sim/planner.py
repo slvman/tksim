@@ -1,4 +1,8 @@
-"""План рейса: порожний подгон, стоянка на погрузке, путь по рабочим часам, стоянка на выгрузке."""
+"""План рейса: порожний подгон, стоянка на погрузке, путь по рабочим часам, стоянка на выгрузке.
+
+Километры не зависят от стоянки. Погрузка и разгрузка режутся по рабочим суткам
+(`same_day_load` / `same_day_unload`): путь по-прежнему перескакивает ночь через `add_work`.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from tksim.cargo.model import Cargo
-from tksim.scenario import Scenario
 from tksim.world.engine import TruckRuntime, WorldEngine
-from tksim.world.movement import add_work
+from tksim.world.movement import add_work, same_day_load, same_day_unload
 from tksim.world.routing import arrive_at
 
 
@@ -50,14 +53,25 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
     if arrive_pickup > deadline:
         return None
     # Одна длительность — стоянка на погрузке и отдельно такая же на выгрузке.
-    # Полный рейс добавляет её дважды. Ноль часов оставляет стоянку мгновенной. Окна нет:
+    # Каждая режется по рабочим суткам: погрузка не начинается, если не кончается сегодня,
+    # разгрузка кончается сегодня, даже если часов меньше. Ноль часов — мгновенно. Окна нет:
     # встать под погрузку можно в любой момент рабочего дня до снятия груза.
-    load_start = max(arrive_pickup, engine.clock.now)
+    dwell = scenario.load_unload_hours * 3600
+    load_start, load_end = same_day_load(
+        max(arrive_pickup, engine.clock.now),
+        dwell,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
+    )
     if load_start > deadline:
         return None
-    load_end = _dwell_end(scenario, load_start)
     arrive_dest = arrive_at(scenario, load_end, cargo.origin, cargo.dest)
-    unload_end = _dwell_end(scenario, arrive_dest)
+    unload_end = same_day_unload(
+        arrive_dest,
+        dwell,
+        day_start=scenario.day_start,
+        day_end=scenario.day_end,
+    )
     if location == cargo.origin:
         depart_at = load_start
     else:
@@ -77,16 +91,6 @@ def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPla
         load_end=load_end,
         arrive_dest=arrive_dest,
         unload_end=unload_end,
-    )
-
-
-def _dwell_end(scenario: Scenario, start: datetime) -> datetime:
-    """Конец стоянки: load_unload_hours рабочих часов. Ноль секунд оставляет момент."""
-    return add_work(
-        start,
-        scenario.load_unload_hours * 3600,
-        day_start=scenario.day_start,
-        day_end=scenario.day_end,
     )
 
 
