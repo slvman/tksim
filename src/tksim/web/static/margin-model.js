@@ -121,7 +121,7 @@
 
   function minimumCombinedRate(partnerRate, cost, partnerCost, thresholdPct = 5.0) {
     const need = (cost + partnerCost) * (100 + thresholdPct) - partnerRate * 100;
-    if (need <= 0) return 0;
+    if (need < 0) return 0;
     let candidate = Math.floor(need / 100) + 1;
     if (!combinedMarginClears(candidate, partnerRate, cost, partnerCost, thresholdPct)) candidate += 1;
     while (candidate > 0 && combinedMarginClears(candidate - 1, partnerRate, cost, partnerCost, thresholdPct)) {
@@ -256,6 +256,7 @@
     let deal = null;
     let failure = null;
     let cutAt = null;
+    const waits = [];
 
     if (!ladder) {
       if (negotiate) {
@@ -273,16 +274,46 @@
       const settle = (offerAt, rate) => {
         let at = offerAt;
         let retries = 0;
+        const collectHours = Math.max(0, Number(input.policy.forwarder_collect_min ?? 30)) / 60;
         for (;;) {
+          if (!clock.dialogsAllowed(at)) at = clock.nextMorning(at);
           if (!open(at)) return { failure: { kind: "expired", t: horizon } };
           if (!fits(at)) return { failure: { kind: "late", t: at } };
+          // За ожидание минимум может вырасти (отрицательная скидка за простой).
+          // ТК отклоняет старую ставку и называет новый минимум.
+          const current = threshold(at);
+          if (rate < current) {
+            rate = current;
+            waits.push({ t: at, kind: "requote", rate });
+          }
+          if (offerRate(price(at), floor) < rate) {
+            if (input.stepPct <= 0 || offerRate(ladder.ceiling, floor) < rate) {
+              return { failure: { kind: "never", t: at } };
+            }
+            at = (Math.floor((at + 1e-9) / stepH) + 1) * stepH;
+            continue;
+          }
           const now = passesMargin(rate, cost, marginAt(at).margin + INSTANT_MARGIN_EXTRA);
           const ready = now ? at : at + boardHours;
+          const close = clock.nextMorning(at);
+          const timeout = at + collectHours;
+          if (!now && timeout < ready - 1e-9 && timeout < close - 1e-9) {
+            waits.push({ t: timeout, kind: "timeout", rate });
+            retries += 1;
+            at = timeout + Math.max(1 / 60, input.policy.next_round_hours);
+            continue;
+          }
           if (now || ready < clock.nextMorning(at) - 1e-9) {
             if (!open(ready)) return { failure: { kind: "expired", t: horizon } };
             if (!fits(ready)) return { failure: { kind: "late", t: ready } };
+            if (!passesMargin(rate, cost, marginAt(ready).margin)) {
+              at = ready;
+              retries += 1;
+              continue;
+            }
             return { deal: { t: ready, offerAt: at, rate, price: price(ready), instant: now, retries } };
           }
+          waits.push({ t: close, kind: "day_end", rate });
           retries += 1;
           at = clock.nextMorning(at) + input.policy.next_round_hours;
         }
@@ -383,6 +414,7 @@
     }
 
     return {
+      waits,
       horizon,
       sampleStep,
       dayHours,

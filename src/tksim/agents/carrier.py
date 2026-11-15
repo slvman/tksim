@@ -81,7 +81,8 @@ class _RatePoll:
 class _RateLeg:
     """Одно плечо круга. ``known`` — свой груз, уже взятый рейс или подтверждённая ставка.
 
-    ``needs_rate`` — запомненный запрос цены: груз виден, ставки экспедитора ещё нет.
+    ``needs_rate`` — запомненный запрос цены по грузу, которого ТК прямо не видит:
+    ставки экспедитора ещё нет. Свой груз и общий лот на доске сюда не входят.
     """
 
     key: tuple[object, ...]
@@ -473,7 +474,7 @@ class CarrierAgent:
         forced: TripPlan | None = None
         if detail is not None:
             named = float(detail["rate_rub"])
-            direct = float(detail["direct_rate"])
+            direct = float("inf") if detail["direct_rate"] is None else float(detail["direct_rate"])
             # Ставка 2 — только когда прямой рейс этой ставкой не берётся.
             if offer.rate_rub + 1e-6 >= named and named < direct and offer.rate_rub + 1e-6 < direct:
                 self._stamp_round(offer, detail)
@@ -569,7 +570,8 @@ class CarrierAgent:
         if kind == "lifts_round_profit":
             return self._second_leg_lifts(offer)
         if kind == "close_round_leg":
-            flow.plan = self._lock_complement(offer)
+            leg = self._executable_round(offer)
+            flow.plan = None if leg is None else leg[0]
             return flow.plan is not None
         raise ValueError(f"unknown check block: {kind}")
 
@@ -626,7 +628,7 @@ class CarrierAgent:
             self._answered[(offer.carrier_id, offer.offer_id)] = (True, rate)
             return True
         if kind == "confirm":
-            plan = flow.plan or self._unchecked_plan(flow)
+            plan = self._lock_complement(offer) if offer.round_cargo_id else flow.plan or self._unchecked_plan(flow)
             if plan is None:
                 self._decline(offer, self._auto_reason(flow))
             else:
@@ -919,10 +921,8 @@ class CarrierAgent:
         Экспедитору называется меньшая из двух. Шаг уступки снижает только ставку 1.
         """
         direct = self._direct_rate_detail(carrier_id, cargo)
-        if direct is None:
-            return None
-        choice = self._best_round_choice(carrier_id, cargo, int(direct["rate_rub"]))
-        if choice is None or int(choice["rate_rub"]) >= int(direct["rate_rub"]):
+        choice = self._best_round_choice(carrier_id, cargo, None if direct is None else int(direct["rate_rub"]))
+        if choice is None or (direct is not None and int(choice["rate_rub"]) >= int(direct["rate_rub"])):
             return direct
         return choice
 
@@ -959,7 +959,7 @@ class CarrierAgent:
             "offer_plan": plan,
         }
 
-    def _best_round_choice(self, carrier_id: str, cargo: Cargo, direct_rate: int) -> dict[str, Any] | None:
+    def _best_round_choice(self, carrier_id: str, cargo: Cargo, direct_rate: int | None) -> dict[str, Any] | None:
         """Плечо с наибольшей прибылью на км и ставка на этот груз, чтобы круг прошёл порог.
 
         Если груз встаёт вторым, ставка поднимает прибыль круга не меньше чем на прибавку ТК.
@@ -1146,7 +1146,7 @@ class CarrierAgent:
         carrier_id: str,
         cargo: Cargo,
         loaded: int,
-        direct_rate: int,
+        direct_rate: int | None,
         body: dict[str, Any],
     ) -> dict[str, Any]:
         offer_plan: TripPlan = body["offer_plan"]
@@ -1165,7 +1165,7 @@ class CarrierAgent:
             "margin_pct": float(margin),
             "margin_rub": rate2 - offer_cost,
             "via_round": True,
-            "direct_rate": int(direct_rate),
+            "direct_rate": direct_rate,
             "partner_cargo_id": body["partner_cargo_id"],
             "partner_offer_id": body["partner_offer_id"],
             "partner_first": bool(body["partner_first"]),
@@ -1189,9 +1189,9 @@ class CarrierAgent:
     def _stamp_round(self, offer: Offer, detail: dict[str, Any]) -> None:
         """Запомнить второе плечо, только если названа ставка круга, а не прямая."""
         named = int(detail["rate_rub"])
-        direct = int(detail["direct_rate"])
+        direct = detail["direct_rate"]
         partner = detail.get("partner_cargo_id")
-        if detail.get("via_round") and named < direct and isinstance(partner, str):
+        if detail.get("via_round") and (direct is None or named < direct) and isinstance(partner, str):
             offer.round_cargo_id = partner
             raw_offer = detail.get("partner_offer_id")
             offer.round_offer_id = raw_offer if isinstance(raw_offer, str) else None
@@ -1204,13 +1204,15 @@ class CarrierAgent:
     def _defer_rate_polls(self, offer: Offer) -> bool:
         """Спросить одно чужое плечо — самое выгодное. Следующее только если это уже не в силе.
 
-        Свой груз, уже взятый рейс и подтверждённая ставка не опрашиваются. Если лучшее
-        оставшееся плечо уже известно, вопросов нет. По одному оцениваемому запросу
-        одновременно в полёте один ``round_ask``, и сделок здесь нет.
+        Свой груз, уже взятый рейс, общий лот на доске этой ТК и подтверждённая ставка
+        не опрашиваются. Память после запроса цены видимый лот чужим плечом не делает.
+        Если лучшее оставшееся плечо уже известно, вопросов нет. По одному оцениваемому
+        запросу одновременно в полёте один ``round_ask``, и сделок здесь нет.
 
-        Запрос цены без ставки тоже виден. Числом он не оценивается: ноль вместо ставки
-        не подставляется. Если плечо с уже названной ставкой круг дешевле прямой не держит,
-        по такому запросу один раз уходит тот же вопрос.
+        Запрос цены без ставки по грузу, которого ТК прямо не видит, тоже виден.
+        Числом он не оценивается: ноль вместо ставки не подставляется. Если плечо
+        с уже названной ставкой круг дешевле прямой не держит, по такому запросу
+        один раз уходит тот же вопрос.
         """
         if any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values()):
             return True
@@ -1268,8 +1270,9 @@ class CarrierAgent:
         """Плечи круга по убыванию выгоды. Один груз — один раз, в своём лучшем варианте.
 
         Неподтверждённое предложение входит по запомненной ставке. Известное плечо при том же
-        ключе стоит раньше. Запрос без ставки в прибыль не подставляется: его видно отдельно,
-        пока по нему ещё не спрашивали.
+        ключе стоит раньше. Запрос без ставки по грузу, которого ТК прямо не видит, в прибыль
+        не подставляется: его видно отдельно, пока по нему ещё не спрашивали. Свой груз и
+        общий лот на доске из памяти в этот список не входят.
         """
         found: dict[str, _RateLeg] = {}
 
@@ -1309,6 +1312,10 @@ class CarrierAgent:
             partner_cargo = self.world.cargos.get(cargo_id)
             if partner_offer is None or partner_cargo is None or partner_cargo.state not in {"new", "searching"}:
                 continue
+            if self._seen_directly(carrier_id, partner_cargo):
+                # Свой груз и общий лот на доске. Ставка экспедитора не лучше начальной цены,
+                # а цены нет — это не ноль. Память запроса такой груз чужим плечом не делает.
+                continue
             held = self._known_rate(carrier_id, remembered.offer_id)
             if held is not None:
                 consider(
@@ -1320,8 +1327,9 @@ class CarrierAgent:
                 continue
             record = self._rate_answers.get((carrier_id, remembered.offer_id))
             if remembered.rate_rub is None:
-                # Ставки ещё нет. Пока по этому запросу не спрашивали — плечо видно кругу.
+                # Ставки ещё нет, и груз ТК прямо не видит. Пока не спрашивали — плечо видно кругу.
                 # Ответ без числа и отказ вопрос не повторяют и в расчёт не входят.
+                # Ноль вместо ставки не пишется.
                 if record is None and self._pair_reaches(carrier_id, cargo, partner_cargo):
                     found[cargo_id] = _RateLeg(
                         key=(1, cargo_id),
@@ -1394,9 +1402,12 @@ class CarrierAgent:
         if cargo is None or partner is None:
             return None
         if partner.cargo_id in self.world.deals:
-            truck_id = self.world.deals[partner.cargo_id].truck_id
+            deal = self.world.deals[partner.cargo_id]
+            if deal.carrier_id != offer.carrier_id or deal.pair_cargo_id not in (None, cargo.cargo_id):
+                return None
+            truck_id = deal.truck_id
             truck = self.world.engine.trucks.get(truck_id)
-            if truck is None:
+            if truck is None or truck.company_id != offer.carrier_id:
                 return None
             plan = plan_trip(self.world.engine, truck, cargo)
             if plan is None or not self._round_pair(offer.carrier_id, cargo, offer.rate_rub, truck, plan):
@@ -1472,8 +1483,8 @@ class CarrierAgent:
     def _second_leg_lifts(self, offer: Offer) -> bool:
         """Прибыль круга с этим вторым плечом не меньше прибыли без него × (1 + прибавка / 100).
 
-        Прибавка — настройка ТК. Плана пары нет — плечо не берётся. Бронь здесь не ставится:
-        её ставит «Второе плечо круга закрыто?», и только после «да».
+        Прибавка — настройка ТК. Плана пары нет — плечо не берётся.
+        Проверки не ставят бронь: её ставит только окончательное подтверждение.
         """
         leg = self._executable_round(offer)
         if leg is None:
@@ -1729,6 +1740,16 @@ class CarrierAgent:
         rates.sort(key=lambda item: item[0].cargo_id)
         return rates
 
+    def _seen_directly(self, carrier_id: str, cargo: Cargo) -> bool:
+        """Свой груз или общий лот на доске этой ТК.
+
+        Экспедитора по нему не спрашивают: ни «какая ставка?», ни «ещё в силе?».
+        Его ставка не лучше начальной цены груза. Цены нет — это не ноль.
+        """
+        if carrier_id not in cargo.visibility:
+            return False
+        return cargo.shared or cargo.owner_company_id == carrier_id
+
     def _posted_rate(self, carrier_id: str, partner: Cargo) -> float | None:
         if partner.price_rub is None:
             return None
@@ -1971,6 +1992,8 @@ class CarrierAgent:
         Чужое уже подтверждённое плечо этот груз не отнимает.
         """
         carrier_id = offer.carrier_id
+        if not self._answer_scheme_closes(carrier_id):
+            return None
         own: list[Cargo] = []
         shared: list[Cargo] = []
         for cargo in self.world._visible(carrier_id):
@@ -1985,34 +2008,23 @@ class CarrierAgent:
         for cargo in (*own, *shared):
             if self._pair_waiting(carrier_id, cargo.cargo_id):
                 continue
-            if not self._own_scheme_asks(carrier_id, cargo):
-                continue
-            if not self._answer_scheme_closes(carrier_id):
-                continue
-            price = None if cargo.price_rub is None else float(cargo.price_rub)
-            inquiry = self._best_memory_pair(
-                carrier_id,
-                cargo,
-                price,
-                kind="own_fleet",
-                customer=carrier_id,
-                offer_id=None,
-            )
-            if inquiry is not None and inquiry.memory_offer_id == offer.offer_id:
+            inquiry = self._same_tick_own_flow(offer, cargo)
+            if inquiry is not None:
                 return inquiry
         return None
 
-    def _own_scheme_asks(self, carrier_id: str, cargo: Cargo) -> bool:
+    def _same_tick_own_flow(self, offer: Offer, cargo: Cargo) -> _RoundInquiry | None:
         """Схема своего груза доходит до «ещё в силе?», а не увозит груз без круга.
 
         Блок «круг по подтверждённой ставке» исполняется как в обычном проходе: если он
         закрыл другую пару, до вопроса эта схема не доходит.
         """
+        carrier_id = offer.carrier_id
         algorithm, node = self._initiative_entry(carrier_id, "own_cargo")
         price = None if cargo.price_rub is None else float(cargo.price_rub)
         for _ in range(len(algorithm.nodes) + 1):
             if node is None or OWN not in node.stages:
-                return False
+                break
             kind = node.type
             if node.block.opens is not None:
                 node = algorithm.follow(node, "next")
@@ -2029,12 +2041,29 @@ class CarrierAgent:
                 node = algorithm.follow(node, "yes" if closed else "no")
                 continue
             if kind == "propose_known":
+                self._propose_confirmed_solos(carrier_id, except_cargo=cargo.cargo_id)
                 node = algorithm.follow(node, "next")
                 continue
             if kind == "ask_leg":
-                return True
-            return False
-        return False
+                inquiry = self._best_memory_pair(
+                    carrier_id, cargo, price, kind="own_fleet", customer=carrier_id, offer_id=None
+                )
+                if inquiry is not None:
+                    return inquiry if inquiry.memory_offer_id == offer.offer_id else None
+                node = algorithm.follow(node, "no")
+                continue
+            if kind != "own_trip":
+                return None
+            break
+        # Более ранний свой груз доходит до одиночного рейса раньше следующего
+        # кандидата в круг. Общие лоты разыгрываются позже, после заявок всех ТК.
+        if not cargo.shared and cargo.cargo_id not in self.world.deals:
+            plan = self.world._best_plan(carrier_id, cargo, external=False)
+            if plan is not None:
+                self.book_plan(
+                    plan, kind="own_fleet", customer=carrier_id, rate=None, offer_id=None, negotiate=False
+                )
+        return None
 
     def _answer_scheme_closes(self, carrier_id: str) -> bool:
         """Ответ «в силе» по схеме компании закрывает круг, а не откладывает его."""
@@ -2154,6 +2183,9 @@ class CarrierAgent:
                 continue
             partner = self.world.cargos.get(cargo_id)
             if partner is None or partner.state not in {"new", "searching"}:
+                continue
+            if self._seen_directly(carrier_id, partner):
+                # Видимый груз не переспрашиваем и его цену ставкой экспедитора не подставляем.
                 continue
             remembered_offer = self.world.offers.get(remembered.offer_id)
             if remembered_offer is None:
@@ -2589,12 +2621,13 @@ class CarrierAgent:
         self._voice_pair_leg(offer, plan)
         if self._proposal_count(offer) == 0:
             return False
-        if self.world._try_commit(
+        if self.book_plan(
             plan,
             kind="carriage",
             customer=offer.forwarder_id,
             rate=rate,
             offer_id=offer.offer_id,
+            negotiate=True,
         ) is not None:
             return False
         self.world.forwarder.announce_closed(offer, plan)
@@ -2817,10 +2850,13 @@ class CarrierAgent:
     def _rival(self, offer: Offer, truck_id: str, profit: float, *, patient: bool) -> Offer | None:
         """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать.
 
-        Соперник выгоднее, если соло (ставка − себестоимость с порожним) выше, или если он
-        собирает пару «в круг» с уже взятым рейсом / своим грузом и общая прибыль пары выше.
+        Для обоих предложений сравнивается максимум из соло и исполнимой пары
+        «в круг» с уже взятым рейсом / своим грузом. Соперник должен быть строго выгоднее.
         Пауза — ``carrier_stall_max_min``.
         """
+        own_profit = self._rival_profit(offer, truck_id)
+        if own_profit is not None:
+            profit = own_profit
         for other_id in list(self.world._engaged):
             other = self.world.offers.get(other_id)
             if other is None or other.state not in LIVE_STATES:
@@ -2855,9 +2891,11 @@ class CarrierAgent:
             return None
         best = other.rate_rub - other_cost
         threshold, lift = self._pair_limits(other.carrier_id)
-        for partner_rate, partner_cost, _partner, booked in self._partner_quotes(
+        for partner_rate, partner_cost, partner, booked in self._partner_quotes(
             other.carrier_id, other_cargo, other_plan
         ):
+            if not booked and not self._fits_after(truck, other_plan, partner):
+                continue
             if not self._travel_pair_allowed(
                 other.rate_rub,
                 other_cost,

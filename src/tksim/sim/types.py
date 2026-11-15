@@ -78,6 +78,8 @@ class Offer:
     # Блок «Ожидание» схемы ТК, на котором стоит предложение: решение пойдёт дальше по его выходу.
     stall_node: str | None = None
     ask_price: bool = False
+    # После слишком высокой встречной ждём полного покрытия ставки, даже если разрыв сократился.
+    high_ask_closed: bool = False
     # Ставка круга: второе плечо. Сделка по нему закрывается до согласия на этот груз.
     round_cargo_id: str | None = None
     round_offer_id: str | None = None

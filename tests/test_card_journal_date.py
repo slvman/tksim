@@ -243,5 +243,6 @@ def test_gray_date_separator_when_the_day_changes(tmp_path):
     assert grouped[1]["kind"] == "round"
     assert [line["kind"] for line in grouped[1]["inner"]] == ["row", "date", "row"]
     assert grouped[1]["inner"][1] == {"kind": "date", "className": "journal-date", "text": "05.11"}
-    assert grouped[2]["text"].startswith("08:01 ")
-    assert grouped[3]["text"].startswith("08:05 ")
+    assert grouped[2]["kind"] == "date" and grouped[2]["text"] == "05.11"
+    assert grouped[3]["text"].startswith("08:01 ")
+    assert grouped[4]["text"].startswith("08:05 ")

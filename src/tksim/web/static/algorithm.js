@@ -578,26 +578,33 @@
     drawState();
     if (options.inspector !== false) drawInspector();
     if (options.params !== false) drawParams();
+    if (!state.drag && !state.pan && state.selection?.kind === "node") {
+      keepNodeVisible(nodeById(state.selection.id));
+    }
   }
 
   function focusNode(id) {
     const node = nodeById(id);
     if (!node) return;
     state.selection = { kind: "node", id };
+    refresh({ params: false });
+  }
+
+  function keepNodeVisible(node) {
+    if (!node) return;
     const box = stage.getBoundingClientRect();
     const k = state.view.k;
     const cx = node.x + NODE_W / 2;
     const cy = node.y + NODE_H / 2;
     const visible =
-      cx * k + state.view.x > 60 &&
-      cx * k + state.view.x < box.width - 60 &&
-      cy * k + state.view.y > 60 &&
-      cy * k + state.view.y < box.height - 60;
+      node.x * k + state.view.x >= 20 &&
+      (node.x + NODE_W) * k + state.view.x <= box.width - 20 &&
+      node.y * k + state.view.y >= 20 &&
+      (node.y + NODE_H) * k + state.view.y <= box.height - 20;
     if (!visible) {
       state.view = { k, x: box.width / 2 - cx * k, y: box.height / 2 - cy * k };
       applyView();
     }
-    refresh({ params: false });
   }
 
   /* ---------- Палитра и вкладки ---------- */
@@ -1424,8 +1431,12 @@
     const who = data.daily_agent ? "дневной агент" : "другая вкладка";
     if (!isDirty()) {
       const selection = state.selection;
+      const ids = selectedIds();
       show(data, { keepView: true });
-      if (selection && selection.kind === "node" && nodeById(selection.id)) {
+      if (ids.length) {
+        selectNodes(ids.filter((id) => nodeById(id)));
+        refresh({ params: false });
+      } else if (selection?.kind === "edge" && findEdge(selection.from, selection.port)) {
         state.selection = selection;
         refresh({ params: false });
       }
@@ -1435,8 +1446,11 @@
     const base = normalize(state.data.algorithm);
     state.data = data;
     const theirs = normalize(data.algorithm);
-    remember();
     const taken = adoptNumbers(base, theirs);
+    // Старые снимки содержат прежние числа сервера. Undo с новой revision
+    // не должен незаметно вернуть их при следующем сохранении.
+    state.undo = [];
+    state.redo = [];
     state.saved = JSON.stringify(serialize(theirs));
     drawTabs();
     refresh();

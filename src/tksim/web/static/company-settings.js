@@ -211,8 +211,8 @@ copySource.addEventListener("change", () => {
 const page = SettingsKit.create({
   form,
   onChange: summarize,
+  onFill: show,
   onSaved(saved) {
-    show(saved);
     const note = pendingNote(saved);
     return note ? `Сохранено. ${note}` : null;
   },
@@ -317,6 +317,8 @@ async function load(id) {
     fetch(`/api/companies/${encodeURIComponent(id)}/settings`).catch(() => null),
     fetch(`/api/companies/${encodeURIComponent(id)}/settings/defaults`).catch(() => null),
   ]);
+  // Значения scenario.toml не зависят от гонки с обновлением модели.
+  if (defaults && defaults.ok) page.setDefaults(await defaults.json());
   if (!page.isCurrent(token)) return;
   if (!settings || !settings.ok) {
     page.setMessage(settings ? "Компания не найдена" : "Сервер недоступен", "err");
@@ -324,10 +326,8 @@ async function load(id) {
   }
   const data = await settings.json();
   if (!page.isCurrent(token)) return;
-  show(data);
   page.fill(data);
   if (!page.isCurrent(token)) return;
-  if (defaults && defaults.ok) page.setDefaults(await defaults.json());
   const note = pendingNote(data);
   if (note) page.setMessage(note, "info");
 }

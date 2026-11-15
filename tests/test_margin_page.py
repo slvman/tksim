@@ -329,7 +329,7 @@ def test_js_formulas_match_rules(tmp_path):
             [30000, 10000, 20000, 5, 20],
             [20000, 10000, 10000, 5, 1e308],
         ],
-        "minimumCombinedRate": [[pr, c, pc, t] for pr in [0, 34780, 63960, 500000] for c in [59645, 61500, 0] for pc in [32232, 61500] for t in [5, 0, 12.5]],
+        "minimumCombinedRate": [[21_000, 10_000, 10_000, 5]] + [[pr, c, pc, t] for pr in [0, 34780, 63960, 500000] for c in [59645, 61500, 0] for pc in [32232, 61500] for t in [5, 0, 12.5]],
         "startingMarginPct": [[15, 20, s, ms, roll] for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)] for roll in [0, 0.37, 1]],
         "ladder": [[avg, step, list(range(0, 40, 3))] for avg, step in lanes],
         "loadedCost": [[r, km] for r in [75, 77, 79, 75.5] for km in [312, 497, 1752]],
@@ -437,6 +437,23 @@ def _input(**overrides: object) -> dict:
     }
     base.update(overrides)
     return base
+
+
+@needs_node
+def test_collection_timeout_and_increasing_minimum_do_not_create_invalid_deals(tmp_path):
+    inputs = [
+        _input(boardMinutes=90, expireDays=1),
+        _input(boardMinutes=10, expireDays=1, tuning={**TUNING, "idle_margin_discount": -1}),
+        _input(boardMinutes=10, tuning={**TUNING, "idle_margin_discount": -1}),
+    ]
+    result = _run_model(tmp_path, {"calls": {}, "sims": inputs})["sims"]
+    assert result[0]["deal"] is None, "90 минут нельзя дождаться при таймауте 30 минут до истечения груза"
+    assert result[1]["deal"] is None, "растущий минимум не принимает устаревшую ставку после окна"
+    assert result[2]["deal"] is not None
+    deal = result[2]["deal"]
+    current = carrier_margin(direction=12, idle_hours=deal["t"], away_trips=0, idle_discount=-1)
+    assert passes_margin(deal["rate"], result[2]["cost"], current)
+    assert deal["rate"] > result[2]["quote"]["rate"]
 
 
 def _first_ceiling_hour(avg: float, step: float, counter: int) -> int:
@@ -556,7 +573,7 @@ def _sim_cases() -> list[dict]:
     cases.append(
         {
             "name": "offer_window",
-            "input": _input(boardMinutes=90),
+            "input": _input(boardMinutes=90, policy={**POLICY, "forwarder_collect_min": 120}),
             "expect": {"deal": {"t": 1.5, "offerAt": 0, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote}},
         }
     )

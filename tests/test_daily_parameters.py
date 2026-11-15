@@ -662,6 +662,30 @@ def test_openai_client_sends_locked_call_settings_and_does_not_retry_bad_json(
     assert parsed == "неверная форма ответа"
 
 
+def test_openai_client_expands_the_response_budget_for_large_schemes(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = []
+
+    def respond(request, **kwargs):
+        sent.append(json.loads(request.data))
+        return _HTTP(_openai_message("{}"))
+
+    monkeypatch.setenv(API_KEY_ENV, "sk-test")
+    monkeypatch.setattr("tksim.agents.daily.urllib.request.urlopen", respond)
+    client = OpenAIParameterClient(config=DailyCallConfig())
+    client.complete("small")
+    schema = sent[0]["response_format"]
+    required = schema["json_schema"]["schema"]["required"]
+    properties = schema["json_schema"]["schema"]["properties"]
+    for index in range(90):
+        key = f"{index:040d}__extra"
+        required.append(key)
+        properties[key] = {"type": "number"}
+    client.complete("large", schema)
+    assert sent[0]["max_tokens"] == DEFAULT_MAX_TOKENS
+    assert sent[1]["max_tokens"] >= DEFAULT_MAX_TOKENS + 90 * 40
+    assert sent[1]["response_format"] == schema
+
+
 def test_openai_client_retries_once_on_429_not_on_400(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
 

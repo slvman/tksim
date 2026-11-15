@@ -770,3 +770,95 @@ def test_ask_price_is_remembered_without_inventing_a_rate(engine: WorldEngine) -
     )
     stored = sim.carrier.memory["ТК1"]["C-BACK"]
     assert stored.rate_rub == 12_000 and stored.offer_id == "back-priced" and stored.forwarder_id == "Эксп1"
+
+
+def test_visible_shared_lot_is_not_reasked_unseen_request_still_is(engine: WorldEngine) -> None:
+    """Видимый общий лот без ставки экспедитора не порождает переспрос.
+
+    Невидимый чужой запрос без ставки по-прежнему переспрашивается один раз.
+    Цена лота ставкой экспедитора не становится. Нет цены — ноль не подставляется.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    lot = _cargo(
+        now,
+        cargo_id="C-LOT",
+        owner_company_id=None,
+        visibility=("ТК1", "Эксп1"),
+        shared=True,
+        channel="shared",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=7_001.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=7_001, ceiling_rub=7_001),
+    )
+    bare = _cargo(
+        now,
+        cargo_id="C-BARE",
+        owner_company_id=None,
+        visibility=("ТК1", "Эксп1"),
+        shared=True,
+        channel="shared",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=None,
+        ladder=None,
+    )
+    hidden = _cargo(
+        now,
+        cargo_id="C-HIDDEN",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    sim.add_cargo(asked)
+    lot_cost = sim._trip_cost(lot, "ТК1", 0)
+    ask_cost = sim._trip_cost(asked, "ТК1", 0)
+    assert lot_cost == 10_000 and ask_cost == 10_000
+    if_lot_price_were_the_rate = minimum_combined_rate(7_001, ask_cost, lot_cost)
+    direct = sim.carrier._direct_rate_detail("ТК1", asked)
+    assert direct is not None and if_lot_price_were_the_rate < int(direct["rate_rub"])
+
+    _ask(sim, lot, "lot")
+    _ask(sim, bare, "bare")
+    _ask(sim, hidden, "hidden")
+    assert _round_asks(sim) == []
+    for cargo_id in ("C-LOT", "C-BARE", "C-HIDDEN"):
+        assert sim.carrier.memory["ТК1"][cargo_id].rate_rub is None
+
+    _ask(sim, asked, "ask")
+    polls = _round_asks(sim)
+    assert [item["cargo_id"] for item in polls] == ["C-HIDDEN"]
+    assert polls[0]["with_cargo_id"] == "C-ASK"
+    assert sim.offers["ask"].state == "sent"
+    assert sim.carrier.memory["ТК1"]["C-LOT"].rate_rub is None
+    assert sim.carrier.memory["ТК1"]["C-BARE"].rate_rub is None
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-HIDDEN"]
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == int(direct["rate_rub"])
+    assert quote.counter_rate_rub != if_lot_price_were_the_rate
+    assert quote.round_cargo_id is None
+    assert sim.carrier.memory["ТК1"]["C-LOT"].rate_rub is None
+    assert sim.carrier.memory["ТК1"]["C-BARE"].rate_rub is None
+    assert sim.deals == {}

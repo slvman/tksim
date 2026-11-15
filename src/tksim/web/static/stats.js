@@ -138,8 +138,9 @@ function sparkBars(values, color, todayIndex) {
   const w = 140;
   const h = 28;
   const n = Math.max(values.length, 1);
-  const gap = n > 30 ? 1 : 2;
-  const bw = Math.max(1, (w - gap * (n - 1)) / n);
+  const step = w / n;
+  const gap = Math.min(n > 30 ? 1 : 2, step / 4);
+  const bw = step - gap;
   const max = Math.max(1, ...values);
   const days = state.stats.days;
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="по дням">${values
@@ -147,7 +148,7 @@ function sparkBars(values, color, todayIndex) {
       const bh = Math.max(1.5, (value / max) * (h - 2));
       const today = i === todayIndex;
       const tip = `<b>${dayLabel(days[i])}${today ? " (сегодня)" : ""}</b>: ${value}`;
-      return `<rect x="${f1(i * (bw + gap))}" y="${f1(h - bh)}" width="${f1(bw)}" height="${f1(bh)}" rx="1.5" fill="${color}" opacity="${today ? 0.4 : 0.85}" data-tip="${esc(tip)}"/>`;
+      return `<rect x="${i * step}" y="${f1(h - bh)}" width="${bw}" height="${f1(bh)}" rx="1.5" fill="${color}" opacity="${today ? 0.4 : 0.85}" data-tip="${esc(tip)}"/>`;
     })
     .join("")}</svg>`;
 }

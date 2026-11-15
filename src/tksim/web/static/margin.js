@@ -370,7 +370,8 @@
     if (f.kind === "never") {
       if (c.channel === "own") return "Цена по лестнице не догоняет порог машины за срок груза — ТК его не возьмёт, груз снимут.";
       if (sim.ladder.stepPct <= 0) return "Цена не растёт (шаг 0 %), а встречная ТК выше потолка экспедитора — сделки не будет, груз снимут через 7 суток.";
-      return `Даже при максимальной цене потолок экспедитора ${rub(M.offerRate(sim.ladder.ceiling, sim.floor))} ниже встречной ТК ${rub(sim.quote.rate)} — сделки с этой ТК не будет.`;
+      const rate = sim.waits.filter((item) => item.kind === "requote").at(-1)?.rate ?? sim.quote.rate;
+      return `Даже при максимальной цене потолок экспедитора ${rub(M.offerRate(sim.ladder.ceiling, sim.floor))} ниже встречной ТК ${rub(rate)} — сделки с этой ТК не будет.`;
     }
     if (f.kind === "expired") return "Срок 7 суток вышел раньше, чем ставки сошлись, — груз снят.";
     return "";
@@ -974,15 +975,22 @@
         );
       }
     }
+    for (const wait of sim.waits) {
+      if (wait.kind === "requote") {
+        step(items, wait.t, "ТК", C.carrier, `Новая встречная: ${rub(wait.rate)}`, "Прежняя ставка больше не проходит текущий порог машины");
+      } else {
+        step(items, wait.t, "Система", C.muted,
+          wait.kind === "timeout" ? "Ответ не пришёл вовремя — опрос снят" : `${d.day.end} — опрос снят концом дня`,
+          `Следующая попытка через ${policy.next_round_hours} ч`);
+      }
+    }
     if (sim.deal) {
       const at = sim.deal.t;
       const offerAt = sim.deal.offerAt;
       const instant = sim.instant(offerAt);
       const carrierPolicy = company(c.carrierId).policy;
       if (sim.deal.retries) {
-        const cut = sim.clock.nextMorning(offerAt - policy.next_round_hours - 1e-6) - 1e-6;
-        step(items, cut, "Система", C.muted, `${d.day.end} — окно вариантов не закрылось, опрос снят`, `утром экспедитор шлёт ставку новым раундом через ${policy.next_round_hours} ч (приближение: та же ставка)`);
-        step(items, offerAt, "Экспедитор", C.forwarder, `Ставка снова: ${rub(sim.deal.rate)}`, `попыток после обрыва: ${sim.deal.retries}`);
+        step(items, offerAt, "Экспедитор", C.forwarder, `Ставка снова: ${rub(sim.deal.rate)}`, `повторных попыток: ${sim.deal.retries}`);
       }
       if (sim.deal.instant) {
         step(items, at, "ТК", C.carrier, "«Готов, машина …» — сразу", `ставка ≥ порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)})`);

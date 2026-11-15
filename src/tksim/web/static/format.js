@@ -319,7 +319,7 @@ function dialogReplyNo(index) {
 }
 
 /** Прокрутка и подсветка реплики `#reply-N` / `[data-reply]` в ленте чата. */
-function focusChatReply(list, reply) {
+function focusChatReply(list, reply, { once = false } = {}) {
   if (!list) return false;
   const n = parseReplyNo(reply);
   if (n == null) return false;
@@ -327,8 +327,11 @@ function focusChatReply(list, reply) {
   if (!item) return false;
   for (const el of list.querySelectorAll(".bubble.is-target")) el.classList.remove("is-target");
   item.classList.add("is-target");
-  if (typeof item.scrollIntoView === "function") {
+  const dialog = list.closest?.("dialog");
+  const key = `${list.dataset.id}:${n}`;
+  if ((!dialog || dialog.open) && (!once || list.dataset.replyTarget !== key) && typeof item.scrollIntoView === "function") {
     item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    list.dataset.replyTarget = key;
   }
   return true;
 }
@@ -396,24 +399,64 @@ function lineMarginPct(line) {
 
 /* ---------- Карточка груза: шапка и сводка (главная и страница компании) ---------- */
 
+/** Целые рубли больше нуля. Ноль, пусто и нечисло в шапку не попадают. */
+function shownRub(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  return rounded > 0 ? rounded : null;
+}
+
+/** День «dd.mm» или пусто. Прочерк из `day` в шапку не берём. */
+function headDay(value) {
+  if (!value) return "";
+  const text = day(value);
+  return text && text !== "—" ? text : "";
+}
+
+/** Две разные даты — «dd.mm - dd.mm», одна — как есть. */
+function headSpan(from, to) {
+  if (from && to && from !== to) return `${from} - ${to}`;
+  return from || to || "";
+}
+
 /**
- * Первая строка шапки: номер, дата появления, направление, даты погрузки. Днями, без времени.
- * Окна погрузки нет: есть рейс — день погрузки по плану (оба дня, если они разные),
- * нет — до какого дня груз ещё можно погрузить.
+ * Даты без слов. Есть рейс — дни стоянки на погрузке.
+ * Нет рейса — день появления и срок, до которого груз ещё можно погрузить.
+ */
+function cargoDateText(card) {
+  const trip = card.trip;
+  if (trip && trip.load_start) return headSpan(headDay(trip.load_start), headDay(trip.load_end));
+  return headSpan(headDay(card.created_at), headDay(card.load_deadline));
+}
+
+/**
+ * Ставка заказчика числом. Текущая — `price_rub`.
+ * Начальная — `initial_price_rub` лестницы, не первое повышение в журнале:
+ * журнал режется и может начаться с промежуточной ставки.
+ * Начальная в скобках, только если отличается от текущей.
+ */
+function cargoRateText(card) {
+  const current = shownRub(card.price_rub);
+  if (current == null) return "";
+  const initial = shownRub(card.initial_price_rub);
+  const text = `${money(current)} ₽`;
+  if (initial != null && initial !== current) return `${text} (${money(initial)} ₽)`;
+  return text;
+}
+
+/**
+ * Первая строка шапки: направление, даты, ставка, номер в скобках.
+ * Днями, без времени и без подписей «погрузка» и «создан».
  */
 function cargoHeadText(card) {
   const direction =
     card.origin && card.dest && typeof cityName === "function" ? `${cityName(card.origin)} → ${cityName(card.dest)}` : "";
-  let load = "";
-  const trip = card.trip;
-  if (trip && trip.load_start) {
-    const start = day(trip.load_start);
-    const end = trip.load_end ? day(trip.load_end) : "";
-    load = end && end !== start ? `погрузка ${start}–${end}` : `погрузка ${start}`;
-  } else if (card.load_deadline) {
-    load = `погрузка до ${day(card.load_deadline)}`;
-  }
-  return [card.id, card.created_at ? `создан ${day(card.created_at)}` : "", direction, load].filter(Boolean).join(" · ");
+  const body = [direction, cargoDateText(card), cargoRateText(card)].filter(Boolean).join(" · ");
+  const end = card.id ? `(${card.id})` : "";
+  if (body && end) return `${body} ${end}`;
+  return body || end;
 }
 
 /** Вторая строка шапки: только кто видит груз. */
@@ -692,7 +735,7 @@ function journalDateItem(date) {
 /**
  * Журнал карточки: серая дата, когда день меняется (и перед первым днём).
  * grouped — группы раундов, если есть groupRounds. Дата внутри раунда не прячется
- * за сменой дня снаружи: следующий день после группы сравнивается с последней датой внутри.
+ * за сменой дня снаружи: после многодневного раунда дата повторяется снаружи.
  */
 function journalPieces(events, grouped) {
   const source = grouped && typeof groupRounds === "function" ? groupRounds(events) : events.map((row) => ({ row }));
@@ -724,7 +767,8 @@ function journalPieces(events, grouped) {
       inner.push({ kind: "row", row });
     }
     pieces.push({ kind: "round", round: entry.round, rows: entry.rows, inner });
-    prev = innerPrev || prev;
+    // Внутренняя дата скрыта в свёрнутом раунде и не заменяет внешний разделитель.
+    if (innerPrev !== first) prev = "";
   }
   return pieces;
 }

@@ -18,7 +18,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from tksim.web.algorithm import AlgorithmConflict
 from tksim.web.session import LiveSession
@@ -35,6 +35,8 @@ class SpeedIn(BaseModel):
 
 class EditingIn(BaseModel):
     held: bool
+    editor_id: str = Field(default="legacy", min_length=1, max_length=128)
+    sequence: int | None = Field(default=None, ge=0)
 
 
 class ModelIn(BaseModel):
@@ -387,7 +389,7 @@ def create_app(
 
     @app.post("/api/sim/editing")
     def editing(body: EditingIn) -> dict[str, Any]:
-        session.set_editing(body.held)
+        session.set_editing(body.held, editor_id=body.editor_id, sequence=body.sequence)
         clock: dict[str, Any] = session.snapshot()["clock"]
         return clock
 
