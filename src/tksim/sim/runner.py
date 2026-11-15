@@ -707,6 +707,9 @@ class WorldSim:
                 offer_id=item.offer_id,
                 pair_cargo_id=item.pair_cargo_id,
             )
+        for item in bookings:
+            if item.kind == "own_fleet":
+                self.forwarder._release_others(item.plan.cargo_id, keep=None)
         return None
 
     def _link_pair(self, cargo_id: str, pair_cargo_id: str | None) -> None:

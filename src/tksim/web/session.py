@@ -195,6 +195,8 @@ class LiveSession:
         # Пауза кнопкой или «Шагом» — отдельно от паузы на время несохранённой правки настроек.
         self._user_paused = False
         self._edit_hold = False
+        self._edit_holds: set[str] = set()
+        self._edit_sequences: dict[str, int] = {}
         self.pulse.reset()
         self._remember()
 
@@ -271,11 +273,14 @@ class LiveSession:
 
     def reset(self) -> None:
         with self._exclusive():
-            editing = self._edit_hold
+            editing = self._edit_holds.copy()
+            sequences = self._edit_sequences.copy()
             self.engine.close()
             for suffix in ("", "-wal", "-shm", "-journal"):
                 Path(f"{self.db_path}{suffix}").unlink(missing_ok=True)
             self._boot()
+            self._edit_holds = editing
+            self._edit_sequences = sequences
             if editing:
                 self._edit_hold = True
                 self.engine.pause()
@@ -410,17 +415,26 @@ class LiveSession:
                 {"model_enabled": enabled},
             )
 
-    def set_editing(self, held: bool) -> None:
+    def set_editing(self, held: bool, *, editor_id: str = "legacy", sequence: int | None = None) -> None:
         """Пауза на время несохранённой правки настроек. Снятие возвращает состояние до неё.
 
         Уже стоявший прогон (кнопка «Пауза», «Шаг», ошибка) сохранение не запускает.
         Повтор того же флага ничего не пишет в журнал.
         """
         with self._exclusive():
-            if held == self._edit_hold:
-                return
-            self._edit_hold = held
+            if sequence is not None:
+                if sequence <= self._edit_sequences.get(editor_id, -1):
+                    return
+                self._edit_sequences[editor_id] = sequence
             if held:
+                self._edit_holds.add(editor_id)
+            else:
+                self._edit_holds.discard(editor_id)
+            editing = bool(self._edit_holds)
+            if editing == self._edit_hold:
+                return
+            self._edit_hold = editing
+            if editing:
                 if not self.engine.clock.paused:
                     self.engine.pause()
                     self._append("clock", [], "Пауза", {"paused": True})
@@ -480,7 +494,7 @@ class LiveSession:
             return {
                 "company_id": company_id,
                 "company_name": company.name if company is not None else company_id,
-                "enabled": self.sim.daily_agent is not None,
+                "enabled": self.sim.daily_agent is not None and self.sim.daily_enabled,
                 "daily_call": None if self.sim.daily_call is None else dict(self.sim.daily_call),
                 "parameter_journal": [row.public() for row in rows],
                 "parameter_chart": parameter_chart(rows),

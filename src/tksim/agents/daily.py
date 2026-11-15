@@ -882,6 +882,14 @@ class OpenAIParameterClient:
         cfg = self.config()
         if not isinstance(cfg.model, str) or not cfg.model.strip():
             raise DailyAgentError("не задано имя модели")
+        schema = _response_format() if response_format is None else response_format
+        # Базовый бюджет рассчитан на встроенную схему. Длинные имена и новые
+        # обязательные числа требуют места в JSON независимо от длины reasoning.
+        def response_size(fmt: dict[str, Any]) -> int:
+            keys = fmt.get("json_schema", {}).get("schema", {}).get("required", [])
+            return len(json.dumps(dict.fromkeys(keys, 0), ensure_ascii=True))
+
+        extra = max(0, response_size(schema) - response_size(_response_format()))
         body = {
             "model": cfg.model,
             "messages": [
@@ -889,8 +897,8 @@ class OpenAIParameterClient:
                 {"role": "user", "content": prompt},
             ],
             "temperature": cfg.temperature,
-            "max_tokens": cfg.max_tokens,
-            "response_format": _response_format() if response_format is None else response_format,
+            "max_tokens": cfg.max_tokens + extra,
+            "response_format": schema,
         }
         request = urllib.request.Request(
             API_URL,

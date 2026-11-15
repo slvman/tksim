@@ -319,7 +319,7 @@ function dialogReplyNo(index) {
 }
 
 /** Прокрутка и подсветка реплики `#reply-N` / `[data-reply]` в ленте чата. */
-function focusChatReply(list, reply) {
+function focusChatReply(list, reply, { once = false } = {}) {
   if (!list) return false;
   const n = parseReplyNo(reply);
   if (n == null) return false;
@@ -327,8 +327,11 @@ function focusChatReply(list, reply) {
   if (!item) return false;
   for (const el of list.querySelectorAll(".bubble.is-target")) el.classList.remove("is-target");
   item.classList.add("is-target");
-  if (typeof item.scrollIntoView === "function") {
+  const dialog = list.closest?.("dialog");
+  const key = `${list.dataset.id}:${n}`;
+  if ((!dialog || dialog.open) && (!once || list.dataset.replyTarget !== key) && typeof item.scrollIntoView === "function") {
     item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    list.dataset.replyTarget = key;
   }
   return true;
 }
@@ -692,7 +695,7 @@ function journalDateItem(date) {
 /**
  * Журнал карточки: серая дата, когда день меняется (и перед первым днём).
  * grouped — группы раундов, если есть groupRounds. Дата внутри раунда не прячется
- * за сменой дня снаружи: следующий день после группы сравнивается с последней датой внутри.
+ * за сменой дня снаружи: после многодневного раунда дата повторяется снаружи.
  */
 function journalPieces(events, grouped) {
   const source = grouped && typeof groupRounds === "function" ? groupRounds(events) : events.map((row) => ({ row }));
@@ -724,7 +727,8 @@ function journalPieces(events, grouped) {
       inner.push({ kind: "row", row });
     }
     pieces.push({ kind: "round", round: entry.round, rows: entry.rows, inner });
-    prev = innerPrev || prev;
+    // Внутренняя дата скрыта в свёрнутом раунде и не заменяет внешний разделитель.
+    if (innerPrev !== first) prev = "";
   }
   return pieces;
 }

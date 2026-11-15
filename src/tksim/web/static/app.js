@@ -1609,7 +1609,8 @@ function renderChat(list, conversationId, messages, me) {
   const link = currentEntityLink();
   const wantReply =
     link && link.kind === "dialog" && String(link.id) === String(conversationId) ? link.reply : null;
-  if (wantReply != null && focusChatReply(list, wantReply)) return;
+  if (wantReply != null && focusChatReply(list, wantReply, { once: true })) return;
+  delete list.dataset.replyTarget;
   if (stick) list.scrollTop = list.scrollHeight;
 }
 
@@ -1642,6 +1643,10 @@ function showThreadChrome(conversationId, syncUrl) {
   suppressLinkClear = false;
   if (!threadDialog.open) threadDialog.showModal();
   if (syncUrl) setEntityLink("dialog", conversationId);
+  const link = currentEntityLink();
+  if (link?.kind === "dialog" && String(link.id) === String(conversationId) && link.reply != null) {
+    focusChatReply(document.querySelector("#thread-messages"), link.reply, { once: true });
+  }
 }
 
 async function openThread(conversationId, opts) {
@@ -1651,6 +1656,7 @@ async function openThread(conversationId, opts) {
   else if (!threadDialog.open || openThreadId == null) threadBrowseIds = () => [target];
   // Раньше await: SSE/pager смотрят на целевой id; threadGen гасит in-flight DOM.
   const gen = ++threadGen;
+  delete document.querySelector("#thread-messages").dataset.replyTarget;
   openThreadId = target;
   threadFetchWant = target;
   const ok = await loadThread(target);

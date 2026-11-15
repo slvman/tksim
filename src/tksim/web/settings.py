@@ -299,6 +299,21 @@ def load_system_settings(scenario: Scenario, path: Path) -> SystemSettings:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SettingsError("Файл настроек повреждён") from exc
+    if isinstance(raw, dict):
+        defaults = SystemSettings.from_scenario(scenario).to_dict()
+        raw = {
+            **defaults,
+            **{
+                key: {**defaults[key], **value}
+                if isinstance(value, dict) and isinstance(defaults.get(key), dict)
+                else value
+                for key, value in raw.items()
+            },
+        }
+        speed = raw.get("speed")
+        if isinstance(speed, dict) and speed.get("default_local") in (1, 300):
+            if speed["default_local"] not in scenario.speed.presets:
+                speed["default_local"] = scenario.speed.default_local
     return SystemSettings.parse(
         raw,
         company_count=len(scenario.companies),
