@@ -472,6 +472,20 @@ def _role_profit(row: dict[str, Any], role: str) -> int:
     return sum(int(line["profit_rub"]) for line in row["money"] if line["role"] == role)
 
 
+def _direct_rate_pct(row: dict[str, Any]) -> float | None:
+    """Прибыль ТК к ставке заказчика. На прямом рейсе ставка — выручка строки ТК.
+
+    Нет ставки или она не больше нуля — процент не считается, это не ноль.
+    """
+    lines = [line for line in row["money"] if line["role"] == "carrier"]
+    if not lines:
+        return None
+    rate = sum(int(line["revenue_rub"]) for line in lines)
+    if rate <= 0:
+        return None
+    return 100.0 * _role_profit(row, "carrier") / rate
+
+
 def _profit_shares(row: dict[str, Any]) -> tuple[float, float] | None:
     """Доли одной прибыли рейса. Сумма нулевая или отрицательная — доли нет, это не ноль."""
     forwarder = _role_profit(row, "forwarder")
@@ -494,7 +508,9 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
     Доля экспедитора — его прибыль к сумме прибылей экспедитора и ТК, доля ТК — остаток.
     Усредняются доли рейса, равный вес. Сумма прибылей не больше нуля в среднее не входит.
     Это не маржа к цене и не маржа к себестоимости. Прямая прибыль — среднее
-    ``profit_rub`` ТК по прямым рейсам. Нет рейсов или нет положительной суммы — пусто, не ноль.
+    ``profit_rub`` ТК по прямым рейсам, и отдельно среднее прибыли к ставке заказчика
+    (выручка той же строки). Нет ставки — рейс в процент не входит. Нет рейсов,
+    нет положительной суммы долей или нет ставки для процента — пусто, не ноль.
     """
     via: list[dict[str, Any]] = []
     direct: list[dict[str, Any]] = []
@@ -508,6 +524,7 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
             direct.append(row)
     shares = [pair for row in via if (pair := _profit_shares(row)) is not None]
     profits = [float(_role_profit(row, "carrier")) for row in direct]
+    rate_pct = [pct for row in direct if (pct := _direct_rate_pct(row)) is not None]
 
     def phases(selected: list[dict[str, Any]]) -> tuple[int, int]:
         completed = sum(1 for row in selected if row.get("phase") == "completed")
@@ -529,6 +546,8 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "completed": direct_done,
             "active": direct_live,
             "avg_profit_rub": _mean(profits),
+            "avg_profit_pct": _mean(rate_pct),
+            "rate_n": len(rate_pct),
         },
     }
 
