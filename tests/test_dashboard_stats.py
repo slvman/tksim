@@ -569,6 +569,7 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     ):
         assert f'id="{slot}"' in page
     assert ">Распределение маржи<" in page and ">Прибыль ТК на прямом грузе<" in page
+    assert "процент к ставке заказчика" in page
     assert "Доли прибыли на рейсе" in page
     assert "Не маржа к цене и не маржа к себестоимости." in page
     assert ">Диалоги<" in page
@@ -588,6 +589,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert "function directProfitHtml(" in stats_js.text
     assert "Нет грузов через экспедитора" in stats_js.text
     assert "Нет прямых грузов без экспедитора" in stats_js.text
+    assert "к ставке" in stats_js.text
+    assert "нет ставки" in stats_js.text
     assert "Доли не посчитать: сумма прибылей нулевая или отрицательная." in stats_js.text
     assert "доля прибыли" in stats_js.text
     assert "stats.dialogs" in stats_js.text
@@ -611,6 +614,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert split["via"]["carrier_share_pct"] is None
     assert split["direct"]["trips"] == 0
     assert split["direct"]["avg_profit_rub"] is None
+    assert split["direct"]["rate_n"] == 0
+    assert split["direct"]["avg_profit_pct"] is None
 
 
 FORMAT_RUN = r"""
