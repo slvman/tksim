@@ -179,18 +179,24 @@ class ForwarderAgent:
         return True
 
     def _on_round_ask(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
-        """В силе ли груз и какая ставка. Уже названную сумму ответ не меняет.
+        """В силе ли груз и какая ставка на этот момент.
 
-        Запрос цены ставки экспедитора ещё не содержит, но свою ставку экспедитор знает.
-        На вопрос ТК он её называет (``_asked_rate``). С этого ответа сумма записана за
-        запросом: следующий ответ повторяет её, а не считает заново.
+        Свою ставку экспедитор знает и называет её по текущей цене груза (``_asked_rate``):
+        и по запросу цены, где её ещё не было, и вместо суммы, названной раньше. Сумма
+        записывается за запросом. Исключение — опрос, по которому ТК ещё отвечает или уже
+        ответила «Готов» (``sent``, ``ready``, ``proposed``, ``agreed``): там ставка в торге,
+        и ответ её повторяет.
+
+        Снятый запрос (новый раунд, таймаут окна) не значит, что груз ушёл. Пока экспедитор
+        ведёт по нему переговоры, он называет ставку на этот момент, и запрос снова в силе
+        для ТК. «Уже не предлагаю» — только если груз забран, снят или переговоров нет.
         """
         offer = self.world.offers.get(str(envelope.get("offer_id") or ""))
         cargo = None if offer is None else self.world.cargos.get(offer.cargo_id)
         valid = (
             offer is not None
             and offer.forwarder_id == forwarder_id
-            and offer.state not in {"released", "confirmed"}
+            and offer.state != "confirmed"
             and cargo is not None
             and cargo.state in {"new", "searching"}
             and cargo.cargo_id not in self.world.deals
@@ -199,11 +205,18 @@ class ForwarderAgent:
             return False
         named: float | None = None
         if valid and cargo is not None:
-            if offer.ask_price and not offer.rate_rub:
+            stale = offer.state == "released"
+            if offer.state in {"released", "declined", "quoted"} or (offer.ask_price and not offer.rate_rub):
                 asked = self._asked_rate(forwarder_id, offer.carrier_id, cargo)
-                if asked is not None:
+                if asked:
                     offer.rate_rub = float(asked)
+                    if stale:
+                        # Для ТК запрос снова в силе. В раунд экспедитора он не возвращается.
+                        offer.state = "quoted" if offer.ask_price else "declined"
                     self.world._offer_epoch += 1
+                elif stale:
+                    valid = False
+        if valid:
             # Запрос цены без переговоров или без цены груза: ноль из offer.rate_rub не ставка.
             if offer.rate_rub or not offer.ask_price:
                 named = float(offer.rate_rub)

@@ -86,8 +86,8 @@ def _answer_texts(sim: WorldSim) -> list[str]:
 def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldEngine) -> None:
     """Ставка ТК слишком выше потолка: диалог закрыт без своей цены. На вопрос ТК цена называется.
 
-    Сумма — ставка раунда: цена × (1 − маржа переговоров). Второй ответ её повторяет,
-    хотя цена груза уже выросла. Переговоры экспедитора этот ответ не двигает.
+    Сумма — ставка раунда: цена × (1 − маржа переговоров). Цена груза выросла — второй
+    ответ называет ставку по новой цене. Переговоры экспедитора этот ответ не двигает.
     """
     sim, ask = _price_asked(engine, _back(engine.clock.now, 15_000.0))
     negotiation = sim.negotiations["C-BACK"]
@@ -111,8 +111,9 @@ def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldE
     sim.cargos["C-BACK"].price_rub = 17_000.0
     again = _carrier_asks(sim, ask, "ТК1:inbound-2")
 
-    assert again["valid"] is True and again["rate_rub"] == rate
-    assert ask.rate_rub == rate
+    current = offer_rate(17_000, negotiation.margin_pct)
+    assert again["valid"] is True and again["rate_rub"] == current > rate
+    assert ask.rate_rub == current
     sent = [item.envelope["type"] for item in sim.bus.messages.values() if item.envelope]
     assert sent == ["ask_price", "quote", "round_ask", "round_answer", "round_ask", "round_answer"]
 
@@ -215,3 +216,91 @@ def test_named_rate_becomes_the_round_leg_and_the_pair_closes_at_it(engine: Worl
         if message.envelope
     ][-4:]
     assert tail == [("round_answer", rate), ("propose_deal", rate), ("deal_confirm", None), ("scheduled", None)]
+
+
+def test_withdrawn_price_request_still_names_the_current_rate(engine: WorldEngine) -> None:
+    """Новый раунд снял запрос цены, груз ещё ищет машину. Ответ — «в силе» и ставка на этот момент.
+
+    Сумма считается по текущей цене груза. Для ТК запрос снова в силе, плечо входит в круг.
+    """
+    now = engine.clock.now
+    sim, back = _price_asked(engine, _back(now, 15_000.0))
+    sim._forwarders()
+    back.state = "released"
+    sim.cargos["C-BACK"].price_rub = 16_000.0
+    rate = offer_rate(16_000, sim.negotiations["C-BACK"].margin_pct)
+
+    _ask(sim, _out(now), "ask")
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-BACK"]
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    answers = _answers(sim)
+    assert len(answers) == 1 and answers[0]["valid"] is True and answers[0]["rate_rub"] == rate
+    assert _answer_texts(sim) == [f"Да, груз C-BACK в силе, ставка {_money(rate)} ₽."]
+    assert back.state == "quoted" and back.rate_rub == rate
+    assert sim.carrier.memory["ТК1"]["C-BACK"].rate_rub == rate
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.round_cargo_id == "C-BACK"
+    assert quote.counter_rate_rub == minimum_combined_rate(rate, 10_000, 10_000)
+
+
+def test_withdrawn_priced_offer_names_the_current_rate_not_the_old_one(engine: WorldEngine) -> None:
+    """Опрос со ставкой снят, цена груза выросла. В ответе ставка по новой цене, прежняя не повторяется."""
+    sim, ask = _price_asked(engine, _back(engine.clock.now, 21_000.0))
+    sim._forwarders()
+    sim._carriers()
+    priced = next(offer for offer in sim.offers.values() if not offer.ask_price)
+    assert priced.rate_rub == 18_720
+    priced.state = "released"
+    sim.negotiations["C-BACK"].counters.clear()
+    sim.cargos["C-BACK"].price_rub = 30_000.0
+    rate = offer_rate(30_000, sim.negotiations["C-BACK"].margin_pct)
+
+    answer = _carrier_asks(sim, priced)
+
+    assert answer["valid"] is True and answer["rate_rub"] == rate != 18_720
+    assert priced.state == "declined" and priced.rate_rub == rate
+
+
+def test_withdrawn_request_is_not_offered_when_the_cargo_is_gone_or_not_negotiated(engine: WorldEngine) -> None:
+    """Груз снят или переговоров по нему нет — «уже не предлагаю», запрос остаётся снятым."""
+    sim, ask = _price_asked(engine, _back(engine.clock.now, 15_000.0))
+    ask.state = "released"
+    sim.cargos["C-BACK"].state = "expired"
+
+    answer = _carrier_asks(sim, ask)
+
+    assert answer["valid"] is False and "rate_rub" not in answer
+    assert _answer_texts(sim) == ["Нет, груз C-BACK уже не предлагаю."]
+    assert ask.state == "released"
+
+    sim.cargos["C-BACK"].state = "searching"
+    del sim.negotiations["C-BACK"]
+    answer = _carrier_asks(sim, ask, "ТК1:inbound-2")
+    assert answer["valid"] is False and ask.state == "released"
+
+
+def test_declined_offer_names_the_current_rate_and_a_live_one_keeps_its_own(engine: WorldEngine) -> None:
+    """Опрос со ставкой, на который ТК отказала: после роста цены ответ называет новую сумму.
+
+    Пока ТК по опросу ещё отвечает или уже готова, ставка в торге и ответ её повторяет.
+    """
+    sim, ask = _price_asked(engine, _back(engine.clock.now, 21_000.0))
+    sim._forwarders()
+    sim._carriers()
+    priced = next(offer for offer in sim.offers.values() if not offer.ask_price)
+    assert priced.rate_rub == 18_720
+    sim.negotiations["C-BACK"].counters.clear()
+    sim.cargos["C-BACK"].price_rub = 30_000.0
+    rate = offer_rate(30_000, sim.negotiations["C-BACK"].margin_pct)
+
+    priced.state = "ready"
+    live = _carrier_asks(sim, priced)
+    assert live["valid"] is True and live["rate_rub"] == 18_720 and priced.rate_rub == 18_720
+
+    priced.state = "declined"
+    priced.reason = "low_rate"
+    answer = _carrier_asks(sim, priced, "ТК1:inbound-2")
+    assert answer["valid"] is True and answer["rate_rub"] == rate != 18_720
+    assert priced.state == "declined" and priced.rate_rub == rate

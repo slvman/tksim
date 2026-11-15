@@ -1800,17 +1800,20 @@ class CarrierAgent:
         return float(offer.rate_rub)
 
     def _note_named_rate(self, carrier_id: str, offer_id: str) -> None:
-        """Экспедитор назвал ставку по запросу цены: плечо в памяти теперь со ставкой.
+        """Экспедитор назвал в ответе ставку, которой в памяти нет: плечо запоминается с ней.
 
+        Это запрос цены или снятый запрос, по которому названа ставка на этот момент.
         Память пишется заново, как при новом предложении: свой груз и общий лот, которые
-        это плечо уже просмотрели без ставки, увидят его снова. Память уже про другой
-        запрос этого груза или ставка в ней есть — ничего не меняется.
+        это плечо уже просмотрели, увидят его снова. Память уже про другой запрос этого
+        груза или сумма в ней та же — ничего не меняется.
         """
         offer = self.world.offers.get(offer_id)
         if offer is None or offer.carrier_id != carrier_id or self._named_by_forwarder(offer) is None:
             return
         remembered = self.memory.get(carrier_id, {}).get(offer.cargo_id)
-        if remembered is None or remembered.offer_id != offer_id or remembered.rate_rub is not None:
+        if remembered is None or remembered.offer_id != offer_id:
+            return
+        if remembered.rate_rub == self._named_by_forwarder(offer):
             return
         self._remember(offer)
 
@@ -2475,7 +2478,7 @@ class CarrierAgent:
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
-            # По запросу цены экспедитор назвал ставку этим ответом.
+            # Экспедитор мог назвать ставку этим ответом: по запросу цены или по снятому запросу.
             self._note_named_rate(poll.carrier_id, poll.partner_offer_id)
         elif envelope.get("valid"):
             # Груз в силе, ставки в ответе нет. Ноль сюда не пишется и сделку не открывает.
