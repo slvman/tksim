@@ -399,24 +399,64 @@ function lineMarginPct(line) {
 
 /* ---------- Карточка груза: шапка и сводка (главная и страница компании) ---------- */
 
+/** Целые рубли больше нуля. Ноль, пусто и нечисло в шапку не попадают. */
+function shownRub(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  return rounded > 0 ? rounded : null;
+}
+
+/** День «dd.mm» или пусто. Прочерк из `day` в шапку не берём. */
+function headDay(value) {
+  if (!value) return "";
+  const text = day(value);
+  return text && text !== "—" ? text : "";
+}
+
+/** Две разные даты — «dd.mm - dd.mm», одна — как есть. */
+function headSpan(from, to) {
+  if (from && to && from !== to) return `${from} - ${to}`;
+  return from || to || "";
+}
+
 /**
- * Первая строка шапки: номер, дата появления, направление, даты погрузки. Днями, без времени.
- * Окна погрузки нет: есть рейс — день погрузки по плану (оба дня, если они разные),
- * нет — до какого дня груз ещё можно погрузить.
+ * Даты без слов. Есть рейс — дни стоянки на погрузке.
+ * Нет рейса — день появления и срок, до которого груз ещё можно погрузить.
+ */
+function cargoDateText(card) {
+  const trip = card.trip;
+  if (trip && trip.load_start) return headSpan(headDay(trip.load_start), headDay(trip.load_end));
+  return headSpan(headDay(card.created_at), headDay(card.load_deadline));
+}
+
+/**
+ * Ставка заказчика числом. Текущая — `price_rub`.
+ * Начальная — `initial_price_rub` лестницы, не первое повышение в журнале:
+ * журнал режется и может начаться с промежуточной ставки.
+ * Начальная в скобках, только если отличается от текущей.
+ */
+function cargoRateText(card) {
+  const current = shownRub(card.price_rub);
+  if (current == null) return "";
+  const initial = shownRub(card.initial_price_rub);
+  const text = `${money(current)} ₽`;
+  if (initial != null && initial !== current) return `${text} (${money(initial)} ₽)`;
+  return text;
+}
+
+/**
+ * Первая строка шапки: направление, даты, ставка, номер в скобках.
+ * Днями, без времени и без подписей «погрузка» и «создан».
  */
 function cargoHeadText(card) {
   const direction =
     card.origin && card.dest && typeof cityName === "function" ? `${cityName(card.origin)} → ${cityName(card.dest)}` : "";
-  let load = "";
-  const trip = card.trip;
-  if (trip && trip.load_start) {
-    const start = day(trip.load_start);
-    const end = trip.load_end ? day(trip.load_end) : "";
-    load = end && end !== start ? `погрузка ${start}–${end}` : `погрузка ${start}`;
-  } else if (card.load_deadline) {
-    load = `погрузка до ${day(card.load_deadline)}`;
-  }
-  return [card.id, card.created_at ? `создан ${day(card.created_at)}` : "", direction, load].filter(Boolean).join(" · ");
+  const body = [direction, cargoDateText(card), cargoRateText(card)].filter(Boolean).join(" · ");
+  const end = card.id ? `(${card.id})` : "";
+  if (body && end) return `${body} ${end}`;
+  return body || end;
 }
 
 /** Вторая строка шапки: только кто видит груз. */

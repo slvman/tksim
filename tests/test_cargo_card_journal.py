@@ -132,11 +132,33 @@ const roundPending = {
     { kind: "empty", cargo_id: "C-1", origin: "rnd", dest: "msk", empty_km: 314, revenue_rub: 0, cost_rub: 960, profit_rub: -960, recognized: false },
   ],
 };
+const raised = {
+  ...base,
+  price_rub: 120000,
+  initial_price_rub: 95000,
+  events: [
+    { type: "message", sim_at: "2026-11-04T10:30:00+03:00", detail: { price_rub: 50000, kind: "offer" } },
+    { type: "cargo", sim_at: "2026-11-04T12:00:00+03:00", detail: { previous_price_rub: 110000, price_rub: 120000 } },
+  ],
+};
 console.log(JSON.stringify({
   head: cargoHeadText(base),
   headPlanned: cargoHeadText({ ...base, trip }),
   headSpan: cargoHeadText({ ...base, trip: { ...trip, load_end: "2026-11-06T09:30:00+03:00" } }),
   expired: cargoHeadText({ ...base, state: "expired", close_reason: "expired" }),
+  headRaised: cargoHeadText(raised),
+  headNoPrice: cargoHeadText({ ...base, price_rub: null }),
+  headZero: cargoHeadText({ ...base, price_rub: 0 }),
+  headFlat: cargoHeadText({
+    ...base,
+    price_rub: 100000,
+    events: [{ type: "cargo", sim_at: "2026-11-04T11:00:00+03:00", detail: { previous_price_rub: 80000, price_rub: 100000 } }],
+  }),
+  headBlind: cargoHeadText({
+    ...base,
+    price_rub: 120000,
+    events: [{ type: "cargo", sim_at: "2026-11-04T11:00:00+03:00", detail: { previous_price_rub: null, price_rub: 120000 } }],
+  }),
   seen: cargoSeenText(base),
   seenNone: cargoSeenText({ ...base, visibility: [] }),
   dealHref: dealLink.href,
@@ -245,15 +267,38 @@ def _node(tmp_path, script: str) -> dict:
 @needs_node
 def test_card_head_facts_and_rounds(tmp_path):
     result = _node(tmp_path, HARNESS)
-    # Первая строка — номер, дата появления, направление, даты погрузки. Вторая — только «Видят».
-    assert result["head"] == "C-1 · создан 04.11 · msk → kzn · погрузка до 13.11"
-    assert result["headPlanned"] == "C-1 · создан 04.11 · msk → kzn · погрузка 05.11"
-    assert result["headSpan"] == "C-1 · создан 04.11 · msk → kzn · погрузка 05.11–06.11"
+    # Направление, даты без слов, ставка числом, номер в скобках. Вторая строка — только «Видят».
+    assert result["head"] == "msk → kzn · 04.11 - 13.11 · 100 ₽ (C-1)"
+    assert result["headPlanned"] == "msk → kzn · 05.11 · 100 ₽ (C-1)"
+    assert result["headSpan"] == "msk → kzn · 05.11 - 06.11 · 100 ₽ (C-1)"
+    assert "(" not in result["head"].split("(C-1")[0]
+    assert result["headRaised"] == (
+        "msk → kzn · 04.11 - 13.11 · 120\u00a0000 ₽ (95\u00a0000 ₽) (C-1)"
+    )
+    assert result["headNoPrice"] == "msk → kzn · 04.11 - 13.11 (C-1)"
+    assert result["headZero"] == result["headNoPrice"]
+    assert result["headBlind"] == "msk → kzn · 04.11 - 13.11 · 120\u00a0000 ₽ (C-1)"
+    assert result["headFlat"] == "msk → kzn · 04.11 - 13.11 · 100\u00a0000 ₽ (C-1)"
+    assert "(" not in result["headFlat"].split("(C-1")[0]
     assert result["seen"] == "Видят Эксп1"
     assert result["seenNone"] == "Видят —"
-    for head in (result["head"], result["headPlanned"], result["headSpan"], result["expired"]):
+    for head in (
+        result["head"],
+        result["headPlanned"],
+        result["headSpan"],
+        result["expired"],
+        result["headRaised"],
+        result["headNoPrice"],
+        result["headFlat"],
+        result["headBlind"],
+    ):
         assert not re.search(r"\d\d:\d\d", head)
-        assert "поиск" not in head and "₽" not in head and "видят" not in head.lower()
+        assert "поиск" not in head and "видят" not in head.lower()
+        assert "погрузка" not in head and "создан" not in head and "ставка" not in head
+        assert head.endswith("(C-1)")
+    assert result["headRaised"].index("120") < result["headRaised"].index("(95")
+    for head in (result["headNoPrice"], result["headZero"]):
+        assert "₽" not in head
     assert result["expired"] == result["head"]
     assert result["dealHref"].endswith("?cargo=C-1")
     assert result["tripHref"].endswith("?trip=C-1")
@@ -308,6 +353,56 @@ def test_card_head_facts_and_rounds(tmp_path):
     assert result["summaryReady"] == "Раунд 3 · 10:00 · сообщений: 2 · готовы: 1"
     # Запрос цены с ответом — одна строка, но два сообщения.
     assert result["summaryAsks"] == "Раунд 1 · 10:00 · сообщений: 5 · ставки ТК: 1 · отказы: 1"
+
+
+def test_card_initial_rate_is_ladder_start(tmp_path):
+    """Обрезанный журнал не подменяет начальную ставку промежуточным повышением."""
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from tksim.cargo.ladder import Ladder
+    from tksim.cargo.model import Cargo
+
+    app = create_app(db_path=tmp_path / "initial.sqlite", seed=1, autostart=False)
+    session = app.state.session
+    session.system = replace(session.system, journal_cap=2)
+    now = session.engine.clock.now
+    ladder = Ladder(average_rub=100_000, step_pct=5, start_rub=95_000, ceiling_rub=140_000)
+    cargo = Cargo(
+        cargo_id="C-RATE",
+        owner_company_id="Эксп1",
+        visibility=("Эксп1",),
+        shared=False,
+        channel="private",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        weight_t=20.0,
+        body_type="tent",
+        created_at=now,
+        price_rub=float(ladder.start_rub),
+        source="average_prices",
+        vat_basis="without_vat",
+        demo=True,
+        ladder=ladder,
+        state="searching",
+    )
+    session.sim.add_cargo(cargo)
+    session.engine.clock.jump_to(now + timedelta(hours=3))
+    session.sim._apply_ladder(cargo, 3, now=session.engine.clock.now)
+    assert cargo.price_rub > ladder.start_rub
+    session._capture()
+    card = session.cargo(cargo.cargo_id)
+    assert card["initial_price_rub"] == ladder.start_rub
+    assert card["price_rub"] == cargo.price_rub
+    assert "ladder" not in card
+    prevs = [
+        row["detail"]["previous_price_rub"]
+        for row in card["events"]
+        if row["type"] == "cargo" and "previous_price_rub" in row["detail"]
+    ]
+    assert prevs and min(prevs) > ladder.start_rub
 
 
 @needs_node
