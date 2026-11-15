@@ -78,6 +78,14 @@ function tableBits(table) {
   walk(table);
   return bits.join(" | ");
 }
+function cellText(td) {
+  if (td.textContent) return td.textContent;
+  return (td.children || []).map((child) => child.textContent || "").join("");
+}
+function tableRows(table) {
+  const body = (table.children || []).find((node) => node.tag === "tbody");
+  return (body.children || []).map((tr) => (tr.children || []).map(cellText));
+}
 eval(fs.readFileSync(process.argv[3], "utf8"));
 const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
 const cityName = (code) => code;
@@ -146,6 +154,26 @@ console.log(JSON.stringify({
   moneyRoundDay: tableBits(cardMoneyTable([{ ...pendingMoney[0], profit_rub: 100 }], { depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-07T10:00:00+03:00" })),
   roundText: tableBits(cardRoundTable(roundPending, "C-1")),
   roundPerDay: tableBits(cardRoundTable({ ...roundPending, profit_rub: 80, depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-06T10:00:00+03:00" }, "C-1")),
+  roundRunningRows: tableRows(cardRoundTable({
+    carrier_id: "ТК1", recognized: false, revenue_rub: 0, cost_rub: 0, profit_rub: 190, margin_pct: 1,
+    legs: [
+      { kind: "empty", cargo_id: "C-1", origin: "msk", dest: "kzn", empty_km: 10, revenue_rub: 0, cost_rub: 100, profit_rub: -100, recognized: false },
+      { kind: "loaded", cargo_id: "C-1", origin: "kzn", dest: "sam", revenue_rub: 400, cost_rub: 150, profit_rub: 250, recognized: false },
+      { kind: "empty", cargo_id: "C-2", origin: "sam", dest: "nnov", empty_km: 4, revenue_rub: 0, cost_rub: 40, profit_rub: -40, recognized: false },
+      { kind: "loaded", cargo_id: "C-2", origin: "nnov", dest: "msk", revenue_rub: 200, cost_rub: 120, profit_rub: 80, recognized: false },
+    ],
+  }, "C-1")),
+  roundGapRows: tableRows(cardRoundTable({
+    carrier_id: "ТК1", recognized: false, revenue_rub: 0, cost_rub: 0, profit_rub: 15, margin_pct: 1,
+    legs: [
+      { kind: "loaded", cargo_id: "C-1", origin: "msk", dest: "kzn", revenue_rub: 10, cost_rub: 0, profit_rub: 10, recognized: false },
+      { kind: "loaded", cargo_id: "C-X", origin: "kzn", dest: "sam", revenue_rub: 0, cost_rub: 0, profit_rub: null, recognized: false },
+      { kind: "loaded", cargo_id: "C-2", origin: "sam", dest: "msk", revenue_rub: 5, cost_rub: 0, profit_rub: 5, recognized: false },
+    ],
+  }, "C-1")),
+  roundEmptyRows: tableRows(cardRoundTable({
+    carrier_id: "ТК1", recognized: false, revenue_rub: 0, cost_rub: 0, profit_rub: 0, margin_pct: null, legs: [],
+  }, "C-1")),
   dealPaired: cardDealText({ deal, trip }),
   dealRound: cardDealText({ deal: { ...deal, round_trip: { legs: [] } }, trip }),
   dealOwn: cardDealText({ deal: { ...deal, kind: "own_fleet", pair_cargo_id: null }, trip: null }),
@@ -249,6 +277,12 @@ def test_card_head_facts_and_rounds(tmp_path):
     assert "−15" in result["moneyLossDay"]
     assert "+33" in result["moneyRoundDay"]
     assert "+40" in result["roundPerDay"] and "₽/день" in result["roundPerDay"]
+    # Нарастающий итог идёт по строкам круга: −100, +150, +110, +190. Строка без прибыли не обнуляет хвост.
+    assert [row[4] for row in result["roundRunningRows"]] == ["−100", "+150", "+110", "+190", "+190"]
+    assert [row[3] for row in result["roundRunningRows"][:-1]] == ["−100", "+250", "−40", "+80"]
+    assert [row[4] for row in result["roundGapRows"]] == ["+10", "—", "+15", "+15"]
+    assert result["roundEmptyRows"][-1][4] == "—"
+    assert "Прибыль нарастающим итогом" in result["roundText"]
     assert "—" in result["moneyZero"] and "960" not in result["moneyZero"]
     assert "заработано" in result["moneyEarned"]
     flat_round = result["roundText"].replace("\xa0", "").replace("\u202f", "").replace(" ", "")
