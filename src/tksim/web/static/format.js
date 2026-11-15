@@ -396,9 +396,42 @@ function lineMarginPct(line) {
 
 /* ---------- Карточка груза: шапка и сводка (главная и страница компании) ---------- */
 
+/** Целые рубли больше нуля. Ноль, пусто и нечисло в шапку не попадают. */
+function shownRub(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  return rounded > 0 ? rounded : null;
+}
+
 /**
- * Первая строка шапки: номер, дата появления, направление, даты погрузки. Днями, без времени.
- * Окна погрузки нет: есть рейс — день погрузки по плану (оба дня, если они разные),
+ * Ставка заказчика в шапке. Карточка уже отдаёт её в `price_rub`,
+ * а подъём — событием груза с `previous_price_rub`.
+ * Начальная — ставка до первого подъёма; если подъёмов нет, сама `price_rub`.
+ * Текущая пишется рядом, только когда она выше начальной.
+ */
+function cargoRateText(card) {
+  const raises = (card.events || []).filter(
+    (row) => row && row.type === "cargo" && row.detail && "previous_price_rub" in row.detail,
+  );
+  const current = shownRub(card.price_rub);
+  let initial = null;
+  if (raises.length) {
+    raises.sort((a, b) => String(a.sim_at || "").localeCompare(String(b.sim_at || "")));
+    initial = shownRub(raises[0].detail.previous_price_rub);
+  } else {
+    initial = current;
+  }
+  if (initial == null) return "";
+  const parts = [`начальная ставка ${money(initial)} ₽`];
+  if (current != null && current > initial) parts.push(`текущая ставка ${money(current)} ₽`);
+  return parts.join(" · ");
+}
+
+/**
+ * Первая строка шапки: направление, даты погрузки, ставка, затем в скобках номер и дата появления.
+ * Днями, без времени. Окна погрузки нет: есть рейс — день погрузки по плану (оба дня, если они разные),
  * нет — до какого дня груз ещё можно погрузить.
  */
 function cargoHeadText(card) {
@@ -413,7 +446,11 @@ function cargoHeadText(card) {
   } else if (card.load_deadline) {
     load = `погрузка до ${day(card.load_deadline)}`;
   }
-  return [card.id, card.created_at ? `создан ${day(card.created_at)}` : "", direction, load].filter(Boolean).join(" · ");
+  const tail = [card.id, card.created_at ? `создан ${day(card.created_at)}` : ""].filter(Boolean);
+  const body = [direction, load, cargoRateText(card)].filter(Boolean).join(" · ");
+  const end = tail.length ? `(${tail.join(", ")})` : "";
+  if (body && end) return `${body} ${end}`;
+  return body || end;
 }
 
 /** Вторая строка шапки: только кто видит груз. */
