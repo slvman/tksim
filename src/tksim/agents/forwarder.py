@@ -179,7 +179,7 @@ class ForwarderAgent:
         return True
 
     def _on_round_ask(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
-        """Ставка запомненного предложения: в силе ли груз и сколько экспедитор платит сейчас."""
+        """В силе ли груз и какая ставка уже названа. Запрос цены новую сумму не получает."""
         offer = self.world.offers.get(str(envelope.get("offer_id") or ""))
         cargo = None if offer is None else self.world.cargos.get(offer.cargo_id)
         valid = (
@@ -192,7 +192,8 @@ class ForwarderAgent:
         )
         if offer is None or not self.world._conversation_open(offer.conversation_id):
             return False
-        rate = None if not valid else float(offer.rate_rub)
+        # Запрос цены ставки не содержит. Ноль из offer.rate_rub здесь не ставка.
+        named = None if not valid or offer.ask_price else float(offer.rate_rub)
         cargo_id = str(envelope.get("cargo_id") or offer.cargo_id)
         fields: dict[str, Any] = {
             "round_id": envelope.get("round_id"),
@@ -200,9 +201,11 @@ class ForwarderAgent:
             "cargo_id": cargo_id,
             "valid": valid,
         }
-        if rate is not None:
-            fields["rate_rub"] = rate
-            text = f"Да, груз {cargo_id} в силе, ставка {_money(rate)} ₽."
+        if named is not None:
+            fields["rate_rub"] = named
+            text = f"Да, груз {cargo_id} в силе, ставка {_money(named)} ₽."
+        elif valid:
+            text = f"Да, груз {cargo_id} в силе, ставка ещё не названа."
         else:
             text = f"Нет, груз {cargo_id} уже не предлагаю."
         answer = {"run": self.world.engine.run_id, "type": "round_answer", **fields}

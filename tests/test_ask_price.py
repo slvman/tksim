@@ -669,3 +669,104 @@ def test_rate_poll_asks_the_next_complement_only_after_the_better_one_is_stale(e
         item.envelope and item.envelope.get("type") in {"propose_deal", "deal_confirm"}
         for item in sim.bus.messages.values()
     )
+
+
+def test_ask_price_is_remembered_without_inventing_a_rate(engine: WorldEngine) -> None:
+    """Запрос цены запоминает груз и экспедитора. Ставки нет — круг её не выдумывает.
+
+    Обратный запрос видит этот груз и один раз спрашивает «ещё в силе?». Ответ без числа
+    не становится плечом: называется прямая ставка. Свой груз пару по пустой ставке не закрывает.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    back = _cargo(
+        now,
+        cargo_id="C-BACK",
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    _ask(sim, back, "back")
+
+    remembered = sim.carrier.memory["ТК1"]["C-BACK"]
+    assert (remembered.cargo_id, remembered.forwarder_id, remembered.offer_id, remembered.rate_rub) == (
+        "C-BACK",
+        "Эксп1",
+        "back",
+        None,
+    )
+    assert "C-BACK" not in sim.carrier.memory.get("ТК2", {})
+    assert _round_asks(sim) == []
+    back_direct = sim.carrier._direct_rate_detail("ТК1", sim.cargos["C-BACK"])
+    assert back_direct is not None
+    assert sim.offers["back"].state == "quoted"
+    assert sim.offers["back"].counter_rate_rub == int(back_direct["rate_rub"])
+    assert sim.offers["back"].round_cargo_id is None
+
+    asked = _cargo(
+        now,
+        cargo_id="C-ASK",
+        price_rub=20_000.0,
+        ladder=Ladder(average_rub=10_000, step_pct=0, start_rub=20_000, ceiling_rub=20_000),
+    )
+    _ask(sim, asked, "ask")
+    polls = _round_asks(sim)
+    assert [item["cargo_id"] for item in polls] == ["C-BACK"]
+    assert polls[0]["with_cargo_id"] == "C-ASK"
+    assert sim.offers["ask"].state == "sent" and sim.offers["ask"].counter_rate_rub is None
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+
+    answers = [
+        item.envelope
+        for item in sim.bus.messages.values()
+        if item.envelope and item.envelope.get("type") == "round_answer"
+    ]
+    assert len(answers) == 1 and answers[0]["valid"] is True and "rate_rub" not in answers[0]
+    assert answers[0]["cargo_id"] == "C-BACK"
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-BACK"]
+    direct = sim.carrier._direct_rate_detail("ТК1", sim.cargos["C-ASK"])
+    assert direct is not None
+    quote = sim.offers["ask"]
+    assert quote.state == "quoted" and quote.counter_rate_rub == int(direct["rate_rub"])
+    assert quote.round_cargo_id is None
+    assert sim.carrier.memory["ТК1"]["C-BACK"].rate_rub is None
+    assert sim.deals == {}
+
+    own = _own(now, origin="msk", dest="kzn", origin_city_id=3611, dest_city_id=80)
+    sim.add_cargo(own)
+    assert (
+        sim.carrier._best_memory_pair(
+            "ТК1",
+            own,
+            float(own.price_rub or 0),
+            kind="own_fleet",
+            customer="ТК1",
+            offer_id=None,
+        )
+        is None
+    )
+    assert sim.carrier._ask_leg(
+        "ТК1", own, float(own.price_rub or 0), kind="own_fleet", customer="ТК1", offer_id=None,
+    ) is False
+    assert [item["cargo_id"] for item in _round_asks(sim)] == ["C-BACK"]
+
+    assert sim._on_offer(
+        "ТК1",
+        {
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": "back-priced",
+            "cargo_id": "C-BACK",
+            "forwarder_id": "Эксп1",
+            "rate_rub": 12_000,
+            "round": 2,
+        },
+        sim.offers["back"].conversation_id,
+    )
+    stored = sim.carrier.memory["ТК1"]["C-BACK"]
+    assert stored.rate_rub == 12_000 and stored.offer_id == "back-priced" and stored.forwarder_id == "Эксп1"
