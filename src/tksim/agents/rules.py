@@ -11,6 +11,9 @@ from tksim.money import rubles
 INSTANT_MARGIN_EXTRA = 5.0
 # Общая маржа двух рейсов одной машины. Сравнение строгое: ровно 5 % пару не открывает.
 ROUND_COMBINED_MARGIN_PCT = 5.0
+# Второе плечо обязано поднять прибыль круга не меньше чем на столько процентов
+# прибыли без этого плеча. Ровно граница плечо ещё берёт. 0 — достаточно не снизить прибыль.
+SECOND_LEG_PROFIT_LIFT_PCT = 20.0
 # Ставка ТК строго выше ставки экспедитора на столько процентов — диалог закрыть без своей цены.
 # Ровно на границе (carrier == forwarder × 1.10) обычный ответ ещё разрешён.
 CARRIER_ASK_OVER_PCT = 10.0
@@ -178,6 +181,26 @@ def leg_covers_cost(rate: float, cost: float) -> bool:
     return rate + 1e-6 >= cost
 
 
+def second_leg_lifts_profit(
+    first_rate: float,
+    second_rate: float,
+    first_cost: float,
+    second_cost: float,
+    *,
+    lift_pct: float = SECOND_LEG_PROFIT_LIFT_PCT,
+) -> bool:
+    """Прибыль круга не меньше прибыли без второго плеча × (1 + lift_pct/100).
+
+    Прибыль без плеча — ставка первого минус его себестоимость.
+    Прибыль круга — обе ставки минус обе себестоимости.
+    Ровно на границе плечо ещё берётся. Отрицательная прибыль без плеча
+    опускает порог ещё ниже: его тогда держит покрытие себестоимости второго.
+    """
+    without = first_rate - first_cost
+    together = without + (second_rate - second_cost)
+    return together + 1e-6 >= without * (1 + lift_pct / 100)
+
+
 def round_pair_allowed(
     outbound_rate: float,
     return_rate: float,
@@ -185,15 +208,22 @@ def round_pair_allowed(
     return_cost: float,
     *,
     threshold_pct: float = ROUND_COMBINED_MARGIN_PCT,
+    lift_pct: float = SECOND_LEG_PROFIT_LIFT_PCT,
 ) -> bool:
     """Круг в порядке хода машины: исходящее плечо, затем обратное.
 
     Исходящее может быть ниже своей себестоимости. Обратное — нет.
     Общая маржа пары строго выше порога. Ровно порог не проходит.
+    Прибыль круга не меньше прибыли без обратного плеча × (1 + lift_pct/100).
+    Без этой прибавки обратное плечо не берётся, даже если оно на себестоимости.
     Новая ставка ₽/км здесь не задаётся: ставки — цены плеч, себестоимость —
     гружёные ₽/км ТК × километры плюс порожний подгон плеча.
     """
     if not leg_covers_cost(return_rate, return_cost):
+        return False
+    if not second_leg_lifts_profit(
+        outbound_rate, return_rate, outbound_cost, return_cost, lift_pct=lift_pct
+    ):
         return False
     return combined_margin_clears(
         outbound_rate, return_rate, outbound_cost, return_cost, threshold_pct=threshold_pct
@@ -219,6 +249,52 @@ def minimum_combined_rate(
     while candidate > 0 and combined_margin_clears(
         candidate - 1, partner_rate, cost, partner_cost, threshold_pct=threshold_pct
     ):
+        candidate -= 1
+    return candidate
+
+
+def minimum_second_leg_rate(
+    first_rate: float,
+    second_cost: float,
+    first_cost: float,
+    *,
+    threshold_pct: float = ROUND_COMBINED_MARGIN_PCT,
+    lift_pct: float = SECOND_LEG_PROFIT_LIFT_PCT,
+) -> int:
+    """Наименьшая целая ставка второго плеча.
+
+    Не ниже своей себестоимости, пара строго выше порога круга, и прибыль круга
+    не меньше прибыли без этого плеча × (1 + lift_pct/100). В ноль такая ставка
+    не встаёт, если первое плечо уже в плюсе.
+    """
+    if second_cost < 0 or first_cost < 0:
+        raise ValueError("cost must be >= 0")
+    floors = [
+        minimum_rate(second_cost, 0),
+        minimum_combined_rate(first_rate, second_cost, first_cost, threshold_pct=threshold_pct),
+    ]
+    extra = (first_rate - first_cost) * (lift_pct / 100)
+    # Огромный процент даёт inf: math.ceil от него падает, а конечной ставки всё равно нет.
+    # Пол себестоимости и порога круга остаётся; вызывающий увидит, что прибавка не сошлась.
+    if extra > 0 and math.isfinite(extra):
+        raw = second_cost + extra
+        if math.isfinite(raw):
+            floors.append(max(0, math.ceil(raw - 1e-9)))
+    candidate = max(floors)
+
+    def ok(rate: float) -> bool:
+        return round_pair_allowed(
+            first_rate,
+            rate,
+            first_cost,
+            second_cost,
+            threshold_pct=threshold_pct,
+            lift_pct=lift_pct,
+        )
+
+    if not ok(candidate):
+        candidate += 1
+    while candidate > 0 and ok(candidate - 1):
         candidate -= 1
     return candidate
 

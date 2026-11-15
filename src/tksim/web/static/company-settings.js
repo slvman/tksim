@@ -40,14 +40,28 @@ function summarizeFleet() {
   const trucks = numberAt(form, "fleet_size");
   const cost = numberAt(form, "cost_rub_per_km");
   const empty = numberAt(form, "empty_cost_rub_per_km");
+  const lift = numberAt(form, "second_leg_profit_lift_pct");
   const trips = numberAt(form, "max_open_trips");
   const isCarrier = !form.querySelector("[data-key='fleet_size']").disabled;
+  const sample = 10_000;
+  const extra = lift == null ? null : Math.round((sample * lift) / 100);
   setSum("#sum-fleet", [
     isCarrier && trucks != null ? ["", String(trucks), ` ${plural(trucks, "машина", "машины", "машин")} в парке`] : null,
     isCarrier && cost != null ? ["гружёный ", `${number(cost)} ₽/км`] : null,
     isCarrier && empty != null ? ["порожний ", `${number(empty)} ₽/км`] : null,
+    isCarrier && lift != null && extra != null
+      ? ["второе плечо +", `${number(lift)} %`, ` — к ${number(sample)} ₽ прибыли без него ещё ${number(extra)} ₽`]
+      : null,
     trips != null ? ["до ", String(trips), " незавершённых рейсов на машину"] : null,
   ]);
+  const hint = document.querySelector("#second-leg-hint");
+  if (hint && isCarrier && lift != null && extra != null) {
+    hint.textContent =
+      `Процент от прибыли круга без второго плеча, в рублях той же прибыли. ` +
+      `Ставка второго плеча должна дать прибыль круга ≥ прибыль без него × (1 + ${number(lift)} / 100). ` +
+      `К ${number(sample)} ₽ без плеча это ещё ${number(extra)} ₽ сверх себестоимости плеча. ` +
+      `Без такой прибавки плечо не берётся и не котируется в ноль.`;
+  }
 }
 
 function summarizeMargin() {

@@ -63,7 +63,12 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
         forwarder = set(client.get("/api/companies/Эксп1/settings").json()) - META
         assert _keys(page) == carrier
         carrier_only = set(re.findall(r'data-key="([^"]+)"[^>]*data-carrier', page))
-        assert carrier_only == carrier - forwarder == {"cost_rub_per_km", "empty_cost_rub_per_km", "fleet_size"}
+        assert carrier_only == carrier - forwarder == {
+            "cost_rub_per_km",
+            "empty_cost_rub_per_km",
+            "second_leg_profit_lift_pct",
+            "fleet_size",
+        }
         assert page.index("/static/settings-kit.js") < page.index("/static/company-settings.js")
         # Разделы одной стороны сделки помечены: у другой роли их скрывают в JS.
         assert 'id="sec-fleet" data-for="carrier"' in page

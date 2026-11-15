@@ -50,6 +50,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["home"] == "msk"
         assert carrier["cost_rub_per_km"] == 75
         assert carrier["empty_cost_rub_per_km"] == 60
+        assert carrier["second_leg_profit_lift_pct"] == 20
         assert carrier["fleet_size"] == 5
         assert carrier["fixed_cost_rub_per_month"] == 600_000
         assert carrier["max_open_trips"] == 2
@@ -61,9 +62,15 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["carrier_offer_window_max"] == 20
         assert carrier["carrier_stall_max_min"] == 40
         assert "Себестоимость порожнего пробега" in page.text
+        assert "Прибавка второго плеча" in page.text
+        assert "ещё 2" in page.text and "000 ₽" in page.text
+        forwarder_page = client.get("/company/Эксп1/settings").text
+        assert 'id="sec-fleet" data-for="carrier"' in forwarder_page
+        assert 'id="sec-margin" data-for="forwarder"' in forwarder_page
         forwarder = client.get("/api/companies/Эксп2/settings").json()
         assert "cost_rub_per_km" not in forwarder
         assert "empty_cost_rub_per_km" not in forwarder
+        assert "second_leg_profit_lift_pct" not in forwarder
         assert "fleet_size" not in forwarder
         assert forwarder["home"] == "yar"
         assert forwarder["fixed_cost_rub_per_month"] == 600_000
@@ -184,12 +191,14 @@ def test_legacy_company_overlay_keeps_new_settings_from_scenario(tmp_path: Path)
     body = patch_from_company(scenario, "ТК1").to_dict()
     body.pop("delivery_rating_increment")
     body.pop("empty_cost_rub_per_km")
+    body.pop("second_leg_profit_lift_pct")
     body["margin_pct"] = 18
     path = tmp_path / "companies.json"
     path.write_text(json.dumps({"ТК1": body}), encoding="utf-8")
     restored = load_company_overlay(scenario, path).find_company("ТК1")
     assert restored.policy.delivery_rating_increment == 0.5
     assert restored.empty_cost_rub_per_km == 60
+    assert restored.second_leg_profit_lift_pct == 20
     assert restored.policy.margin_pct == 18
 
 

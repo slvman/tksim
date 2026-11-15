@@ -178,6 +178,8 @@ demand_weight = 2
 # Машины ТК порождаются из [fleet]: по 5 тент 20 т в домашнем городе. У экспедиторов флота нет.
 # cost_rub_per_km — себестоимость гружёного рейса ТК, ₽/км. На рейс: это число × километры плеча сценария.
 # empty_cost_rub_per_km — себестоимость порожнего подгона этой ТК, ₽/км. Ноль выключает надбавку.
+# second_leg_profit_lift_pct — на сколько процентов второе плечо обязано поднять прибыль круга.
+# Прибыль круга ≥ прибыль без этого плеча × (1 + процент/100). По умолчанию 20. Ноль — достаточно не снизить прибыль.
 # fixed_cost_rub_per_month — фиксированные расходы компании, ₽ за календарный месяц МСК.
 # Списываются ежедневно: сумма / число дней этого месяца, со дня старта часов, включая текущий день.
 # От рейсов не зависят. В сценарии у каждой компании 600 000.
@@ -198,6 +200,7 @@ color = "#F58518"
 home = "msk"
 cost_rub_per_km = 75
 empty_cost_rub_per_km = 60
+second_leg_profit_lift_pct = 20
 fixed_cost_rub_per_month = 600000
 
 [[company]]
@@ -216,6 +219,7 @@ color = "#E45756"
 home = "vlg"
 cost_rub_per_km = 77
 empty_cost_rub_per_km = 61.6
+second_leg_profit_lift_pct = 20
 fixed_cost_rub_per_month = 600000
 
 [[company]]
@@ -234,6 +238,7 @@ color = "#B279A2"
 home = "kzn"
 cost_rub_per_km = 79
 empty_cost_rub_per_km = 63.2
+second_leg_profit_lift_pct = 20
 fixed_cost_rub_per_month = 600000
 
 # Каждое направление — отдельная строка: from — откуда, to — куда.
