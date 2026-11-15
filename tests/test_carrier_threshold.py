@@ -16,7 +16,7 @@ from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import Offer, WorldSim
-from tksim.world.engine import WorldEngine
+from tksim.world.engine import Binding, WorldEngine
 
 
 def _back(now, *, price: float = 14_000.0):
@@ -186,6 +186,110 @@ def test_huge_lift_does_not_overflow_the_second_leg_rate() -> None:
     rate = minimum_second_leg_rate(20_000, 10_000, 10_000, lift_pct=1e308)
     assert rate == 10_001
     assert not round_pair_allowed(20_000, rate, 10_000, 10_000, lift_pct=1e308)
+
+
+def test_second_leg_profit_includes_the_empty_run_to_it(engine: WorldEngine) -> None:
+    """Прибыльность второго плеча вычитает порожний пробег до его погрузки.
+
+    Дальнее плечо на одном гружёном пробеге выгоднее. Подгон от выгрузки первого
+    съедает эту выгоду, и берётся ближнее. Ставка за уже взятым рейсом тоже
+    считает прибыль после этого подгона: сумма без него круг не открывает.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    asked = _cargo(now, cargo_id="C-ASK", price_rub=50_000)
+    near_km = engine.scenario.lane("kzn", "msk").km
+    far_km = engine.scenario.lane("nnov", "msk").km
+    near = _cargo(
+        now,
+        cargo_id="C-NEAR",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        origin="kzn",
+        dest="msk",
+        origin_city_id=80,
+        dest_city_id=3611,
+        price_rub=float(10_000 + 5 * near_km),
+    )
+    far_loaded = sim._cost(
+        _cargo(now, cargo_id="C-FAR", origin="nnov", dest="msk", origin_city_id=135, dest_city_id=3611),
+        "ТК1",
+    )
+    assert far_loaded is not None
+    far = _cargo(
+        now,
+        cargo_id="C-FAR",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        origin="nnov",
+        dest="msk",
+        origin_city_id=135,
+        dest_city_id=3611,
+        price_rub=float(far_loaded + 12 * far_km),
+    )
+    empty = sim._empty_cost("ТК1", sim._empty_km("kzn", "nnov"))
+    assert empty is not None and empty > 0
+    near_profit = (near.price_rub - 10_000) / near_km
+    far_loaded_profit = (far.price_rub - far_loaded) / far_km
+    far_profit = (far.price_rub - far_loaded - empty) / far_km
+    assert far_loaded_profit > near_profit > far_profit
+    assert far.price_rub >= far_loaded + empty
+    sim.add_cargo(asked)
+    sim.add_cargo(near)
+    sim.add_cargo(far)
+    assert sim.carrier._round_options("ТК1", asked, far, far.price_rub, None)
+    choice = sim.carrier._best_round_choice("ТК1", asked, 999_999)
+    assert choice is not None and choice["partner_cargo_id"] == "C-NEAR"
+
+
+def test_second_leg_quote_includes_the_empty_run_to_it(engine: WorldEngine) -> None:
+    """Ставка второго плеча за уже взятым рейсом считает прибыль после подгона к погрузке.
+
+    Сумма, в которой тот же запас оставлен только на гружёном плече, круг не открывает.
+    """
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    now = engine.clock.now
+    first = _cargo(now, cargo_id="C-1", price_rub=20_000)
+    sim.add_cargo(first)
+    truck = engine.trucks["ТК1-1"]
+    plan = plan_trip(engine, truck, first)
+    assert plan is not None and plan.deadhead_km == 0
+    first_cost = sim._trip_cost(first, "ТК1", 0)
+    assert first_cost is not None
+    assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=float(first_cost + 5_000), offer_id=None)
+    held = now + timedelta(days=40)
+    for other in engine.trucks.values():
+        if other.company_id != "ТК1" or other.truck_id == truck.truck_id:
+            continue
+        other.bindings.extend(
+            [
+                Binding("HOLD-A", "msk", "kzn", now, held),
+                Binding("HOLD-B", "kzn", "msk", now, held),
+            ]
+        )
+    second = _cargo(
+        now,
+        cargo_id="C-2",
+        origin="nnov",
+        dest="msk",
+        origin_city_id=135,
+        dest_city_id=3611,
+        price_rub=50_000,
+    )
+    sim.add_cargo(second)
+    loaded = sim._cost(second, "ТК1")
+    empty = sim._empty_cost("ТК1", sim._empty_km("kzn", "nnov"))
+    assert loaded is not None and empty is not None and empty > 0
+    detail = sim.carrier._min_rate_detail("ТК1", second)
+    assert detail is not None
+    assert detail["empty_km"] == sim._empty_km("kzn", "nnov")
+    assert detail["empty_cost_rub"] == empty
+    full = loaded + empty
+    assert detail["margin_rub"] == detail["rate_rub"] - full
+    assert detail["margin_rub"] < detail["rate_rub"] - loaded
+    without_empty = loaded + detail["margin_rub"]
+    assert sim._decide("ТК1", second, without_empty) == ("low_rate", None)
+    assert sim._decide("ТК1", second, detail["rate_rub"])[0] is None
 
 
 def test_deadhead_on_the_first_leg_can_satisfy_the_lift(engine: WorldEngine) -> None:
