@@ -584,10 +584,29 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         cargo_view = page[page.index('id="view-cargo"') : page.index('id="view-freight"')]
         freight_view = page[page.index('id="view-freight"') : page.index('id="view-report"')]
         assert 'id="panel-cargo-stats"' in cargo_view and 'id="panel-live-cargos"' in cargo_view
+        assert 'id="panel-cargo-directions"' in cargo_view
         assert 'id="panel-cargo-stats"' not in freight_view and 'id="panel-live-cargos"' not in freight_view
+        assert 'id="panel-cargo-directions"' not in freight_view
+        # Сверху статистика, затем живые грузы с фильтрами городов, ниже блок «Грузы».
+        assert (
+            cargo_view.index('id="panel-cargo-stats"')
+            < cargo_view.index('id="panel-live-cargos"')
+            < cargo_view.index('id="panel-cargo-directions"')
+        )
+        stats_panel = cargo_view[: cargo_view.index('id="panel-live-cargos"')]
+        live_panel = cargo_view[cargo_view.index('id="panel-live-cargos"') : cargo_view.index('id="panel-cargo-directions"')]
+        cargo_panel = cargo_view[cargo_view.index('id="panel-cargo-directions"') :]
+        assert "<h2>Статистика</h2>" in stats_panel and 'id="cargo-stats"' in stats_panel
+        assert 'id="cargo-directions"' not in stats_panel and 'id="live-cargos"' not in stats_panel
+        assert "<h2>Живые грузы</h2>" in live_panel
+        assert 'id="live-origin"' in live_panel and 'id="live-dest"' in live_panel
+        assert 'aria-label="Город погрузки"' in live_panel and 'aria-label="Город разгрузки"' in live_panel
+        assert ">Все города погрузки</option>" in live_panel and ">Все города разгрузки</option>" in live_panel
+        assert 'id="live-cargos-count"' in live_panel
+        assert "<h2>Грузы</h2>" in cargo_panel and 'id="cargo-directions"' in cargo_panel
         assert '<section class="panel wide" id="panel-trip-stats">' in freight_view
         assert "Появился" in page and "Обновлён" in page and "К средней" in page and "Кто видит" in page
-        live_head = page[page.index('id="live-cargos"') : page.index('id="trips-transit"')]
+        live_head = page[page.index('id="live-cargos"') : page.index('id="panel-cargo-directions"')]
         assert "<th>Статус</th>" in live_head
         assert "<th>Перевозчик</th>" in live_head
         assert (
@@ -631,6 +650,9 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "cell(cargoStateRu(row.state))" in js
         assert "cell(row.carrier_id || \"—\")" in js
         assert "td.colSpan = 8" in js
+        assert "function filterLiveCargos(" in js
+        assert "Нет живых грузов по фильтру" in js
+        assert "state.cities.map((city) => [city.code, city.name])" in js
         assert "loadDays" not in js
         assert "Погрузка" not in page
         fmt = client.get("/static/format.js").text
@@ -740,6 +762,53 @@ console.log(JSON.stringify({
   ],
 }));
 """
+
+
+LIVE_FILTER_HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
+eval(pick("filterLiveCargos"));
+const rows = [
+  { id: "a", origin: "msk", dest: "kzn" },
+  { id: "b", origin: "msk", dest: "yar" },
+  { id: "c", origin: "sam", dest: "kzn" },
+];
+const ids = (list) => list.map((row) => row.id);
+const before = ids(rows);
+console.log(JSON.stringify({
+  all: ids(filterLiveCargos(rows, "", "")),
+  blank: ids(filterLiveCargos(rows, null, undefined)),
+  load: ids(filterLiveCargos(rows, "msk", "")),
+  unload: ids(filterLiveCargos(rows, "", "kzn")),
+  both: ids(filterLiveCargos(rows, "msk", "kzn")),
+  none: ids(filterLiveCargos(rows, "yar", "msk")),
+  same: ids(filterLiveCargos(rows, "sam", "sam")),
+  source: before,
+}));
+"""
+
+
+@needs_node
+def test_live_cargo_city_filters_are_independent(tmp_path: Path) -> None:
+    """Пустой город — все. Погрузка и разгрузка сужают список по отдельности и вместе."""
+    harness = tmp_path / "live_filter.js"
+    harness.write_text(LIVE_FILTER_HARNESS, encoding="utf-8")
+    script = subprocess.run(
+        ["node", str(harness), str(STATIC / "app.js")],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(script.stdout)
+    assert payload["all"] == ["a", "b", "c"]
+    assert payload["blank"] == ["a", "b", "c"]
+    assert payload["load"] == ["a", "b"]
+    assert payload["unload"] == ["a", "c"]
+    assert payload["both"] == ["a"]
+    assert payload["none"] == []
+    assert payload["same"] == []
+    assert payload["source"] == ["a", "b", "c"]
 
 
 @needs_node

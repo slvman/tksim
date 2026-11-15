@@ -6,7 +6,7 @@
   <title>tksim</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
-  <link rel="stylesheet" href="/static/app.css?v=etk170">
+  <link rel="stylesheet" href="/static/app.css?v=etk171">
 </head>
 <body>
   <header class="top">
@@ -102,29 +102,20 @@
   </main>
   <main class="freight-board" id="view-cargo" role="tabpanel" aria-labelledby="tab-cargo" hidden>
     <section class="panel wide" id="panel-cargo-stats">
-      <h2>Грузы</h2>
+      <h2>Статистика</h2>
       <div id="cargo-stats" class="funnel-box"></div>
-      <h3>Направления</h3>
-      <p class="freight-note">Доля — от грузов этого прогона. Вес и ожидаемая доля — месячная статистика направлений. Средняя ATI — ставка направленной пары из снимка. Средняя в прогоне — среднее ставок грузов этого прогона.</p>
-      <div class="table-scroll">
-        <table class="freight-table" id="cargo-directions">
-          <thead>
-            <tr>
-              <th>Направление</th>
-              <th class="num">Грузы</th>
-              <th class="num">Доля</th>
-              <th class="num">Вес</th>
-              <th class="num">Ожидаемая доля</th>
-              <th class="num">Средняя ATI</th>
-              <th class="num">Средняя в прогоне</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
     </section>
     <section class="panel wide" id="panel-live-cargos">
-      <h2>Живые грузы</h2>
+      <div class="toolbar">
+        <h2>Живые грузы</h2>
+        <span class="trip-count" id="live-cargos-count"></span>
+        <select id="live-origin" aria-label="Город погрузки">
+          <option value="">Все города погрузки</option>
+        </select>
+        <select id="live-dest" aria-label="Город разгрузки">
+          <option value="">Все города разгрузки</option>
+        </select>
+      </div>
       <p class="freight-note">По времени последнего обновления. «К средней» — отклонение ставки груза от средней ATI этого направления (снимок или демо-ставки). Нет числа ATI — «нет данных ATI».</p>
       <div class="table-scroll">
         <table class="freight-table" id="live-cargos">
@@ -138,6 +129,27 @@
               <th class="num">Ставка</th>
               <th class="num">К средней</th>
               <th>Кто видит</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel wide" id="panel-cargo-directions">
+      <h2>Грузы</h2>
+      <h3>Направления</h3>
+      <p class="freight-note">Доля — от грузов этого прогона. Вес и ожидаемая доля — месячная статистика направлений. Средняя ATI — ставка направленной пары из снимка. Средняя в прогоне — среднее ставок грузов этого прогона.</p>
+      <div class="table-scroll">
+        <table class="freight-table" id="cargo-directions">
+          <thead>
+            <tr>
+              <th>Направление</th>
+              <th class="num">Грузы</th>
+              <th class="num">Доля</th>
+              <th class="num">Вес</th>
+              <th class="num">Ожидаемая доля</th>
+              <th class="num">Средняя ATI</th>
+              <th class="num">Средняя в прогоне</th>
             </tr>
           </thead>
           <tbody></tbody>
@@ -320,6 +332,6 @@
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=etk148"></script>
   <script src="/static/stats.js?v=etk172"></script>
-  <script src="/static/app.js?v=etk172"></script>
+  <script src="/static/app.js?v=etk173"></script>
 </body>
 </html>
