@@ -8,6 +8,7 @@ const tripListEl = document.querySelector("#trip-list");
 const ratingsEl = document.querySelector("#ratings");
 const moneySummaryEl = document.querySelector("#money-summary");
 const moneyHistoryEl = document.querySelector("#money-history");
+const statsEl = document.querySelector("#company-stats");
 const offlineEl = document.querySelector("#offline");
 const dialog = document.querySelector("#event-dialog");
 const threadDialog = document.querySelector("#thread-dialog");
@@ -117,6 +118,11 @@ function renderAll() {
   } catch (error) {
     console.error(error);
   }
+  try {
+    renderStats();
+  } catch (error) {
+    console.error(error);
+  }
   paintList("trucks", trucksEl, payload.trucks, renderTruck, "Нет машин");
   paintList("trips", tripListEl, tripDealRows(), renderTripDeal, "Нет рейсов и сделок");
   paintList("cargos", cargosEl, cargoOfferRows(), renderCargoRow, "Нет грузов и предложений");
@@ -163,6 +169,202 @@ function renderHead() {
   clockEl.textContent = `${when(clock.sim_now)} · ×${clock.accel}${clock.paused ? " · пауза" : ""}`;
   clockEl.dateTime = clock.sim_now;
   renderDailyCall();
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+let statsSig = "";
+
+function kmText(value) {
+  return `${money(Math.round(Number(value) || 0))} км`;
+}
+
+function roundsWord(count) {
+  const tail = count % 100;
+  if (tail >= 11 && tail <= 14) return "кругов";
+  if (count % 10 === 1) return "круг";
+  return count % 10 >= 2 && count % 10 <= 4 ? "круга" : "кругов";
+}
+
+function svgNode(name, attrs) {
+  const node = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  return node;
+}
+
+/** Накопленная прибыль по дням: линия, нулевая отметка и точка последнего дня. */
+function statSpark(values, days) {
+  const box = document.createElement("div");
+  box.className = "stat-viz";
+  if (!values || values.length < 2) return box;
+  const width = 200;
+  const height = 36;
+  const pad = 4;
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  const span = high - low || 1;
+  const x = (index) => pad + (index * (width - 2 * pad)) / (values.length - 1);
+  const y = (value) => pad + ((high - value) * (height - 2 * pad)) / span;
+  const svg = svgNode("svg", { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none", role: "img" });
+  const last = values[values.length - 1];
+  const title = svgNode("title", {});
+  title.textContent = `Накопленная прибыль по дням: ${day(days[0])} — ${day(days[days.length - 1])}, сейчас ${signedMoney(last)} ₽`;
+  svg.append(
+    title,
+    svgNode("line", { class: "spark-zero", x1: pad, x2: width - pad, y1: y(0), y2: y(0) }),
+    svgNode("polyline", {
+      class: "spark-line",
+      points: values.map((value, index) => `${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(" "),
+    }),
+  );
+  box.append(svg);
+  // Точка — отдельным элементом: при растянутом viewBox круг в SVG стал бы овалом.
+  const dot = document.createElement("i");
+  dot.className = "spark-dot";
+  dot.style.left = `${(x(values.length - 1) / width) * 100}%`;
+  dot.style.top = `${(y(last) / height) * 100}%`;
+  box.append(dot);
+  return box;
+}
+
+/** Доля в целом: закрашенная часть и остаток дорожки с зазором между ними. */
+function statMeter(sharePct, title) {
+  const box = document.createElement("div");
+  box.className = "stat-viz";
+  const bar = document.createElement("div");
+  bar.className = "stat-meter";
+  bar.title = title;
+  const fill = document.createElement("i");
+  const share = Math.max(0, Math.min(100, Number(sharePct) || 0));
+  fill.style.flexBasis = `${share}%`;
+  const rest = document.createElement("i");
+  rest.className = "rest";
+  rest.style.flexBasis = `${100 - share}%`;
+  bar.append(fill, rest);
+  box.append(bar);
+  return box;
+}
+
+function statTile({ name, value, unit, tone, viz, facts }) {
+  const tile = document.createElement("article");
+  tile.className = `stat${tone ? ` ${tone}` : ""}`;
+  const head = document.createElement("h3");
+  head.textContent = name;
+  const big = document.createElement("p");
+  big.className = "stat-v";
+  big.textContent = value;
+  if (unit) {
+    const small = document.createElement("small");
+    small.textContent = ` ${unit}`;
+    big.append(small);
+  }
+  const sub = document.createElement("p");
+  sub.className = "stat-s";
+  for (const [text, strong] of facts.filter(Boolean)) {
+    const part = document.createElement("span");
+    if (strong != null) {
+      const b = document.createElement("b");
+      b.textContent = strong;
+      part.append(b, ` ${text}`);
+    } else {
+      part.textContent = text;
+    }
+    sub.append(part);
+  }
+  tile.append(head, big, viz || statMeter(0, ""), sub);
+  if (!viz) tile.querySelector(".stat-viz").classList.add("is-empty");
+  return tile;
+}
+
+function companyStatTiles(stats, kind) {
+  const { trips, km, money: cash, cargos, fleet } = stats;
+  const carrier = kind === "carrier";
+  const loadedShare = km.total ? (100 * km.loaded) / km.total : 0;
+  const closed = cargos.delivered + cargos.expired;
+  const tiles = [
+    {
+      name: "Рейсы",
+      value: money(trips.total),
+      viz: trips.total
+        ? statMeter((100 * trips.completed) / trips.total, `Завершено ${trips.completed} из ${trips.total}`)
+        : null,
+      facts: [
+        ["завершено", money(trips.completed)],
+        ["в работе", money(trips.active)],
+        trips.rounds ? [roundsWord(trips.rounds), money(trips.rounds)] : null,
+      ],
+    },
+    {
+      name: carrier ? "Пробег" : "Пробег с грузом",
+      value: money(km.total),
+      unit: "км",
+      viz:
+        carrier && km.total
+          ? statMeter(loadedShare, `Гружёный ${kmText(km.loaded)}, порожний ${kmText(km.empty)}`)
+          : null,
+      facts: carrier
+        ? [
+            ["гружёный", money(km.loaded)],
+            ["порожний", money(km.empty)],
+            km.empty_share_pct == null ? null : [`порожнего ${pctOne(km.empty_share_pct)}`],
+          ]
+        : [km.avg_loaded == null ? ["рейсов пока нет"] : ["км средний рейс", money(Math.round(km.avg_loaded))]],
+    },
+    {
+      name: "Выручка",
+      value: money(cash.revenue_rub),
+      unit: "₽",
+      facts: [
+        cash.rub_per_km == null ? null : ["₽/км", money(Math.round(cash.rub_per_km))],
+        [carrier ? "₽ себестоимость" : "₽ перевозчикам", money(cash.cost_rub)],
+        cash.margin_pct == null ? null : [`маржа ${pctOne(cash.margin_pct)}`],
+      ],
+    },
+    {
+      name: "Заработано",
+      value: signedMoney(cash.earned_rub),
+      unit: "₽",
+      tone: cash.earned_rub < 0 ? "is-neg" : "",
+      viz: cash.cum_rub.length > 1 ? statSpark(cash.cum_rub, cash.days) : null,
+      facts: [
+        ["₽ ожидается", signedMoney(cash.expected_rub)],
+        cash.fixed_rub ? ["₽ постоянные", `−${money(cash.fixed_rub)}`] : null,
+      ],
+    },
+    {
+      name: "Грузы",
+      value: money(cargos.total),
+      viz: closed
+        ? statMeter((100 * cargos.delivered) / closed, `Доставлено ${cargos.delivered}, снято ${cargos.expired}`)
+        : null,
+      facts: [
+        ["доставлено", money(cargos.delivered)],
+        ["в работе", money(cargos.live)],
+        ["снято", money(cargos.expired)],
+      ],
+    },
+  ];
+  if (fleet) {
+    tiles.push({
+      name: "Загрузка парка",
+      value: fleet.utilization_pct == null ? "—" : pctOne(fleet.utilization_pct).replace(" %", ""),
+      unit: "%",
+      viz: fleet.utilization_pct == null ? null : statMeter(fleet.utilization_pct, "Доля времени машин в рейсах"),
+      facts: [
+        ["машин", money(fleet.trucks)],
+        ["свободно", money(fleet.free)],
+        fleet.idle_pct == null ? null : [`простой ${pctOne(fleet.idle_pct)}`],
+      ],
+    });
+  }
+  return tiles;
+}
+
+function renderStats() {
+  if (!statsEl || !payload.stats) return;
+  const sig = JSON.stringify(payload.stats);
+  if (sig === statsSig) return;
+  statsEl.replaceChildren(...companyStatTiles(payload.stats, payload.company.kind).map(statTile));
+  statsSig = sig;
 }
 
 function renderTruck(truck) {

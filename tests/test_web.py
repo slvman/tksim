@@ -616,6 +616,24 @@ def test_company_page_and_api(tmp_path):
                 assert row["dialog_id"] in dialog_ids
             else:
                 assert row["dialog_id"] is None
+        assert 'id="company-stats"' in page.text
+        # Плитки статистики: экспедитор без парка и без порожнего пробега, деньги — по его строкам сделок.
+        stats = later["stats"]
+        assert stats["fleet"] is None and stats["km"]["empty"] == 0
+        assert stats["trips"]["total"] == stats["trips"]["active"] + stats["trips"]["completed"] > 0
+        assert stats["km"]["total"] == stats["km"]["loaded"] > 0
+        assert stats["money"]["profit_rub"] == stats["money"]["revenue_rub"] - stats["money"]["cost_rub"]
+        assert stats["money"]["earned_rub"] == later["company"]["earned_rub"]
+        assert len(stats["money"]["cum_rub"]) == len(stats["money"]["days"])
+        assert stats["money"]["cum_rub"][-1] == later["company"]["earned_rub"]
+        assert stats["cargos"]["total"] == sum(stats["cargos"][key] for key in ("delivered", "expired", "live"))
+        carrier = client.get("/api/companies/ТК2").json()["stats"]
+        freight = client.get("/api/state").json()["freight"]["trips"]
+        row = next(item for item in freight["carriers"] if item["id"] == "ТК2")
+        assert carrier["trips"]["total"] == row["active"] + row["completed"]
+        assert (carrier["km"]["loaded"], carrier["km"]["empty"]) == (row["loaded_km"], row["empty_km"])
+        assert carrier["money"]["revenue_rub"] == row["revenue_rub"]
+        assert carrier["fleet"]["trucks"] == len(detail["trucks"])
 
 
 def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
@@ -624,7 +642,7 @@ def test_company_card_rows_wrap_instead_of_clipping(tmp_path):
     with TestClient(app) as client:
         page = client.get("/company/ТК1")
         assert page.status_code == 200
-        assert "/static/company.css?v=m2" in page.text
+        assert "/static/company.css?v=m3" in page.text
         css = client.get("/static/company.css").text
         start = css.index(".company-page #trip-list .linkish")
         block = css[start : css.index("}", start) + 1]
