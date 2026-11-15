@@ -41,7 +41,7 @@ class _Stream:
     salt: str
     per_day: float
     rng: random.Random
-    next_at: datetime
+    next_at: datetime | None
 
 
 class CargoGenerator:
@@ -56,18 +56,10 @@ class CargoGenerator:
         for company in scenario.companies:
             rate = scenario.cargo.carrier_per_day if company.kind == "carrier" else scenario.cargo.forwarder_per_day
             rng = stream_rng(seed, company.company_id)
-            self._streams.append(
-                _Stream(company.company_id, rate, rng, self._after(start, _gap_days(rng, rate)))
-            )
+            self._streams.append(_Stream(company.company_id, rate, rng, self._first_at(start, rng, rate)))
         shared_rng = stream_rng(seed, "shared")
-        self._streams.append(
-            _Stream(
-                "shared",
-                scenario.cargo.shared_per_day,
-                shared_rng,
-                self._after(start, _gap_days(shared_rng, scenario.cargo.shared_per_day)),
-            )
-        )
+        shared_rate = scenario.cargo.shared_per_day
+        self._streams.append(_Stream("shared", shared_rate, shared_rng, self._first_at(start, shared_rng, shared_rate)))
 
     @property
     def directions(self) -> CargoDirections:
@@ -77,32 +69,54 @@ class CargoGenerator:
     def _after(self, moment: datetime, days: float) -> datetime:
         return _shift(self.scenario, moment, days)
 
-    def next_at(self) -> datetime | None:
-        if not self._streams:
+    def _first_at(self, start: datetime, rng: random.Random, per_day: float) -> datetime | None:
+        """Первый груз потока. 0 — категория молчит, розыгрыша интервала нет."""
+        if per_day <= 0:
             return None
-        return min(stream.next_at for stream in self._streams)
+        return self._after(start, _gap_days(rng, per_day))
+
+    def next_at(self) -> datetime | None:
+        due = [stream.next_at for stream in self._streams if stream.next_at is not None]
+        if not due:
+            return None
+        return min(due)
 
     def pop_due(self, now: datetime) -> list[Cargo]:
         born: list[Cargo] = []
         for stream in self._streams:
-            while stream.next_at <= now:
-                born.append(self._make(stream, stream.next_at))
-                nxt = self._after(stream.next_at, _gap_days(stream.rng, stream.per_day))
-                if nxt <= stream.next_at:
-                    nxt = _shift(self.scenario, stream.next_at, 1 / self.scenario.day_seconds)
+            while True:
+                due = stream.next_at
+                if due is None or due > now:
+                    break
+                born.append(self._make(stream, due))
+                if stream.per_day <= 0:
+                    stream.next_at = None
+                    break
+                nxt = self._after(due, _gap_days(stream.rng, stream.per_day))
+                if nxt <= due:
+                    nxt = _shift(self.scenario, due, 1 / self.scenario.day_seconds)
                 stream.next_at = nxt
         return born
 
-    def sync_rates(self) -> None:
-        """Новая скорость потока — со следующего интервала. Уже назначенный ``next_at`` не трогаем."""
+    def sync_rates(self, now: datetime) -> None:
+        """Положительная скорость — со следующего интервала, уже назначенный ``next_at`` не трогаем.
+
+        Ноль гасит категорию сразу: следующего груза нет, и ноль не подменяется единицей.
+        Молчавший поток при ставке больше 0 получает первый интервал от ``now``.
+        """
         cargo = self.scenario.cargo
         by_id = {company.company_id: company for company in self.scenario.companies}
         for stream in self._streams:
             if stream.salt == "shared":
-                stream.per_day = cargo.shared_per_day
-                continue
-            company = by_id[stream.salt]
-            stream.per_day = cargo.carrier_per_day if company.kind == "carrier" else cargo.forwarder_per_day
+                rate = cargo.shared_per_day
+            else:
+                company = by_id[stream.salt]
+                rate = cargo.carrier_per_day if company.kind == "carrier" else cargo.forwarder_per_day
+            stream.per_day = rate
+            if rate <= 0:
+                stream.next_at = None
+            elif stream.next_at is None:
+                stream.next_at = self._after(now, _gap_days(stream.rng, rate))
 
     def _make(self, stream: _Stream, created: datetime) -> Cargo:
         self._seq += 1

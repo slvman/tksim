@@ -317,6 +317,21 @@ def test_delivery_rating_increment_from_scenario(tmp_path: Path, setting: str, e
     assert all(company.policy.delivery_rating_increment == expected for company in scenario.companies)
 
 
+@pytest.mark.parametrize(
+    ("line", "field"),
+    [
+        ("carrier_per_day = 2.0", "carrier_per_day"),
+        ("forwarder_per_day = 3.0", "forwarder_per_day"),
+        ("shared_per_day = 4.0", "shared_per_day"),
+    ],
+)
+def test_daily_cargo_rate_zero_loads_and_negative_does_not(tmp_path: Path, line: str, field: str) -> None:
+    zero = load_scenario(_policy_variant(tmp_path, line, f"{field} = 0"))
+    assert getattr(zero.cargo, field) == 0
+    with pytest.raises(ScenarioError, match=field):
+        load_scenario(_policy_variant(tmp_path, line, f"{field} = -1"))
+
+
 @pytest.mark.parametrize("bad", ["-1", "nan", "inf", "-inf", "true", '"0.5"'])
 def test_delivery_rating_increment_scenario_rejects_invalid_values(tmp_path: Path, bad: str) -> None:
     path = _policy_variant(tmp_path, "delivery_rating_increment = 1", f"delivery_rating_increment = {bad}")

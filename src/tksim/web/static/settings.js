@@ -93,12 +93,14 @@ function summarizeCargo() {
   const total = known ? parts.reduce((sum, part) => sum + part.value, 0) : null;
   bar.replaceChildren(
     ...(known
-      ? parts.map((part) => {
-          const item = document.createElement("i");
-          item.style.flex = String(part.value);
-          item.style.background = part.color;
-          return item;
-        })
+      ? parts
+          .filter((part) => part.value > 0)
+          .map((part) => {
+            const item = document.createElement("i");
+            item.style.flex = String(part.value);
+            item.style.background = part.color;
+            return item;
+          })
       : []),
   );
   legend.replaceChildren(

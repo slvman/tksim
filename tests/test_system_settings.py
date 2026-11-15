@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from tksim.cargo.generator import CargoGenerator
 from tksim.cargo.ladder import make_ladder
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import GapRateProvider
@@ -330,3 +332,120 @@ def test_legacy_system_empty_cost_keys_are_ignored(tmp_path: Path) -> None:
     assert applied.find_company("ТК1").empty_cost_rub_per_km == 60
     assert applied.find_company("ТК2").empty_cost_rub_per_km == 61.6
     assert applied.find_company("ТК3").empty_cost_rub_per_km == 63.2
+
+
+def _born(scenario: Scenario, seed: int, days: int = 20):
+    generator = CargoGenerator(scenario, seed, GapRateProvider(), scenario.clock_start)
+    return generator, generator.pop_due(scenario.clock_start + timedelta(days=days))
+
+
+def test_zero_daily_cargo_rate_saves_for_one_category_and_for_all(tmp_path: Path) -> None:
+    """0 в любой категории сохраняется как 0 и эту категорию молчит. Остальные не сдвигаются."""
+    path = tmp_path / "system_settings.json"
+    app = create_app(db_path=tmp_path / "zero-cargo.sqlite", seed=4, autostart=False, settings_path=path)
+    with TestClient(app) as client:
+        page = client.get("/settings").text
+        for field_id in ("carrier-per-day", "forwarder-per-day", "shared-per-day"):
+            tag = re.search(rf'<input id="{field_id}"[^>]*>', page)
+            assert tag is not None
+            assert re.search(r'\bmin="0"(?!\d)', tag.group(0))
+            assert "required" in tag.group(0)
+
+        session = client.app.state.session
+        carriers = {company.company_id for company in session.engine.scenario.companies if company.kind == "carrier"}
+        forwarders = {
+            company.company_id for company in session.engine.scenario.companies if company.kind == "forwarder"
+        }
+        before = {stream.salt: stream.next_at for stream in session.sim.generator._streams}
+
+        body = client.get("/api/settings").json()
+        body["cargo"]["carrier_per_day"] = 0
+        saved = client.post("/api/settings", json=body)
+        assert saved.status_code == 200, saved.text
+        cargo = saved.json()["cargo"]
+        assert cargo["carrier_per_day"] == 0
+        assert cargo["forwarder_per_day"] == 3
+        assert cargo["shared_per_day"] == 4
+        assert session.engine.scenario.cargo.carrier_per_day == 0
+        for stream in session.sim.generator._streams:
+            if stream.salt in carriers:
+                assert stream.per_day == 0
+                assert stream.next_at is None
+            else:
+                assert stream.next_at == before[stream.salt]
+                assert stream.per_day > 0
+
+        _generator, born = _born(session.engine.scenario, seed=4)
+        assert born
+        assert all(cargo_item.owner_company_id not in carriers for cargo_item in born)
+        assert any(cargo_item.shared for cargo_item in born)
+        assert any(cargo_item.owner_company_id in forwarders for cargo_item in born)
+
+        body["cargo"]["forwarder_per_day"] = 0
+        body["cargo"]["shared_per_day"] = 0
+        silent = client.post("/api/settings", json=body)
+        assert silent.status_code == 200, silent.text
+        stored_cargo = silent.json()["cargo"]
+        assert (
+            stored_cargo["carrier_per_day"] == stored_cargo["forwarder_per_day"] == stored_cargo["shared_per_day"] == 0
+        )
+        on_disk = json.loads(path.read_text(encoding="utf-8"))["cargo"]
+        assert on_disk["carrier_per_day"] == on_disk["forwarder_per_day"] == on_disk["shared_per_day"] == 0
+        assert session.sim.generator.next_at() is None
+        assert session.sim.generator.pop_due(session.engine.clock.now + timedelta(days=30)) == []
+
+        denied = json.loads(json.dumps(body))
+        denied["cargo"]["shared_per_day"] = -0.5
+        rejected = client.post("/api/settings", json=denied)
+        assert rejected.status_code == 422
+        assert "Общих лотов в сутки" in rejected.json()["detail"]
+        assert session.engine.scenario.cargo.shared_per_day == 0
+
+        body["cargo"]["forwarder_per_day"] = 3
+        resumed = client.post("/api/settings", json=body)
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["cargo"]["forwarder_per_day"] == 3
+        assert resumed.json()["cargo"]["carrier_per_day"] == 0
+        assert resumed.json()["cargo"]["shared_per_day"] == 0
+        for stream in session.sim.generator._streams:
+            if stream.salt in forwarders:
+                assert stream.per_day == 3
+                assert stream.next_at is not None
+            else:
+                assert stream.per_day == 0
+                assert stream.next_at is None
+        horizon = session.engine.clock.now + timedelta(days=20)
+        again = session.sim.generator.pop_due(horizon)
+        assert again
+        assert all(cargo_item.owner_company_id in forwarders for cargo_item in again)
+
+    fresh = LiveSession(tmp_path / "zero-again.sqlite", seed=9, settings_path=path)
+    try:
+        assert fresh.system.carrier_per_day == 0
+        assert fresh.system.forwarder_per_day == 3
+        assert fresh.system.shared_per_day == 0
+        assert fresh.engine.scenario.cargo.carrier_per_day == 0
+        assert fresh.sim.generator.next_at() is not None
+        carriers = {company.company_id for company in fresh.engine.scenario.companies if company.kind == "carrier"}
+        silent = [
+            stream for stream in fresh.sim.generator._streams if stream.salt in carriers or stream.salt == "shared"
+        ]
+        assert silent and all(stream.next_at is None and stream.per_day == 0 for stream in silent)
+    finally:
+        fresh.close()
+
+
+def test_all_zero_cargo_rates_keep_the_clock_moving(scenario: Scenario, tmp_path: Path) -> None:
+    tuned = replace(
+        scenario,
+        cargo=replace(scenario.cargo, carrier_per_day=0, forwarder_per_day=0, shared_per_day=0),
+    )
+    engine = WorldEngine(tuned, seed=2, db_path=tmp_path / "silent.sqlite")
+    try:
+        sim = WorldSim(engine, GapRateProvider(), seed=2)
+        assert sim.generator.next_at() is None
+        sim.run_until(tuned.clock_start + timedelta(days=3))
+        assert sim.cargos == {}
+        assert engine.clock.now > tuned.clock_start
+    finally:
+        engine.close()
