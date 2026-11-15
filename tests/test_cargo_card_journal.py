@@ -135,11 +135,10 @@ const roundPending = {
 const raised = {
   ...base,
   price_rub: 120000,
+  initial_price_rub: 95000,
   events: [
     { type: "message", sim_at: "2026-11-04T10:30:00+03:00", detail: { price_rub: 50000, kind: "offer" } },
     { type: "cargo", sim_at: "2026-11-04T12:00:00+03:00", detail: { previous_price_rub: 110000, price_rub: 120000 } },
-    { type: "cargo", sim_at: "2026-11-04T11:00:00+03:00", detail: { previous_price_rub: 100000, price_rub: 110000 } },
-    { type: "cargo", sim_at: "2026-11-04T09:00:00+03:00", detail: { state: "new", price_rub: 100000 } },
   ],
 };
 console.log(JSON.stringify({
@@ -153,7 +152,7 @@ console.log(JSON.stringify({
   headFlat: cargoHeadText({
     ...base,
     price_rub: 100000,
-    events: [{ type: "cargo", sim_at: "2026-11-04T11:00:00+03:00", detail: { previous_price_rub: 100000, price_rub: 100000 } }],
+    events: [{ type: "cargo", sim_at: "2026-11-04T11:00:00+03:00", detail: { previous_price_rub: 80000, price_rub: 100000 } }],
   }),
   headBlind: cargoHeadText({
     ...base,
@@ -274,7 +273,7 @@ def test_card_head_facts_and_rounds(tmp_path):
     assert result["headSpan"] == "msk → kzn · 05.11 - 06.11 · 100 ₽ (C-1)"
     assert "(" not in result["head"].split("(C-1")[0]
     assert result["headRaised"] == (
-        "msk → kzn · 04.11 - 13.11 · 120\u00a0000 ₽ (100\u00a0000 ₽) (C-1)"
+        "msk → kzn · 04.11 - 13.11 · 120\u00a0000 ₽ (95\u00a0000 ₽) (C-1)"
     )
     assert result["headNoPrice"] == "msk → kzn · 04.11 - 13.11 (C-1)"
     assert result["headZero"] == result["headNoPrice"]
@@ -297,7 +296,7 @@ def test_card_head_facts_and_rounds(tmp_path):
         assert "поиск" not in head and "видят" not in head.lower()
         assert "погрузка" not in head and "создан" not in head and "ставка" not in head
         assert head.endswith("(C-1)")
-    assert result["headRaised"].index("120") < result["headRaised"].index("(100")
+    assert result["headRaised"].index("120") < result["headRaised"].index("(95")
     for head in (result["headNoPrice"], result["headZero"]):
         assert "₽" not in head
     assert result["expired"] == result["head"]
@@ -354,6 +353,56 @@ def test_card_head_facts_and_rounds(tmp_path):
     assert result["summaryReady"] == "Раунд 3 · 10:00 · сообщений: 2 · готовы: 1"
     # Запрос цены с ответом — одна строка, но два сообщения.
     assert result["summaryAsks"] == "Раунд 1 · 10:00 · сообщений: 5 · ставки ТК: 1 · отказы: 1"
+
+
+def test_card_initial_rate_is_ladder_start(tmp_path):
+    """Обрезанный журнал не подменяет начальную ставку промежуточным повышением."""
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from tksim.cargo.ladder import Ladder
+    from tksim.cargo.model import Cargo
+
+    app = create_app(db_path=tmp_path / "initial.sqlite", seed=1, autostart=False)
+    session = app.state.session
+    session.system = replace(session.system, journal_cap=2)
+    now = session.engine.clock.now
+    ladder = Ladder(average_rub=100_000, step_pct=5, start_rub=95_000, ceiling_rub=140_000)
+    cargo = Cargo(
+        cargo_id="C-RATE",
+        owner_company_id="Эксп1",
+        visibility=("Эксп1",),
+        shared=False,
+        channel="private",
+        origin="msk",
+        dest="kzn",
+        origin_city_id=3611,
+        dest_city_id=80,
+        weight_t=20.0,
+        body_type="tent",
+        created_at=now,
+        price_rub=float(ladder.start_rub),
+        source="average_prices",
+        vat_basis="without_vat",
+        demo=True,
+        ladder=ladder,
+        state="searching",
+    )
+    session.sim.add_cargo(cargo)
+    session.engine.clock.jump_to(now + timedelta(hours=3))
+    session.sim._apply_ladder(cargo, 3, now=session.engine.clock.now)
+    assert cargo.price_rub > ladder.start_rub
+    session._capture()
+    card = session.cargo(cargo.cargo_id)
+    assert card["initial_price_rub"] == ladder.start_rub
+    assert card["price_rub"] == cargo.price_rub
+    assert "ladder" not in card
+    prevs = [
+        row["detail"]["previous_price_rub"]
+        for row in card["events"]
+        if row["type"] == "cargo" and "previous_price_rub" in row["detail"]
+    ]
+    assert prevs and min(prevs) > ladder.start_rub
 
 
 @needs_node

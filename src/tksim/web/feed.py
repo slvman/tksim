@@ -151,6 +151,8 @@ def cargo_card(sim: WorldSim, cargo_id: str, events: list[dict[str, Any]]) -> di
         "weight_t": cargo.weight_t,
         "volume_m3": cargo.volume_m3,
         "price_rub": cargo.price_rub,
+        # Начальная ставка лестницы. Журнал режется и может потерять первое повышение.
+        "initial_price_rub": None if cargo.ladder is None else cargo.ladder.start_rub,
         "offers": offers,
         "ready": ready,
         "claims": [

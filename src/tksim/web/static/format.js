@@ -429,23 +429,15 @@ function cargoDateText(card) {
 }
 
 /**
- * Ставка заказчика числом. Карточка отдаёт текущую в `price_rub`,
- * подъём — событием груза с `previous_price_rub` (ставка до первого подъёма).
- * Число — текущая. Начальная в скобках, только если отличается.
+ * Ставка заказчика числом. Текущая — `price_rub`.
+ * Начальная — `initial_price_rub` лестницы, не первое повышение в журнале:
+ * журнал режется и может начаться с промежуточной ставки.
+ * Начальная в скобках, только если отличается от текущей.
  */
 function cargoRateText(card) {
-  const raises = (card.events || []).filter(
-    (row) => row && row.type === "cargo" && row.detail && "previous_price_rub" in row.detail,
-  );
   const current = shownRub(card.price_rub);
-  let initial = null;
-  if (raises.length) {
-    raises.sort((a, b) => String(a.sim_at || "").localeCompare(String(b.sim_at || "")));
-    initial = shownRub(raises[0].detail.previous_price_rub);
-  } else {
-    initial = current;
-  }
   if (current == null) return "";
+  const initial = shownRub(card.initial_price_rub);
   const text = `${money(current)} ₽`;
   if (initial != null && initial !== current) return `${text} (${money(initial)} ₽)`;
   return text;
