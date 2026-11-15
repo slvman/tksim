@@ -139,7 +139,13 @@ console.log(JSON.stringify({
   moneyPending: tableBits(cardMoneyTable(pendingMoney)),
   moneyZero: tableBits(cardMoneyTable([pendingMoney[0], { ...pendingMoney[1], empty_km: 0, empty_cost_rub: 0 }])),
   moneyEarned: tableBits(cardMoneyTable(pendingMoney.map((line) => ({ ...line, recognized: true })))),
+  moneyPerDay: tableBits(cardMoneyTable(pendingMoney, { depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-06T10:00:00+03:00" })),
+  moneyHalfDay: tableBits(cardMoneyTable(pendingMoney, { depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-04T22:00:00+03:00" })),
+  moneyNoSpan: tableBits(cardMoneyTable(pendingMoney, { depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-04T10:00:00+03:00" })),
+  moneyLossDay: tableBits(cardMoneyTable([{ ...pendingMoney[0], profit_rub: -30 }], { depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-06T10:00:00+03:00" })),
+  moneyRoundDay: tableBits(cardMoneyTable([{ ...pendingMoney[0], profit_rub: 100 }], { depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-07T10:00:00+03:00" })),
   roundText: tableBits(cardRoundTable(roundPending, "C-1")),
+  roundPerDay: tableBits(cardRoundTable({ ...roundPending, profit_rub: 80, depart_at: "2026-11-04T10:00:00+03:00", unload_end: "2026-11-06T10:00:00+03:00" }, "C-1")),
   dealPaired: cardDealText({ deal, trip }),
   dealRound: cardDealText({ deal: { ...deal, round_trip: { legs: [] } }, trip }),
   dealOwn: cardDealText({ deal: { ...deal, kind: "own_fleet", pair_cargo_id: null }, trip: null }),
@@ -227,13 +233,22 @@ def test_card_head_facts_and_rounds(tmp_path):
     assert result["tripText"] == result["trip"]
     assert result["opened"] == [["cargo", "C-1"], ["trip", "C-1"]]
     assert "Расход на пор.пробег" in result["moneyPending"]
+    assert "₽/день" in result["moneyPending"]
     assert "960" in result["moneyPending"]
     assert "Эксп1" in result["moneyPending"] and "экспедитор" not in result["moneyPending"]
     assert "ТК1 · " not in result["moneyPending"]
     for blob in (result["moneyPending"], result["moneyZero"], result["moneyEarned"], result["roundText"]):
         assert "ожидается" not in blob
-    assert "₽" not in result["moneyPending"]
+    # Знак «₽» в ячейках денег не пишется: он только в шапке «₽/день».
+    assert "₽" not in result["moneyPending"].replace("₽/день", "")
     assert "порожний" not in result["moneyPending"]
+    # 50 и 30 ₽ за двое суток — +25 и +15; за 12 часов — вдвое больше. Ноль часов — прочерк.
+    assert "+25" in result["moneyPerDay"] and "+15" in result["moneyPerDay"]
+    assert "+100" in result["moneyHalfDay"] and "+60" in result["moneyHalfDay"]
+    assert "₽/день" in result["moneyNoSpan"] and "+25" not in result["moneyNoSpan"]
+    assert "−15" in result["moneyLossDay"]
+    assert "+33" in result["moneyRoundDay"]
+    assert "+40" in result["roundPerDay"] and "₽/день" in result["roundPerDay"]
     assert "—" in result["moneyZero"] and "960" not in result["moneyZero"]
     assert "заработано" in result["moneyEarned"]
     flat_round = result["roundText"].replace("\xa0", "").replace("\u202f", "").replace(" ", "")
