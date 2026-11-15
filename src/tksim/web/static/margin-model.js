@@ -55,6 +55,12 @@
     return Math.min(9.0, awayTrips * perTrip);
   }
 
+  /** Хвост цепочки для второго плеча: выгрузка первого, не город его погрузки.
+   *  Рейс с выгрузкой дома обрывает хвост. Порожний подгон домой его не обрывает. */
+  function secondLegAwayTrips(unload, home, awayBefore) {
+    return unload === home ? 0 : awayBefore + 1;
+  }
+
   function carrierMargin({ direction, idleHours, awayTrips, idleDiscount = 1.0, chainSurcharge = 3.0 }) {
     const raw = direction - idleRelief(idleHours, idleDiscount) + chainMargin(awayTrips, chainSurcharge);
     return Math.min(30.0, Math.max(0.0, raw));
@@ -412,6 +418,7 @@
     directionMargin,
     idleRelief,
     chainMargin,
+    secondLegAwayTrips,
     carrierMargin,
     passesMargin,
     minimumRate,
