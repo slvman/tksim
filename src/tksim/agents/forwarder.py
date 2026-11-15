@@ -179,13 +179,21 @@ class ForwarderAgent:
         return True
 
     def _on_round_ask(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
-        """В силе ли груз и какая ставка уже названа. Запрос цены новую сумму не получает."""
+        """В силе ли груз и какая ставка уже названа. Запрос цены новую сумму не получает.
+
+        ТК, которая ищет обратный груз (``seek: return``), спрашивает о самом грузе, а не о прежнем
+        запросе: груз в силе, пока он ищет машину, даже если тот запрос уже снят. Ставку по снятому
+        запросу экспедитор не повторяет, а заново спрашивает ставку ТК: её прежняя ставка считалась
+        с другой подачей.
+        """
         offer = self.world.offers.get(str(envelope.get("offer_id") or ""))
         cargo = None if offer is None else self.world.cargos.get(offer.cargo_id)
+        seeking = envelope.get("seek") == "return"
+        withdrawn = offer is not None and offer.state in {"released", "confirmed"}
         valid = (
             offer is not None
             and offer.forwarder_id == forwarder_id
-            and offer.state not in {"released", "confirmed"}
+            and (seeking or not withdrawn)
             and cargo is not None
             and cargo.state in {"new", "searching"}
             and cargo.cargo_id not in self.world.deals
@@ -193,7 +201,7 @@ class ForwarderAgent:
         if offer is None or not self.world._conversation_open(offer.conversation_id):
             return False
         # Запрос цены ставки не содержит. Ноль из offer.rate_rub здесь не ставка.
-        named = None if not valid or offer.ask_price else float(offer.rate_rub)
+        named = None if not valid or offer.ask_price or withdrawn else float(offer.rate_rub)
         cargo_id = str(envelope.get("cargo_id") or offer.cargo_id)
         fields: dict[str, Any] = {
             "round_id": envelope.get("round_id"),
@@ -216,6 +224,43 @@ class ForwarderAgent:
             text=render(text, answer),
             envelope=answer,
         )
+        if seeking and not (valid and cargo is not None and self._ask_price_again(forwarder_id, offer, cargo)):
+            # Продолжать нечем. Диалог, который ТК открыла этим вопросом, слот не занимает.
+            if envelope.get("reopened") is True and offer.state not in {"sent"} | LIVE_STATES:
+                self.world.bus.close(offer.conversation_id or "")
+        return True
+
+    def _ask_price_again(self, forwarder_id: str, asked: Offer, cargo: Cargo) -> bool:
+        """ТК ищет обратный груз: экспедитор заново спрашивает её ставку по этому грузу.
+
+        Запрос цены в переговорах один, но прежняя ставка ТК считалась с другой подачей машины,
+        и из-за неё ТК могла выпасть из раундов. Новая ставка заменяет прежнюю, дальше обычные
+        правила: приемлема — опрос ровно по ней, выше потолка — максимум или закрытый диалог.
+        Запрос не уходит, если переговоров по грузу нет, диалоги уже не открываются, ТК стоит
+        в очереди раунда, по ней идёт живой опрос или она отказывала «не успеть к погрузке».
+        """
+        negotiation = self.world.negotiations.get(cargo.cargo_id)
+        if negotiation is None or negotiation.forwarder_id != forwarder_id or not negotiation.price_asked:
+            return False
+        if not self.world._dialogs_allowed():
+            return False
+        carrier_id = asked.carrier_id
+        if carrier_id in negotiation.queue:
+            return False
+        current_id = negotiation.offered.get(carrier_id)
+        current = None if current_id is None else self.world.offers.get(current_id)
+        if current_id is not None and (current is None or current.state in {"sent"} | LIVE_STATES):
+            return False
+        self._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
+        if negotiation.offered.get(carrier_id) == current_id:
+            return False
+        if current is not None and current.ask_price and current.state == "quoted":
+            current.state = "released"
+            self.world._offer_epoch += 1
+        # Новая ставка ТК получает свой ответ, даже если на прежнюю в этом раунде уже отвечали.
+        negotiation.countered.discard(carrier_id)
+        negotiation.awaiting_counter.discard(carrier_id)
+        negotiation.reask_at = self.world.engine.clock.now
         return True
 
     def announce_closed(self, offer: Offer, plan: TripPlan) -> None:
@@ -277,6 +322,14 @@ class ForwarderAgent:
         их закроет конец дня.
         """
         now = self.world.engine.clock.now
+        if negotiation.reask_at is not None:
+            # ТК, которая ищет обратный груз, только что получила новый запрос цены. Её ставка придёт
+            # в этом же проходе шины: новый раунд и ответ на прежнюю ставку её не опережают.
+            if negotiation.reask_at == now and any(
+                offer_id not in self.world.offers for offer_id in negotiation.offered.values()
+            ):
+                return False
+            negotiation.reask_at = None
         if negotiation.next_round_at is not None:
             if now < negotiation.next_round_at:
                 if not self._send_counters(forwarder_id, cargo, negotiation):

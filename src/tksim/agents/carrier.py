@@ -50,6 +50,9 @@ from tksim.world.engine import Binding, TruckRuntime
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
 
+# Сколько экспедиторов ТК спрашивает об обратном грузе на один назначенный рейс.
+RETURN_ASK_LIMIT = 3
+
 
 @dataclass(frozen=True, slots=True)
 class RememberedOffer:
@@ -194,6 +197,12 @@ class CarrierAgent:
         self._pair_context: dict[str, tuple[object, ...]] = {}
         # Один проход «круг этого тика» на предложение: схема читает его и до опроса, и в цепочке.
         self._same_tick_cache: dict[str, _RoundInquiry | None] = {}
+        # (ТК, груз): схема решила искать обратный груз. Вопросы уходят, когда рейс назначен.
+        self._return_wanted: set[tuple[str, str]] = set()
+        # (ТК, груз): рейс назначен, вопросы об обратном грузе уйдут в ближайший ход этой ТК.
+        self._return_due: list[tuple[str, str]] = []
+        # (ТК, груз рейса, запомненный груз): об этом грузе после этого рейса уже спрашивали.
+        self._return_asked: set[tuple[str, str, str]] = set()
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -276,25 +285,32 @@ class CarrierAgent:
         partner_id = self.dependent_pair_cargo(carrier_id, cargo, price, plan, negotiate=negotiate)
         booking = Booking(plan, kind, customer, rate, offer_id, partner_id)
         if partner_id is None or partner_id in self.world.deals:
-            return self.world._try_commit(
+            reason = self.world._try_commit(
                 plan, kind=kind, customer=customer, rate=rate,
                 offer_id=offer_id, pair_cargo_id=partner_id,
             )
+            if reason is None:
+                self._trip_booked(carrier_id, cargo, plan, round_trip=partner_id is not None)
+            return reason
         partner = self.world.cargos[partner_id]
         if partner.shared or partner.owner_company_id != carrier_id:
             return "low_rate"
         second = self._second_plan(truck, plan, partner)
         if second is None:
             return "late"
-        return self.world._try_commit_many([
+        reason = self.world._try_commit_many([
             booking, Booking(second, "own_fleet", carrier_id, None, None, cargo.cargo_id),
         ])
+        if reason is None:
+            self._trip_booked(carrier_id, cargo, plan, round_trip=True)
+        return reason
 
     def _carriers(self) -> bool:
         changed = False
         for company in self.world._carriers_companies():
             changed |= self._read_inbox(company.company_id)
             changed |= self._resolve_stalls(company.company_id)
+            changed |= self._seek_return_cargo(company.company_id)
         return changed
 
     def _read_inbox(self, carrier_id: str) -> bool:
@@ -509,6 +525,9 @@ class CarrierAgent:
                 if parked is not None:
                     return parked
                 node = algorithm.follow(node, "next")
+            elif node.type == "seek_return":
+                self._want_return(flow.offer.carrier_id, flow.cargo)
+                node = algorithm.follow(node, "next")
             else:
                 return self._finish(flow, algorithm, node)
         # Оборванная цепочка: молчать нельзя, экспедитор ждёт ответа.
@@ -549,6 +568,8 @@ class CarrierAgent:
         if kind == "same_tick_round":
             flow.same_tick = self._same_tick_inquiry(offer)
             return flow.same_tick is not None
+        if kind == "exit_pays":
+            return self._exit_pays(carrier_id, flow.cargo)
         if kind == "covers_margin":
             plan = self._flow_candidate(flow)
             if plan is None:
@@ -635,6 +656,140 @@ class CarrierAgent:
                 self._confirm_carriage(offer, plan)
             return True
         raise ValueError(f"unknown outcome block: {kind}")
+
+    def _exit_pays(self, carrier_id: str, cargo: Cargo) -> bool:
+        """Из города выгрузки машина уедет не в убыток: средние ставки ATI оттуда не ниже себестоимости.
+
+        Оценить нечем (средних из города нет) — «да»: сказать, что ставки ниже себестоимости, нельзя.
+        """
+        outlook = self.world._exit_outlook(carrier_id, cargo.dest)
+        return outlook is None or not outlook.below_cost
+
+    def _want_return(self, carrier_id: str, cargo: Cargo) -> None:
+        """Блок «Искать обратный груз»: ТК решила искать. Вопросы уходят, когда рейс назначен.
+
+        До брони рейса ещё нет: общий лот может достаться другой ТК, экспедитор может снять груз.
+        И ставку на обратный груз ТК назовёт уже с учётом взятого рейса.
+        """
+        self._return_wanted.add((carrier_id, cargo.cargo_id))
+
+    def _trip_booked(self, carrier_id: str, cargo: Cargo, plan: TripPlan, *, round_trip: bool) -> None:
+        """Рейс назначен. Схема решила искать обратный груз и рейс не в круге — вопросы экспедиторам.
+
+        Сами вопросы уходят в ближайший ход этой ТК: бронь ставит и экспедитор, разбирая
+        подтверждение, а письмо, отправленное посреди его хода, он в этом проходе уже не прочтёт.
+        """
+        key = (carrier_id, cargo.cargo_id)
+        wanted = key in self._return_wanted
+        # Груз, который уже забрали или сняли, обратного груза не ждёт.
+        self._return_wanted = {
+            item
+            for item in self._return_wanted
+            if item != key and self._cargo_free(self.world.cargos.get(item[1]), self.world.deals)
+        }
+        if wanted and not round_trip and key not in self._return_due:
+            self._return_due.append(key)
+
+    def _seek_return_cargo(self, carrier_id: str) -> bool:
+        """Ход ТК: по назначенным рейсам, где схема решила искать обратный груз, уходят вопросы.
+
+        Пока новые диалоги не открываются (конец дня), поиск ждёт следующего хода.
+        """
+        mine = [key for key in self._return_due if key[0] == carrier_id]
+        if not mine or not self.world._dialogs_allowed():
+            return False
+        self._return_due = [key for key in self._return_due if key[0] != carrier_id]
+        sent = 0
+        for _carrier, cargo_id in mine:
+            cargo = self.world.cargos.get(cargo_id)
+            deal = self.world.deals.get(cargo_id)
+            plan = self.world.plans.get(cargo_id)
+            if cargo is None or deal is None or plan is None:
+                continue
+            if deal.carrier_id != carrier_id or deal.pair_cargo_id is not None:
+                # Рейс за это время взят в круг: второе плечо уже есть.
+                continue
+            sent += self._ask_return_cargo(carrier_id, cargo, plan)
+        return sent > 0
+
+    def _ask_return_cargo(self, carrier_id: str, cargo: Cargo, plan: TripPlan) -> int:
+        """Спросить экспедиторов запомненных грузов из города выгрузки, которые машина успевает взять следом.
+
+        Обратный груз грузится там же, где машина выгружается: порожнего пробега к нему нет.
+        Груз из другого города машину из этого города не вывозит, а подгон к нему ставку только
+        поднимает. Свой груз и общий лот на доске ТК берёт сама. Груз, по которому у ТК идёт
+        живой опрос, уже в торге. После отказа «не успеть к погрузке» экспедитор эту ТК по грузу
+        не опрашивает. Сначала груз, который ждёт дольше: его цена по лестнице выше.
+        Возвращает число отправленных вопросов.
+        """
+        truck = self.world.engine.trucks.get(plan.truck_id)
+        if truck is None:
+            return 0
+        found: list[tuple[tuple[datetime, str], Offer]] = []
+        for cargo_id, remembered in self.memory.get(carrier_id, {}).items():
+            if cargo_id == cargo.cargo_id or (carrier_id, cargo.cargo_id, cargo_id) in self._return_asked:
+                continue
+            partner = self.world.cargos.get(cargo_id)
+            if not self._cargo_free(partner, self.world.deals) or self._seen_directly(carrier_id, partner):
+                continue
+            if partner.origin != cargo.dest:
+                continue
+            offer = self.world.offers.get(remembered.offer_id)
+            if offer is None or offer.state in {"sent"} | LIVE_STATES:
+                continue
+            if offer.state == "declined" and offer.reason == "late":
+                continue
+            follow = plan_trip(self.world.engine, truck, partner)
+            if follow is None or follow.origin_city != plan.dest_city or follow.depart_at < plan.unload_end:
+                continue
+            found.append(((partner.created_at, cargo_id), offer))
+        found.sort(key=lambda item: item[0])
+        sent = 0
+        for (_created, cargo_id), offer in found:
+            if sent >= RETURN_ASK_LIMIT:
+                break
+            if self._send_return_ask(carrier_id, cargo, offer):
+                self._return_asked.add((carrier_id, cargo.cargo_id, cargo_id))
+                sent += 1
+        return sent
+
+    def _send_return_ask(self, carrier_id: str, cargo: Cargo, offer: Offer) -> bool:
+        """«Ищу обратный груз после выгрузки в … Груз ещё в силе? Какая ставка?» — в диалог запомненного груза."""
+        reopened = not self.world._conversation_open(offer.conversation_id)
+        conversation_id = self._reopen(offer)
+        if conversation_id is None:
+            return False
+        envelope: dict[str, Any] = {
+            "run": self.world.engine.run_id,
+            "type": "round_ask",
+            "round_id": f"return:{carrier_id}:{cargo.cargo_id}:{offer.cargo_id}",
+            "offer_id": offer.offer_id,
+            "cargo_id": offer.cargo_id,
+            "with_cargo_id": cargo.cargo_id,
+            "seek": "return",
+            "exit_city": cargo.dest,
+            # Диалог открыла ТК своим вопросом: если продолжать нечем, экспедитор его закроет.
+            "reopened": reopened,
+        }
+        outlook = self.world._exit_outlook(carrier_id, cargo.dest)
+        if outlook is not None:
+            envelope["exit_rate_rub"] = outlook.rate_rub
+            envelope["exit_cost_rub"] = outlook.cost_rub
+            envelope["exit_profit_rub"] = outlook.profit_rub
+        try:
+            city = self.world.engine.scenario.city(cargo.dest)
+            place = f"в {city.name_in}" if city.name_in else f"({city.name})"
+        except KeyError:
+            place = f"({cargo.dest})"
+        text = f"Ищу обратный груз после выгрузки {place}. Груз {offer.cargo_id} ещё в силе? Какая ставка?"
+        self.world._post_message(
+            conversation_id=conversation_id,
+            sender=carrier_id,
+            recipient=offer.forwarder_id,
+            text=render(text, envelope),
+            envelope=envelope,
+        )
+        return True
 
     @staticmethod
     def _names_counter(algorithm: Algorithm, decline: Node, reason: str) -> bool:
@@ -1906,6 +2061,10 @@ class CarrierAgent:
                     flow.carrier_id, except_cargo=None if flow.cargo is None else flow.cargo.cargo_id
                 )
                 node = algorithm.follow(node, "next")
+            elif kind == "seek_return":
+                if flow.cargo is not None:
+                    self._want_return(flow.carrier_id, flow.cargo)
+                node = algorithm.follow(node, "next")
             else:
                 if kind == "own_trip":
                     flow.carry = True
@@ -1926,6 +2085,8 @@ class CarrierAgent:
             done = step(carrier_id, cargo, rate, kind="own_fleet", customer=carrier_id, offer_id=None)
             flow.changed |= done
             return done
+        if kind == "exit_pays":
+            return self._exit_pays(carrier_id, cast(Cargo, flow.cargo))
         inquiry = cast(_RoundInquiry, flow.inquiry)
         if kind == "leg_valid":
             return flow.valid
@@ -2051,6 +2212,13 @@ class CarrierAgent:
                 if inquiry is not None:
                     return inquiry if inquiry.memory_offer_id == offer.offer_id else None
                 node = algorithm.follow(node, "no")
+                continue
+            if kind == "exit_pays":
+                node = algorithm.follow(node, "yes" if self._exit_pays(carrier_id, cargo) else "no")
+                continue
+            if kind == "seek_return":
+                self._want_return(carrier_id, cargo)
+                node = algorithm.follow(node, "next")
                 continue
             if kind != "own_trip":
                 return None

@@ -15,7 +15,7 @@ from typing import Any
 from tksim.agents.carrier import CarrierAgent
 from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_scheme
 from tksim.agents.forwarder import ForwarderAgent
-from tksim.agents.rules import deadline_seconds
+from tksim.agents.rules import ExitOutlook, deadline_seconds, exit_outlook
 from tksim.algorithm import Algorithm
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
@@ -124,6 +124,8 @@ class WorldSim:
         self._schedule_stamp: tuple[object, ...] | None = None
         # Живые ставки опросов. Круг читает их пачкой; номер растёт при смене опроса.
         self._offer_epoch = 0
+        # Направления выезда из города: (город, вес потока грузов, средняя ATI). За прогон не меняются.
+        self._exit_lanes: dict[str, tuple[tuple[str, int, float], ...]] = {}
         # Утро ещё не кончилось: постоянные расходы этого дня спишутся в его конце.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -1095,6 +1097,42 @@ class WorldSim:
         if empty is None:
             return None
         return loaded + empty
+
+    def _exit_outlook(self, carrier_id: str, city: str) -> ExitOutlook | None:
+        """По какой ставке и с каким доходом машина этой ТК уедет из города, по средним ставкам ATI.
+
+        Направления — из этого города в остальные города сценария. Ставка направления — средняя ATI,
+        себестоимость — гружёные ₽/км этой ТК × километры сценария: машина уже стоит в городе,
+        порожнего подгона нет. Вес направления — число грузов по месячной статистике, той же,
+        по которой генератор выбирает направление груза. Направление без средней ATI в оценку
+        не входит. None — оценить нечем: средних из города нет или у компании нет ₽/км.
+        """
+        per_km = self._company(carrier_id).cost_rub_per_km
+        if per_km is None:
+            return None
+        lanes = self._exit_lanes.get(city)
+        if lanes is None:
+            scenario = self.engine.scenario
+            origin = scenario.city(city)
+            found: list[tuple[str, int, float]] = []
+            for dest in scenario.cities:
+                if dest.sim_code == city:
+                    continue
+                average = self.provider.quote(
+                    from_city_id=origin.city_id,
+                    to_city_id=dest.city_id,
+                    body_type="tent",
+                    weight_t=scenario.cargo.weight_t,
+                ).usable_average()
+                if average is None:
+                    continue
+                found.append((dest.sim_code, self.generator.directions.weight(city, dest.sim_code), float(average)))
+            lanes = tuple(found)
+            self._exit_lanes[city] = lanes
+        scenario = self.engine.scenario
+        return exit_outlook(
+            [(float(weight), average, float(rubles(per_km * scenario.lane(city, dest).km))) for dest, weight, average in lanes]
+        )
 
     def _empty_km(self, origin: str, dest: str) -> int:
         if origin == dest:

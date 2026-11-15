@@ -753,8 +753,9 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    # Десять блоков запроса ставки и тринадцать — диалога, который начинает ТК.
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 13 == len(upgraded["nodes"])
+    # Десять блоков запроса ставки и пятнадцать — диалога, который начинает ТК:
+    # перед «Везти своей машиной» в нём стоят выезд из города выгрузки и поиск обратного груза.
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 15 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
@@ -854,7 +855,10 @@ def test_builtin_scheme_draws_the_chains_the_carrier_starts() -> None:
     assert step(own.node_id, "next") == "close_known_pair"
     assert step("own_known", "yes") == "done" and step("own_known", "no") == "propose_known"
     assert step("own_solos", "next") == "ask_leg"
-    assert step("own_ask", "yes") == "await_answer" and step("own_ask", "no") == "own_trip"
+    # Прежде чем везти одним рейсом — выезд из города выгрузки; ставки ниже себестоимости — искать обратный груз.
+    assert step("own_ask", "yes") == "await_answer" and step("own_ask", "no") == "exit_pays"
+    assert step("own_exit", "yes") == "own_trip" and step("own_exit", "no") == "seek_return"
+    assert step("own_seek", "next") == "own_trip"
     assert step(answer.node_id, "next") == "leg_valid"
     assert step("answer_valid", "yes") == "close_pair" and step("answer_valid", "no") == "done"
     assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "propose_solo"
@@ -982,7 +986,7 @@ def test_version_five_keeps_a_removed_counter() -> None:
 
 
 def test_version_five_at_the_node_cap_still_opens() -> None:
-    """120 блоков и три входа: шесть блоков миграции не делают файл нечитаемым."""
+    """120 блоков и три входа: шесть блоков проверки груза и два блока выезда не делают файл нечитаемым."""
     nodes: list[dict[str, Any]] = [
         {"id": "start", "type": "start", "x": 0, "y": 0},
         {"id": "stop", "type": "decline", "x": 0, "y": 160, "params": {"reason": "no_truck"}},
@@ -1004,7 +1008,7 @@ def test_version_five_at_the_node_cap_still_opens() -> None:
     document = {"version": 5, "nodes": nodes, "edges": edges}
     parse_algorithm(document)
     upgraded = upgrade_document(document)
-    assert len(upgraded["nodes"]) == MAX_NODES + 6
+    assert len(upgraded["nodes"]) == MAX_NODES + 8
     parse_algorithm(upgraded)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from tksim.money import rubles
 
@@ -297,6 +298,48 @@ def minimum_second_leg_rate(
     while candidate > 0 and ok(candidate - 1):
         candidate -= 1
     return candidate
+
+
+@dataclass(frozen=True, slots=True)
+class ExitOutlook:
+    """Выезд из города по средним ставкам ATI: по какой ставке и с каким доходом машина оттуда уедет.
+
+    ``rate_rub`` — средняя ставка рейса из города, ``cost_rub`` — себестоимость гружёного плеча
+    этой ТК на тех же направлениях, обе взвешены одинаково. Доход — их разность.
+    """
+
+    rate_rub: int
+    cost_rub: int
+    lanes: int
+
+    @property
+    def profit_rub(self) -> int:
+        return self.rate_rub - self.cost_rub
+
+    @property
+    def below_cost(self) -> bool:
+        """Ставки из города ниже себестоимости. Ровно себестоимость — ещё нет."""
+        return self.rate_rub < self.cost_rub
+
+
+def exit_outlook(lanes: Sequence[tuple[float, float, float]]) -> ExitOutlook | None:
+    """Оценка выезда по направлениям из города: (вес, средняя ставка ATI, себестоимость плеча).
+
+    Вес — сколько грузов идёт по направлению: частое направление значит больше редкого.
+    Направление без веса в оценку не входит. Если веса нет ни у одного, все считаются поровну.
+    Направлений нет — оценки нет: сказать, что ставки ниже себестоимости, нечем.
+    """
+    rows = [(weight, rate, cost) for weight, rate, cost in lanes if weight > 0]
+    if not rows:
+        rows = [(1.0, rate, cost) for _weight, rate, cost in lanes]
+    total = sum(weight for weight, _rate, _cost in rows)
+    if not rows or total <= 0:
+        return None
+    return ExitOutlook(
+        rate_rub=rubles(sum(weight * rate for weight, rate, _cost in rows) / total),
+        cost_rub=rubles(sum(weight * cost for weight, _rate, cost in rows) / total),
+        lanes=len(rows),
+    )
 
 
 def minimum_rate(cost: float, margin: float) -> int:

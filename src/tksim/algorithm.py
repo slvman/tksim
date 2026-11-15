@@ -11,6 +11,11 @@
 груз уже забрали или сняли: отказ «нет машины», диалог закрыт. «Да» — прежняя цепочка.
 Окно сбора и пауза ради выгодного диалога стоят дальше и только на «да».
 
+Прежде чем согласиться на прямой рейс, ТК смотрит, как машина уедет из города выгрузки:
+проверка «Выезд из города выгрузки окупается?» стоит перед «Подтвердить рейс» и перед
+«Везти своей машиной». «Нет» — средние ставки ATI оттуда ниже себестоимости: блок
+«Искать обратный груз» — как только рейс назначен, ТК пишет экспедиторам запомненных грузов.
+
 Два входа — диалог, который начинает сама ТК:
 
 - «У ТК свой груз или общий лот» — груз ждёт машину; ТК может собрать его в круг с чужим грузом,
@@ -51,11 +56,15 @@ from typing import Any, cast
 #     Файл версии 1–5 получает ветку при чтении. «Да» ведёт туда, куда раньше вёл вход.
 # 7 — перед «Второе плечо круга закрыто?» стоит «Второе плечо растит прибыль?».
 #     Процент — настройка ТК, не число блока. Файл версии 1–6 получает проверку при чтении.
-VERSION = 7
+# 8 — перед «Подтвердить рейс» (кроме рейса круга) и перед «Везти своей машиной» стоит
+#     «Выезд из города выгрузки окупается?». «Нет» — блок «Искать обратный груз», за ним прежний
+#     исход. Файл версии 1–7 получает эти блоки при чтении.
+VERSION = 8
 MAX_NODES = 120
 # «Груз ещё свободен?»: до двух блоков на каждый из трёх входов.
 # «Второе плечо растит прибыль?»: до двух блоков на каждый уже лежащий блок
 # (проверка и отказ, если у закрытия не подключён выход «нет»).
+# Выезд из города выгрузки: два блока на каждый «Подтвердить рейс» и «Везти своей машиной».
 # Файл, который уже умещался в MAX_NODES, после этого должен открываться.
 _LOAD_HEADROOM = 2 * MAX_NODES + 6
 # id блока входит в ключ числа, которым дневной агент называет его в ответе.
@@ -318,6 +327,37 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "Свой груз или общий лот уже держит эту ставку: оба рейса бронируются сразу. Отказа "
         "«низкая ставка», вопроса «ещё в силе?» и повтора той же ставки нет.",
         stages=(ARRIVAL,),
+    ),
+    BlockType(
+        "exit_pays",
+        "Выезд из города выгрузки окупается?",
+        "check",
+        "Прежде чем согласиться на прямой рейс, ТК смотрит средние ставки ATI из города выгрузки "
+        "этого груза: по какой ставке и с каким доходом машина оттуда уедет. Ставка выезда — "
+        "средняя ATI по направлениям из города; частое направление весит больше: вес — число "
+        "грузов по месячной статистике. Себестоимость — гружёные ₽/км этой ТК × километры тех же "
+        "направлений. Доход — ставка минус себестоимость. «Да» — ставка выезда не ниже "
+        "себестоимости или средних ATI из города нет. «Нет» — ставки ниже себестоимости: без "
+        "обратного груза машина там зависнет.",
+        ports=_YES_NO,
+        stages=(*_ANY_STAGE, OWN),
+    ),
+    BlockType(
+        "seek_return",
+        "Искать обратный груз",
+        "action",
+        "ТК решает сразу искать обратный груз для круга, чтобы машина не зависла в городе выгрузки. "
+        "Как только этот рейс назначен, ТК пишет первой экспедиторам грузов из памяти с погрузкой "
+        "в городе выгрузки, которых сама прямо не видит и которые та же машина успевает взять "
+        "следом: «Ищу обратный груз после выгрузки в … Груз ещё в силе? Какая ставка?». Сначала "
+        "груз, который ждёт дольше, не больше трёх вопросов на рейс. Груз, по которому у ТК уже идёт "
+        "живой опрос или был отказ «не успеть к погрузке», не спрашивается. Экспедитор отвечает и заново "
+        "спрашивает ставку: ТК называет её уже с учётом взятого рейса — меньшую из прямой и круга. "
+        "Дальше обычный торг; правила круга прежние. Рейс не назначен или взят в круг — вопросов "
+        "нет. Свой груз и общий лот из города выгрузки ТК берёт сама, без вопроса. Решение идёт "
+        "дальше по выходу блока.",
+        ports=_NEXT,
+        stages=(DEAL, OWN),
     ),
     BlockType(
         "covers_margin",
@@ -1469,7 +1509,11 @@ def _initiative_branches(left: int, top: int) -> tuple[list[dict[str, Any]], lis
         _node("own_solos", "propose_known", left, top + 240),
         _node("own_ask", "ask_leg", left, top + 360, flip=True),
         _node("own_wait", "await_answer", side, top + 360),
-        _node("own_trip", "own_trip", left, top + 480),
+        # Прежде чем везти одним рейсом: как машина уедет из города выгрузки по средним ATI.
+        _node("own_exit", "exit_pays", left, top + 480),
+        # Ставки оттуда ниже себестоимости: сразу искать обратный груз, чтобы машина там не зависла.
+        _node("own_seek", "seek_return", side, top + 480),
+        _node("own_trip", "own_trip", left, top + 600),
         # Экспедитор ответил на вопрос ТК.
         _node("answer", "leg_answer", back, top),
         _node("answer_valid", "leg_valid", back, top + 120),
@@ -1484,7 +1528,10 @@ def _initiative_branches(left: int, top: int) -> tuple[list[dict[str, Any]], lis
         ("own_known", "no", "own_solos"),
         ("own_solos", "next", "own_ask"),
         ("own_ask", "yes", "own_wait"),
-        ("own_ask", "no", "own_trip"),
+        ("own_ask", "no", "own_exit"),
+        ("own_exit", "yes", "own_trip"),
+        ("own_exit", "no", "own_seek"),
+        ("own_seek", "next", "own_trip"),
         ("answer", "next", "answer_valid"),
         ("answer_valid", "yes", "answer_pair"),
         ("answer_valid", "no", "answer_gone"),
@@ -1578,10 +1625,12 @@ def upgrade_document(payload: Any) -> Any:
     после каждого входа экспедитора проверка «Груз ещё свободен?»: «нет» — отказ «нет машины»,
     «да» — прежнее продолжение входа. Версии 1–6 — перед «Второе плечо круга закрыто?» проверка
     «Второе плечо растит прибыль?»: «да» закрывает плечо, «нет» ведёт туда, куда раньше вёл отказ
-    закрытия. Процент в блок не пишется: это настройка ТК. Встречная за отказом возвращается только
-    файлам версии 1–2: файл версии 5, где её сняли, при чтении получает проверку груза и прибавку,
-    не встречную. Документ нынешней версии не меняется: если входа, встречной или этой проверки
-    в нём нет, их убрали намеренно.
+    закрытия. Процент в блок не пишется: это настройка ТК. Версии 1–7 — перед «Подтвердить рейс»
+    (кроме рейса круга) и перед «Везти своей машиной» проверка «Выезд из города выгрузки
+    окупается?»: «да» — прежний исход, «нет» — «Искать обратный груз» и тот же исход. Встречная
+    за отказом возвращается только файлам версии 1–2: файл версии 5, где её сняли, при чтении
+    получает проверку груза, прибавку и выезд, не встречную. Документ нынешней версии не меняется:
+    если входа, встречной или этих проверок в нём нет, их убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -1634,6 +1683,8 @@ def upgrade_document(payload: Any) -> Any:
         _splice_cargo_free(all_nodes, all_edges, taken)
     if version < 7:
         _splice_round_lift(all_nodes, all_edges, taken)
+    if version < 8:
+        _splice_return_search(all_nodes, all_edges, taken)
 
     # Со версии 3 встречная — блок схемы. Снятую намеренно не возвращаем: иначе чтение файла 5
     # снова прикладывает «Готов от» к отказу, у которого выход пуст.
@@ -1766,6 +1817,82 @@ def _splice_same_tick(nodes: list[Any], edges: list[Any], taken: set[str]) -> No
         edges.append({"from": check_id, "port": "yes", "to": close_id})
 
 
+# Исходы, перед которыми ТК смотрит выезд из города выгрузки: согласие на прямой рейс.
+_DIRECT_TRIPS = ("confirm", "own_trip")
+
+
+def _splice_return_search(nodes: list[Any], edges: list[Any], taken: set[str]) -> None:
+    """Перед согласием на прямой рейс — выезд из города выгрузки и поиск обратного груза.
+
+    Согласие — «Подтвердить рейс» и «Везти своей машиной». «Да» проверки выезда ведёт к этому
+    исходу, «нет» — к блоку «Искать обратный груз» и от него к тому же исходу. Подтверждение
+    сразу за «Второе плечо круга закрыто?» — рейс круга: второе плечо у него уже есть, проверка
+    не нужна. Исход, перед которым проверка выезда или поиск уже стоят, не меняется: так цепочка
+    своего груза, которую файл версии 1–3 получил при этом же чтении, второй раз не дополняется.
+    Блоки встают справа от исхода, на первое свободное место в его ряду.
+    """
+
+    def number(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+    def occupied(x: float, y: float) -> bool:
+        return any(
+            isinstance(item, dict) and abs(number(item.get("x")) - x) < 240 and abs(number(item.get("y")) - y) < 90
+            for item in nodes
+        )
+
+    def tagged(source: str, suffix: str) -> str:
+        base = f"{source[: _ID_LIMIT - len(suffix)]}{suffix}"
+        unique, index = base, 2
+        while unique in taken:
+            extra = f"_{index}"
+            unique = f"{base[: _ID_LIMIT - len(extra)]}{extra}"
+            index += 1
+        taken.add(unique)
+        return unique
+
+    def place(x: float, y: float) -> tuple[float, float]:
+        for _ in range(MAX_NODES):
+            if not occupied(x, y):
+                return x, y
+            x += 280
+        return x, y
+
+    by_id = {item.get("id"): item for item in nodes if isinstance(item, dict)}
+    for target in [item for item in nodes if isinstance(item, dict) and item.get("type") in _DIRECT_TRIPS]:
+        target_id = target.get("id")
+        if not isinstance(target_id, str):
+            continue
+        incoming = [
+            edge
+            for edge in edges
+            if isinstance(edge, dict)
+            and edge.get("to") == target_id
+            and not (
+                by_id.get(edge.get("from"), {}).get("type") == "close_round_leg" and edge.get("port") == "yes"
+            )
+        ]
+        if not incoming:
+            continue
+        if any(by_id.get(edge.get("from"), {}).get("type") in {"exit_pays", "seek_return"} for edge in incoming):
+            continue
+        check_x, check_y = place(number(target.get("x")) + 280, number(target.get("y")))
+        check_id = tagged(target_id, "_exit")
+        check = {"id": check_id, "type": "exit_pays", "x": check_x, "y": check_y}
+        nodes.append(check)
+        by_id[check_id] = check
+        seek_x, seek_y = place(check_x + 280, check_y)
+        seek_id = tagged(target_id, "_seek")
+        seek = {"id": seek_id, "type": "seek_return", "x": seek_x, "y": seek_y}
+        nodes.append(seek)
+        by_id[seek_id] = seek
+        for edge in incoming:
+            edge["to"] = check_id
+        edges.append({"from": check_id, "port": "yes", "to": target_id})
+        edges.append({"from": check_id, "port": "no", "to": seek_id})
+        edges.append({"from": seek_id, "port": "next", "to": target_id})
+
+
 _CARGO_FREE_ENTRIES = ("price_request", "start", "proposal")
 
 
@@ -1840,7 +1967,7 @@ def default_document() -> dict[str, Any]:
     # это подпись проверки в catalog(), файл схемы её не хранит.
     ask_nodes, ask_links = _ask_branch(40 - _ASK_BRANCH_WIDTH - 120, 40)
     deal = 1500
-    own_nodes, own_links = _initiative_branches(40 - _ASK_BRANCH_WIDTH - 120, 960)
+    own_nodes, own_links = _initiative_branches(40 - _ASK_BRANCH_WIDTH - 120, 1080)
     nodes = [
         # Экспедитор запросил ставку.
         *ask_nodes,
@@ -1886,7 +2013,11 @@ def default_document() -> dict[str, Any]:
         _node("after_no", "decline", deal + 280, 640, reason=AUTO_REASON),
         _node("after_low", "is_low_rate", deal + 560, 640, flip=True),
         _node("after_from", "counter", deal + 840, 640),
-        _node("confirm", "confirm", deal, 760),
+        # Прежде чем согласиться на прямой рейс: как машина уедет из города выгрузки по средним ATI.
+        _node("deal_exit", "exit_pays", deal, 760),
+        # Ставки оттуда ниже себестоимости: сразу искать обратный груз, чтобы машина там не зависла.
+        _node("deal_seek", "seek_return", deal + 280, 760),
+        _node("confirm", "confirm", deal, 880),
         # Диалог, который начинает ТК: свой груз или общий лот и ответ экспедитора на её вопрос.
         *own_nodes,
     ]
@@ -1923,8 +2054,11 @@ def default_document() -> dict[str, Any]:
         ("recheck_no", "next", "recheck_low"),
         ("recheck_low", "yes", "recheck_from"),
         ("stall", "next", "after"),
-        ("after", "yes", "confirm"),
+        ("after", "yes", "deal_exit"),
         ("after", "no", "after_no"),
+        ("deal_exit", "yes", "confirm"),
+        ("deal_exit", "no", "deal_seek"),
+        ("deal_seek", "next", "confirm"),
         ("after_no", "next", "after_low"),
         ("after_low", "yes", "after_from"),
         *own_links,

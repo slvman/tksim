@@ -806,6 +806,12 @@ def scheme_outline(company: Company) -> str:
                 lines.append(f"- {_outcome(node)}: далее → {_outcome(after)}.")
                 queue = [after, *queue]
                 continue
+            if node.block.group == "action" and node.block.ports:
+                # Действие с выходом «далее»: решение идёт дальше, как после ожидания.
+                after = flow.follow(node, "next")
+                lines.append(f"- {_named(node)}: далее → {_outcome(after)}.")
+                queue = [after, *queue]
+                continue
             if node.block.group != "check":
                 if not seen - {node.node_id}:
                     lines.append(f"- сразу: {_outcome(node)}.")

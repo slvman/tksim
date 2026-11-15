@@ -303,13 +303,18 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
             offered.add(message.conversation_id)
         elif kind == "round_ask":
             short = "Ещё в силе? Какая ставка?"
+            if envelope.get("seek") == "return":
+                # ТК едет в город, откуда средние ставки ATI ниже себестоимости, и ищет обратный груз.
+                short = f"Ищу обратный груз. {short}"
         elif kind == "round_answer":
             rate = envelope.get("rate_rub")
-            short = (
-                f"В силе, ставка {_money(float(rate))} ₽."
-                if envelope.get("valid") and rate is not None
-                else "Уже не предлагаю."
-            )
+            if not envelope.get("valid"):
+                short = "Уже не предлагаю."
+            elif rate is None:
+                # Груз в силе, но ставку экспедитор этой ТК ещё не называл.
+                short = "В силе, ставка ещё не названа."
+            else:
+                short = f"В силе, ставка {_money(float(rate))} ₽."
         short = _journal_short(short, envelope)
         offer = sim.offers.get(envelope.get("offer_id") or "")
         detail: dict[str, Any] = {
@@ -352,6 +357,11 @@ def _merge_replies(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in rows:
         detail = row["detail"]
         conversation = detail["conversation_id"]
+        if detail["kind"] in {"round_ask", "round_answer"}:
+            # Вопрос ТК «ещё в силе?» и ответ на него идут своим ходом: запрос, который ждёт ответа,
+            # они не закрывают. Так бывает, когда экспедитор заново спросил ставку у ТК, ищущей обратный груз.
+            merged.append(row)
+            continue
         ask = asks.pop(conversation, None)
         if ask is not None:
             asked = ask["detail"]
