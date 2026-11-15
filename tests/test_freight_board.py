@@ -847,6 +847,7 @@ def test_role_margin_averages_profit_shares_and_skips_a_non_positive_sum() -> No
         {"phase": "completed", "money": [_party("carrier", 10_000, 6_000, 4_000)]},
         {"phase": "waiting", "money": [_party("carrier", 2_000, 6_000, -4_000)]},
         {"phase": "completed", "money": [_party("carrier", 1_000, 1_000, 0)]},
+        {"phase": "completed", "money": [_party("carrier", 0, 3_000, 3_000)]},
         {"phase": "completed", "money": []},
     ]
     split = _role_margin(rows)
@@ -859,8 +860,12 @@ def test_role_margin_averages_profit_shares_and_skips_a_non_positive_sum() -> No
     pooled = 100 * (1_000 + 5_000 + 0) / (2_000 + 14_000 + 4_000)
     assert via["forwarder_share_pct"] != pytest.approx(pooled)
     direct = split["direct"]
-    assert (direct["trips"], direct["completed"], direct["active"]) == (3, 2, 1)
-    assert direct["avg_profit_rub"] == pytest.approx(0)
+    assert (direct["trips"], direct["completed"], direct["active"]) == (4, 3, 1)
+    assert direct["avg_profit_rub"] == pytest.approx((4_000 - 4_000 + 0 + 3_000) / 4)
+    assert direct["rate_n"] == 3
+    assert direct["avg_profit_pct"] == pytest.approx((40 - 200 + 0) / 3)
+    pooled_pct = 100 * (4_000 - 4_000 + 0) / (10_000 + 2_000 + 1_000)
+    assert direct["avg_profit_pct"] != pytest.approx(pooled_pct)
 
     empty = _role_margin([])
     assert empty["via"]["trips"] == 0 and empty["via"]["split_n"] == 0
@@ -868,6 +873,14 @@ def test_role_margin_averages_profit_shares_and_skips_a_non_positive_sum() -> No
     assert empty["via"]["carrier_share_pct"] is None
     assert empty["direct"]["trips"] == 0
     assert empty["direct"]["avg_profit_rub"] is None
+    assert empty["direct"]["rate_n"] == 0
+    assert empty["direct"]["avg_profit_pct"] is None
+    no_rate = _role_margin(
+        [{"phase": "completed", "money": [_party("carrier", 0, 5_000, -5_000)]}]
+    )["direct"]
+    assert no_rate["trips"] == 1 and no_rate["rate_n"] == 0
+    assert no_rate["avg_profit_rub"] == -5_000
+    assert no_rate["avg_profit_pct"] is None
 
     dead = _role_margin(
         [
@@ -946,3 +959,6 @@ def test_role_margin_uses_deal_money_lines(engine: WorldEngine) -> None:
     direct = split["direct"]
     assert direct["trips"] == 1 and direct["completed"] == 0 and direct["active"] == 1
     assert direct["avg_profit_rub"] == own[0]["profit_rub"]
+    assert own[0]["revenue_rub"] > 0
+    assert direct["rate_n"] == 1
+    assert direct["avg_profit_pct"] == pytest.approx(100 * own[0]["profit_rub"] / own[0]["revenue_rub"])

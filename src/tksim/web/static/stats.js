@@ -1144,8 +1144,22 @@ function directProfitHtml(split) {
   const value = Number(direct.avg_profit_rub);
   const color = value < 0 ? "#f07167" : value > 0 ? "#55c48b" : "#5d6b7c";
   const tip = `<b>средняя прибыль ТК</b><br>${signedRubText(value)} на рейс · ${phaseNote(direct)}`;
-  const html = `<span class="cell" style="background:${color};color:#0b121a" data-tip="${esc(tip)}"><b>${signedRubText(value)}</b><span>на рейс, ₽</span></span>`;
-  return { html, note: `${phaseNote(direct)}.` };
+  let html = `<span class="cell" style="background:${color};color:#0b121a" data-tip="${esc(tip)}"><b>${signedRubText(value)}</b><span>на рейс, ₽</span></span>`;
+  let note = `${phaseNote(direct)}.`;
+  if (direct.rate_n && direct.avg_profit_pct != null) {
+    const pct = Number(direct.avg_profit_pct);
+    const pctColor = pct < 0 ? "#f07167" : pct > 0 ? "#55c48b" : "#5d6b7c";
+    const pctTip = `<b>к ставке заказчика</b><br>${marginText(pct)} · рейсов ${absNum(direct.rate_n)}<br><span class="t-mu">прибыль ТК / ставка, равный вес рейса</span>`;
+    html += `<span class="cell" style="background:${pctColor};color:#0b121a" data-tip="${esc(pctTip)}"><b>${marginText(pct)}</b><span>к ставке</span></span>`;
+    const skipped = direct.trips - direct.rate_n;
+    if (skipped > 0) {
+      note += ` Процент к ставке — по ${absNum(direct.rate_n)} ${plural(direct.rate_n, "рейсу", "рейсам", "рейсам")}. ${absNum(skipped)} ${plural(skipped, "рейс", "рейса", "рейсов")} не ${plural(skipped, "вошёл", "вошли", "вошли")}: нет ставки.`;
+    }
+  } else {
+    html += `<span class="cell is-empty" data-tip="${esc("<b>к ставке заказчика</b><br>ставку делить нельзя")}"><b>нет ставки</b><span>к ставке</span></span>`;
+    note += " Процент к ставке не посчитать: нет ставки.";
+  }
+  return { html, note };
 }
 
 function setHtml(selector, html) {
