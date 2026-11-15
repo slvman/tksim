@@ -20,3 +20,5 @@ company_settings.json
 company_settings.json.tmp
 carrier_algorithms.json
 carrier_algorithms.json.tmp
+model_switch.json
+model_switch.json.tmp

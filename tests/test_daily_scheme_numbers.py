@@ -239,6 +239,7 @@ def test_direct_tuning_change_reaches_the_scheme(scenario: Scenario) -> None:
 def _session(tmp_path: Path, script: Script, name: str = "live.sqlite") -> LiveSession:
     session = LiveSession(tmp_path / name, seed=4, algorithm_path=tmp_path / "algorithms.json")
     assert session.sim.daily_agent is not None
+    session.set_model(True)
     session.sim.daily_agent = DailyParameterAgent(script)
     script.sim = session.sim
     return session
@@ -309,6 +310,7 @@ def test_editor_opened_before_the_agent_is_told_about_the_newer_numbers(tmp_path
         algorithm_path=tmp_path / "algorithms.json",
     )
     session = app.state.session
+    session.set_model(True)
     script = Script([_json(instant__extra=3)])
     session.sim.daily_agent = DailyParameterAgent(script)
     script.sim = session.sim
