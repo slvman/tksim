@@ -118,6 +118,80 @@ def test_confirmed_fallback_secures_the_dependent_own_leg(engine):
     assert a.pair_cargo_id == b.cargo_id and b.pair_cargo_id == a.cargo_id
 
 
+def _pair_ready(engine, *, hours_ago: float | None):
+    """Запомненная ставка, с которой круг уже собирается. hours_ago — возраст опроса; None — метки нет."""
+    sim = _sim(engine)
+    cargo = _out(engine.clock.now)
+    _offer_to(sim, cargo, "remembered", "ТК1", 9_000)
+    partner = _back(engine.clock.now, owner_company_id="ТК1", visibility=("ТК1",), price_rub=14_000)
+    sim.add_cargo(partner)
+    if hours_ago is not None:
+        sim.carrier._rate_at[("ТК1", "remembered")] = engine.clock.now - timedelta(hours=hours_ago)
+    return sim
+
+
+def test_stale_inquiry_asks_the_rate_instead_of_proposing(engine):
+    sim = _pair_ready(engine, hours_ago=2)
+    asks = len(_envelopes(sim, "round_ask"))
+    deals = len(_envelopes(sim, "propose_deal"))
+    assert not sim.carrier._propose_confirmed_solo("ТК1", "remembered", 9_000)
+    assert sim.deals == {}
+    assert len(_envelopes(sim, "propose_deal")) == deals
+    sent = _envelopes(sim, "round_ask")
+    assert len(sent) == asks + 1
+    assert sent[-1]["offer_id"] == "remembered"
+    assert sent[-1]["cargo_id"] == "C-OUT"
+    # Тот же момент: второй опрос не уходит, старая цифра сделкой не становится.
+    assert not sim.carrier._propose_confirmed_solo("ТК1", "remembered", 9_000)
+    assert len(_envelopes(sim, "round_ask")) == asks + 1
+    assert sim.deals == {}
+
+
+def test_fresh_inquiry_still_proposes_the_deal(engine):
+    sim = _pair_ready(engine, hours_ago=0)
+    asks = len(_envelopes(sim, "round_ask"))
+    assert sim.carrier._propose_confirmed_solo("ТК1", "remembered", 9_000)
+    assert sim.deals
+    assert len(_envelopes(sim, "round_ask")) == asks
+
+
+def test_inquiry_at_the_threshold_is_still_fresh(engine):
+    sim = _pair_ready(engine, hours_ago=1)
+    asks = len(_envelopes(sim, "round_ask"))
+    assert sim.carrier._propose_confirmed_solo("ТК1", "remembered", 9_000)
+    assert sim.deals
+    assert len(_envelopes(sim, "round_ask")) == asks
+
+
+def test_zero_hours_asks_before_every_deal_except_this_moment(engine):
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(
+            replace(company, rate_refresh_hours=0) if company.company_id == "ТК1" else company
+            for company in engine.scenario.companies
+        ),
+    )
+    fresh = _pair_ready(engine, hours_ago=0)
+    assert fresh.carrier._propose_confirmed_solo("ТК1", "remembered", 9_000)
+    assert fresh.deals
+    stale = _pair_ready(engine, hours_ago=1 / 3600)
+    asks = len(_envelopes(stale, "round_ask"))
+    assert not stale.carrier._propose_confirmed_solo("ТК1", "remembered", 9_000)
+    assert stale.deals == {}
+    assert len(_envelopes(stale, "round_ask")) == asks + 1
+
+
+def test_stale_rate_is_not_polled_until_a_deal_is_ready(engine):
+    sim = _sim(engine)
+    cargo = _out(engine.clock.now)
+    _offer_to(sim, cargo, "remembered", "ТК1", 1)
+    sim.carrier._rate_at[("ТК1", "remembered")] = engine.clock.now - timedelta(hours=5)
+    asks = len(_envelopes(sim, "round_ask"))
+    assert not sim.carrier._propose_confirmed_solo("ТК1", "remembered", 1)
+    assert len(_envelopes(sim, "round_ask")) == asks
+    assert _envelopes(sim, "propose_deal") == []
+
+
 def test_round_check_followed_by_decline_does_not_book(engine):
     document = default_document()
     _relink(document, "leg", "yes", "leg_no")

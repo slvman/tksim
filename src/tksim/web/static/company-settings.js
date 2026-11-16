@@ -136,12 +136,14 @@ function summarizeThreshold() {
   const chain = numberAt(form, "chain_surcharge");
   const round = numberAt(form, "round_trip_margin_pct");
   const step = numberAt(form, "concession_step");
+  const refresh = numberAt(form, "rate_refresh_hours");
   setSum("#sum-threshold", [
     home != null ? ["домой ", `${number(home)} п.`] : null,
     idle != null ? ["простой ", `${number(idle)} п.`] : null,
     chain != null ? ["не домой ", `${number(chain)} п.`] : null,
     round != null ? ["круг ", `${number(round)} %`] : null,
     step != null ? ["уступка ", `${number(step)} п.`] : null,
+    refresh != null ? ["опрос ", `${number(refresh)} ч`] : null,
   ]);
 }
 

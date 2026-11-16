@@ -753,9 +753,10 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    # Десять блоков запроса ставки и пятнадцать — диалога, который начинает ТК:
-    # перед «Везти своей машиной» в нём стоят выезд из города выгрузки и поиск обратного груза.
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 15 == len(upgraded["nodes"])
+    # Десять блоков запроса ставки и семнадцать — диалога, который начинает ТК:
+    # перед «Везти своей машиной» стоят выезд и поиск обратного груза,
+    # перед сделкой одним рейсом — свежесть опроса и повторный запрос ставки.
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 17 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
@@ -861,7 +862,8 @@ def test_builtin_scheme_draws_the_chains_the_carrier_starts() -> None:
     assert step("own_seek", "next") == "own_trip"
     assert step(answer.node_id, "next") == "leg_valid"
     assert step("answer_valid", "yes") == "close_pair" and step("answer_valid", "no") == "done"
-    assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "propose_solo"
+    assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "rate_fresh"
+    assert step("answer_fresh", "yes") == "propose_solo" and step("answer_fresh", "no") == "refresh_rate"
     quote_no = algorithm.follow(algorithm.node("quote"), "no")
     assert quote_no is not None and quote_no.type == "same_tick_round"
     assert step(quote_no.node_id, "yes") == "close_same_tick"
@@ -884,6 +886,28 @@ def test_blocks_of_the_carrier_dialog_stay_on_their_stage() -> None:
     _relink(document, "start", "next", "own_ask")
     with pytest.raises(AlgorithmError, match="работает только в решении по своему грузу"):
         parse_algorithm(document)
+
+
+def test_saved_scheme_asks_again_before_a_stale_solo_deal() -> None:
+    """Файл версии 8 получает проверку перед предложением. Версия 9 без неё её не возвращает."""
+    bare = {
+        "version": 8,
+        "nodes": [
+            {"id": "answer", "type": "leg_answer", "x": 40, "y": 40},
+            {"id": "solo", "type": "propose_solo", "x": 320, "y": 40},
+        ],
+        "edges": [{"from": "answer", "port": "next", "to": "solo"}],
+    }
+    document = upgrade_document(bare)
+    fresh = next(node["id"] for node in document["nodes"] if node["type"] == "rate_fresh")
+    ask = next(node["id"] for node in document["nodes"] if node["type"] == "refresh_rate")
+    links = {(edge["from"], edge["port"]): edge["to"] for edge in document["edges"]}
+    assert links[("answer", "next")] == fresh
+    assert links[(fresh, "yes")] == "solo"
+    assert links[(fresh, "no")] == ask
+    assert upgrade_document(document) is document
+    removed = {"version": VERSION, "nodes": list(bare["nodes"]), "edges": list(bare["edges"])}
+    assert upgrade_document(removed) is removed
 
 
 def test_file_saved_before_the_carrier_dialog_gets_its_chains_once() -> None:

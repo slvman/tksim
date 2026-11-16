@@ -51,6 +51,7 @@ _CARRIER_FIELDS = (
     "cost_rub_per_km",
     "empty_cost_rub_per_km",
     "second_leg_profit_lift_pct",
+    "rate_refresh_hours",
     "fleet_size",
     *TUNING_FIELDS,
 )
@@ -84,6 +85,8 @@ class CompanyPatch:
     cost_rub_per_km: float | None
     empty_cost_rub_per_km: float | None
     second_leg_profit_lift_pct: float | None
+    # Час, после которого созревшая сделка сначала запрашивает ставку. У экспедитора нет.
+    rate_refresh_hours: float | None
     fleet_size: int | None
     # Пять чисел порога котировки. У экспедитора нет.
     tuning: CarrierTuning | None = None
@@ -118,6 +121,8 @@ class CompanyPatch:
             payload["empty_cost_rub_per_km"] = self.empty_cost_rub_per_km
         if self.second_leg_profit_lift_pct is not None:
             payload["second_leg_profit_lift_pct"] = self.second_leg_profit_lift_pct
+        if self.rate_refresh_hours is not None:
+            payload["rate_refresh_hours"] = self.rate_refresh_hours
         if self.fleet_size is not None:
             payload["fleet_size"] = self.fleet_size
         if self.tuning is not None:
@@ -159,6 +164,11 @@ def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
         cost_rub_per_km=company.cost_rub_per_km,
         empty_cost_rub_per_km=company.empty_cost_rub_per_km,
         second_leg_profit_lift_pct=company.second_leg_profit_lift_pct,
+        rate_refresh_hours=None
+        if company.kind != "carrier"
+        else 1.0
+        if company.rate_refresh_hours is None
+        else company.rate_refresh_hours,
         fleet_size=None if company.kind != "carrier" else company.fleet_size,
         tuning=None if company.kind != "carrier" else company.tuning,
     )
@@ -182,6 +192,7 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         "cost_rub_per_km" in data
         or "empty_cost_rub_per_km" in data
         or "second_leg_profit_lift_pct" in data
+        or "rate_refresh_hours" in data
         or "fleet_size" in data
     ):
         raise SettingsError("У экспедитора нет себестоимости рейса и парка")
@@ -231,6 +242,9 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         second_leg_profit_lift_pct=None
         if kind != "carrier"
         else _float(data["second_leg_profit_lift_pct"], "Прибавка второго плеча, %"),
+        rate_refresh_hours=None
+        if kind != "carrier"
+        else _float(data["rate_refresh_hours"], "Опрос перед сделкой"),
         fleet_size=None if kind != "carrier" else _int(data["fleet_size"], "Машин в парке", minimum=1),
         tuning=None if kind != "carrier" else _tuning(data),
     )
@@ -259,16 +273,19 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
         patch.cost_rub_per_km is None
         or patch.empty_cost_rub_per_km is None
         or patch.second_leg_profit_lift_pct is None
+        or patch.rate_refresh_hours is None
         or patch.fleet_size is None
         or patch.tuning is None
     ):
         raise SettingsError(
-            "У ТК нужны себестоимость гружёного и порожнего пробега, прибавка второго плеча, число машин и порог"
+            "У ТК нужны себестоимость гружёного и порожнего пробега, прибавка второго плеча, "
+            "час опроса перед сделкой, число машин и порог"
         )
     if current.kind != "carrier" and (
         patch.cost_rub_per_km is not None
         or patch.empty_cost_rub_per_km is not None
         or patch.second_leg_profit_lift_pct is not None
+        or patch.rate_refresh_hours is not None
         or patch.fleet_size is not None
         or patch.tuning is not None
     ):
@@ -315,6 +332,9 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
                 second_leg_profit_lift_pct=company.second_leg_profit_lift_pct
                 if company.kind != "carrier"
                 else patch.second_leg_profit_lift_pct,
+                rate_refresh_hours=company.rate_refresh_hours
+                if company.kind != "carrier"
+                else patch.rate_refresh_hours,
                 fleet_size=0 if company.kind != "carrier" else int(patch.fleet_size or 0),
             )
         )
@@ -371,6 +391,13 @@ def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
             payload = {
                 **cast(dict[str, Any], payload),
                 "second_leg_profit_lift_pct": company.second_leg_profit_lift_pct,
+            }
+        # Старый оверлей без часа опроса: оставить час, который у компании уже есть. Пустое поле сюда не попадает.
+        if company.kind == "carrier" and isinstance(payload, dict) and "rate_refresh_hours" not in payload:
+            hours = company.rate_refresh_hours
+            payload = {
+                **cast(dict[str, Any], payload),
+                "rate_refresh_hours": 1.0 if hours is None else hours,
             }
         # Старый оверлей без пяти чисел порога: оставить порог, который у компании уже есть.
         if company.kind == "carrier" and isinstance(payload, dict) and any(key not in payload for key in TUNING_FIELDS):
