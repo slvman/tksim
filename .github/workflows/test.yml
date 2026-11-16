@@ -2,7 +2,12 @@ name: tests
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,4 +27,4 @@ jobs:
       - name: Typecheck (mypy --strict)
         run: uv run mypy src
       - name: Tests
-        run: uv run pytest
+        run: uv run pytest -n auto --dist worksteal --durations=20 --durations-min=1

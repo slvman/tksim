@@ -73,13 +73,15 @@ uv run tksim
 Дашборд открывается на http://127.0.0.1:8000: LocalBus, зерно 4, скорость ×60. Другое зерно — `uv run tksim --seed 4`. В шапке видно источник ставок: «демо-ставки» или «снимок ATI» с датой съёма.
 
 ```bash
-uv run pytest
+uv run pytest -n auto --dist worksteal --durations=20 --durations-min=1
 uv run ruff check
 uv run mypy src
 uv build
 ```
 
-`ruff check` — линт `src` и `tests` (правила в `pyproject.toml`), `mypy src` — `--strict` на коде симулятора; обе проверки идут в CI рядом с тестами.
+`pytest` запускает тесты параллельно по числу ядер, распределяет нагрузку через `worksteal` и показывает 20 самых долгих этапов длительностью от секунды. Для последовательного прогона замените `-n auto` на `-n 0`.
+
+`ruff check` — линт `src` и `tests` (правила в `pyproject.toml`), `mypy src` — `--strict` на коде симулятора; обе проверки идут в CI рядом с тестами. CI запускается на PR и на push в `main`; новый коммит отменяет предыдущий незавершённый запуск того же PR или ветки.
 
 ## Снимок ставок ATI
 
