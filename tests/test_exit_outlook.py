@@ -4,6 +4,10 @@
 уедет из города выгрузки. Ставки оттуда ниже себестоимости — ТК сразу ищет обратный груз:
 как только рейс назначен, пишет экспедиторам запомненных грузов из этого города. Экспедитор
 называет ставку на этот момент, и если она подходит, ТК сама предлагает сделку.
+
+Надбавка за выезд (число схемы, по умолчанию 0): доля убытка выезда входит в порог и ставку
+прямого рейса в такой город, а следующий рейс за ним может быть ниже своей себестоимости
+на эту надбавку — если сам ведёт в город, откуда выезд окупается.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from test_carrier_algorithm import _envelopes, _relink, _use, _without_initiativ
 from test_phase1_sim import _cargo
 from tksim.agents.carrier import RETURN_ASK_LIMIT
 from tksim.agents.daily import scheme_outline
-from tksim.agents.rules import ExitOutlook, exit_outlook
+from tksim.agents.rules import ExitOutlook, exit_outlook, exit_surcharge_rub
 from tksim.algorithm import (
     DEFAULT_ALGORITHM,
     MAX_NODES,
@@ -367,10 +371,21 @@ def test_daily_agent_reads_the_search_step_and_what_follows(engine: WorldEngine)
 # --- Решение ТК ---
 
 
-def _world(engine: WorldEngine, document: dict[str, Any] | None = None, *, below: tuple[str, ...] = ("kzn",)):
-    """Эксп1 торгуется только с ТК1. Машины ТК1 стоят дома, в Москве."""
-    if document is not None:
-        _use(engine, "ТК1", document)
+def _world(
+    engine: WorldEngine,
+    document: dict[str, Any] | None = None,
+    *,
+    below: tuple[str, ...] = ("kzn",),
+    share: float = 0.0,
+):
+    """Эксп1 торгуется только с ТК1. Машины ТК1 стоят дома, в Москве.
+
+    ``share`` — надбавка за выезд у ТК1. По умолчанию здесь 0: поиск обратного груза
+    проверяется отдельно от неё.
+    """
+    document = default_document() if document is None else document
+    document["params"]["exit_loss_share_pct"] = share
+    _use(engine, "ТК1", document)
     sim = WorldSim(engine, _provider(engine.scenario, below=below), seed=3)
     sim._targets = lambda forwarder_id, cargo: ["ТК1"]
     return sim
@@ -618,3 +633,161 @@ def test_answer_chain_of_the_scheme_decides_whether_the_return_cargo_is_taken(en
     assert len(_seeks(sim)) == 1
     assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(BACK_RATE)} ₽.")
     assert set(sim.deals) == {"C-OWN"}
+
+
+# --- Надбавка за выезд ---
+
+# Число схемы, по умолчанию 50 %. Выезд из Казани в этих тестах: ставка 10 732 ₽ при себестоимости 13 416 ₽ — убыток 2 684 ₽.
+KAZAN_LOSS = 2_684
+# Порог прямого рейса Москва → Казань без надбавки: себестоимость 10 000 ₽ и маржа выезда из дома 12 п.
+DIRECT = 11_200
+
+
+def _share(share: float, document: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Схема, где ТК закладывает в прямой рейс эту долю убытка выезда из города выгрузки."""
+    document = default_document() if document is None else document
+    document["params"]["exit_loss_share_pct"] = share
+    return document
+
+
+def test_exit_surcharge_is_a_share_of_the_exit_loss() -> None:
+    losing = ExitOutlook(rate_rub=53_720, cost_rub=65_133, lanes=8)
+    assert exit_surcharge_rub(losing, 100) == 11_413
+    # Половина рубля — вверх.
+    assert exit_surcharge_rub(losing, 50) == 5_707
+    assert exit_surcharge_rub(losing, 0) == 0
+    # Выезд окупается или оценить его нечем — надбавки нет.
+    assert exit_surcharge_rub(ExitOutlook(rate_rub=100, cost_rub=100, lanes=1), 100) == 0
+    assert exit_surcharge_rub(None, 100) == 0
+
+
+def test_surcharge_share_is_a_scheme_number_and_starts_at_half() -> None:
+    assert DEFAULT_ALGORITHM.params.exit_loss_share_pct == 50
+    # Файл, сохранённый до этого числа, читается с тем же значением по умолчанию.
+    old = default_document()
+    del old["params"]["exit_loss_share_pct"]
+    assert parse_algorithm(old) == DEFAULT_ALGORITHM
+    # Ноль выключает надбавку, отрицательной она не бывает.
+    assert parse_algorithm(_share(0)).params.exit_loss_share_pct == 0
+    with pytest.raises(AlgorithmError, match="Надбавка за выезд"):
+        parse_algorithm(_share(-1))
+
+
+def test_builtin_scheme_charges_half_of_the_exit_loss(engine: WorldEngine) -> None:
+    """Встроенная схема без правок: в прямой рейс в Казань заложена половина убытка выезда."""
+    sim = WorldSim(engine, _provider(engine.scenario), seed=3)
+    cargo = _flat(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    detail = sim.carrier._min_rate_detail("ТК1", cargo)
+    assert detail is not None and detail["exit_rub"] == KAZAN_LOSS // 2
+    assert detail["rate_rub"] == DIRECT + KAZAN_LOSS // 2
+
+
+def test_direct_rate_into_a_losing_city_carries_the_surcharge(engine: WorldEngine) -> None:
+    """Половина убытка выезда из Казани входит в порог и в «Готов от» прямого рейса туда."""
+    sim = _world(engine, share=50)
+    outlook = sim._exit_outlook("ТК1", "kzn")
+    assert outlook is not None and outlook.profit_rub == -KAZAN_LOSS
+    surcharge = KAZAN_LOSS // 2
+    cargo = _flat(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    detail = sim.carrier._min_rate_detail("ТК1", cargo)
+    assert detail is not None
+    assert detail["rate_rub"] == DIRECT + surcharge and detail["exit_rub"] == surcharge
+    # Маржа машины считается отдельно от надбавки.
+    assert detail["margin_rub"] == 1_200 and detail["margin_pct"] == 12
+    assert sim.carrier._decide("ТК1", cargo, DIRECT + surcharge - 1)[0] == "low_rate"
+    assert sim.carrier._decide("ТК1", cargo, DIRECT + surcharge)[0] is None
+    sim._settle()
+    assert _dialog(sim, "C-EXT")[1] == ("quote", f"Готов от {_money(DIRECT + surcharge)} ₽.")
+    titles = [row["card_title"] for row in _cargo_messages(sim, "C-EXT")]
+    breakdown = f"(рейс {_money(10_000)} + маржа {_money(1_200)} (12%) + выезд {_money(surcharge)}"
+    assert any(title.endswith(breakdown) for title in titles)
+
+
+def test_rate_into_a_city_that_pays_has_no_surcharge(engine: WorldEngine) -> None:
+    sim = _world(engine, share=50, below=())
+    cargo = _flat(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    detail = sim.carrier._min_rate_detail("ТК1", cargo)
+    assert detail is not None and detail["rate_rub"] == DIRECT and "exit_rub" not in detail
+
+
+def test_own_cargo_into_a_losing_city_waits_for_the_surcharge(engine: WorldEngine) -> None:
+    """Свой груз в город, откуда выезд ниже себестоимости, едет, только когда цена покрыла и надбавку."""
+    sim = _world(engine, share=100)
+    cargo = _own_cargo(sim)
+    cargo.price_rub = float(DIRECT + KAZAN_LOSS - 1)
+    sim._settle()
+    assert sim.deals == {}
+    cargo.price_rub += 1
+    sim._settle()
+    assert sim.deals["C-OWN"].kind == "own_fleet"
+
+
+def test_next_trip_after_a_surcharged_trip_may_run_below_cost_within_it(engine: WorldEngine) -> None:
+    """За рейсом с надбавкой следующее плечо может быть ниже себестоимости на эту надбавку."""
+    sim = _world(engine, share=100, below=("kzn", "sam"))
+    trip = _own_cargo(sim)
+    trip.price_rub = float(DIRECT + KAZAN_LOSS)
+    sim._settle()
+    assert sim.deals["C-OWN"].carrier_rate_rub == DIRECT + KAZAN_LOSS
+    home = _back(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(home)
+    # Без надбавки второе плечо стоит 10 240 ₽: себестоимость 10 000 ₽ и 20 % к 1 200 ₽ прибыли первого.
+    # Надбавка первого рейса считается деньгами этого плеча: сумма двух ставок и порог круга те же.
+    floor = 10_240 - KAZAN_LOSS
+    assert floor < 10_000
+    assert sim.carrier._exit_allowance("ТК1", trip, home) == KAZAN_LOSS
+    assert sim.carrier._min_rate("ТК1", home) == floor
+    assert sim.carrier._decide("ТК1", home, floor)[0] is None
+    assert sim.carrier._decide("ТК1", home, floor - 1)[0] == "low_rate"
+    # В другой город с убыточным выездом машина за эти деньги не едет: допуска нет.
+    samara = _flat(engine.clock.now, cargo_id="C-SAM", origin="kzn", origin_city_id=80, dest="sam", dest_city_id=220)
+    sim.add_cargo(samara)
+    assert sim.carrier._exit_allowance("ТК1", trip, samara) == 0
+
+
+def test_without_the_share_the_next_trip_still_covers_its_cost(engine: WorldEngine) -> None:
+    """Доля 0: надбавки и допуска нет, второе плечо по-прежнему не ниже своей себестоимости."""
+    sim = _world(engine)
+    trip = _own_cargo(sim)
+    trip.price_rub = float(DIRECT)
+    sim._settle()
+    home = _back(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(home)
+    assert sim.carrier._exit_allowance("ТК1", trip, home) == 0
+    assert sim.carrier._min_rate("ТК1", home) == 10_240
+
+
+def test_search_skips_return_cargo_into_another_losing_city(engine: WorldEngine) -> None:
+    """Обратный груз из Казани в Самару, откуда выезд тоже ниже себестоимости, ТК не ищет."""
+    sim = _world(engine, below=("kzn", "sam"))
+    trip, plan = _booked_to_kazan(sim)
+    now = engine.clock.now
+    _remember(sim, _flat(now, cargo_id="C-SAM", origin="kzn", origin_city_id=80, dest="sam", dest_city_id=220))
+    _remember(sim, _from_kazan(now, "C-MSK"))
+    assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 1
+    assert [ask["cargo_id"] for ask in _seeks(sim)] == ["C-MSK"]
+
+
+def test_surcharge_pays_for_a_return_cargo_below_its_cost(engine: WorldEngine) -> None:
+    """Свой рейс с надбавкой, обратный груз за 9 350 ₽ при себестоимости 10 000 ₽: круг берётся."""
+    sim = _world(engine, share=100)
+    _far_return_cargo(sim, price=11_000)
+    trip = _own_cargo(sim)
+    trip.price_rub = 14_000.0
+    sim._settle()
+    assert len(_seeks(sim)) == 1
+    assert _dialog(sim, "C-BACK")[2:] == [
+        ("round_ask", "Ищу обратный груз после выгрузки в Казани. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
+        ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(9_350)} ₽."),
+        ("deal_confirm", "Подтверждаю перевозку."),
+        ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),
+    ]
+    there, back = sim.deals["C-OWN"], sim.deals["C-BACK"]
+    assert back.carrier_rate_rub == 9_350 and there.truck_id == back.truck_id
+    assert there.pair_cargo_id == "C-BACK" and back.pair_cargo_id == "C-OWN"
+    # Круг целиком по-прежнему выше порога: 14 000 + 9 350 при себестоимости 20 000 ₽.
+    assert there.carrier_rate_rub + back.carrier_rate_rub > 20_000 * 1.05

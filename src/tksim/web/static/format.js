@@ -32,6 +32,7 @@ const DETAIL_RU = {
   empty_cost_rub: "порожний, ₽",
   margin_rub: "маржа, ₽",
   margin_pct: "маржа, %",
+  exit_rub: "надбавка за выезд, ₽",
   rate_basis: "основание ставки",
   via_round: "через круг",
   city: "город",

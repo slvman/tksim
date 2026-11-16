@@ -17,6 +17,7 @@ from tksim.agents.rules import (
     carrier_margin,
     collection_minutes,
     direction_margin,
+    exit_surcharge_rub,
     leg_covers_cost,
     minimum_combined_rate,
     minimum_rate,
@@ -584,7 +585,8 @@ class CarrierAgent:
                 return False
             margin = self._negotiated_margin(carrier_id, flow.cargo, self.world.engine.trucks[plan.truck_id])
             extra = node.param("extra")
-            return passes_margin(offer.rate_rub, cost, margin + float(cast(float, extra)))
+            surcharge = self._exit_surcharge(carrier_id, flow.cargo)
+            return passes_margin(offer.rate_rub - surcharge, cost, margin + float(cast(float, extra)))
         if kind == "passes_threshold":
             return self._flow_candidate(flow) is not None
         if kind == "round_named":
@@ -670,6 +672,28 @@ class CarrierAgent:
         outlook = self.world._exit_outlook(carrier_id, cargo.dest)
         return outlook is None or not outlook.below_cost
 
+    def _exit_surcharge(self, carrier_id: str, cargo: Cargo) -> int:
+        """Надбавка за выезд к порогу и ставке прямого рейса: доля убытка выезда из города выгрузки.
+
+        Доля — число схемы ``exit_loss_share_pct``. Ноль или выезд окупается — надбавки нет.
+        """
+        share = self.world._company(carrier_id).flow.params.exit_loss_share_pct
+        if share <= 0:
+            return 0
+        return exit_surcharge_rub(self.world._exit_outlook(carrier_id, cargo.dest), share)
+
+    def _exit_allowance(self, carrier_id: str, booked: Cargo, following: Cargo) -> int:
+        """На сколько следующий рейс за уже взятым может быть ниже своей себестоимости.
+
+        Это надбавка за выезд, заложенная во взятый рейс: она оплачивает выезд из его города
+        выгрузки. Тратится только на рейс, который ведёт в город, откуда выезд окупается:
+        из одного убыточного города в другой машина за эти деньги не едет.
+        """
+        surcharge = self._exit_surcharge(carrier_id, booked)
+        if surcharge <= 0 or not self._exit_pays(carrier_id, following):
+            return 0
+        return surcharge
+
     def _want_return(self, carrier_id: str, cargo: Cargo) -> None:
         """Блок «Искать обратный груз»: ТК решила искать. Вопросы уходят, когда рейс назначен.
 
@@ -741,6 +765,9 @@ class CarrierAgent:
             if not self._cargo_free(partner, self.world.deals) or self._seen_directly(carrier_id, partner):
                 continue
             if partner.origin != cargo.dest:
+                continue
+            if not self._exit_pays(carrier_id, partner):
+                # Из одного убыточного города в другой: машина зависнет уже там.
                 continue
             offer = self.world.offers.get(remembered.offer_id)
             if offer is None or offer.state in {"sent"} | LIVE_STATES:
@@ -1051,6 +1078,8 @@ class CarrierAgent:
         """
         trucks = self.world.engine.trucks
         accepted: list[TripPlan] = []
+        # Прямой рейс в город, откуда выезд ниже себестоимости, несёт надбавку за выезд. Круг — нет.
+        surcharge = self._exit_surcharge(carrier_id, cargo)
         for plan in plans:
             cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
             if cost is None:
@@ -1060,7 +1089,7 @@ class CarrierAgent:
             margin = self._truck_margin(carrier_id, cargo, truck)
             if negotiate:
                 margin -= self.world._company(carrier_id).tuning.concession_step
-            if passes_margin(rate, cost, margin):
+            if passes_margin(rate - surcharge, cost, margin):
                 accepted.append(plan)
                 continue
             if self._round_pair(carrier_id, cargo, rate, truck, plan):
@@ -1091,7 +1120,11 @@ class CarrierAgent:
             "margin_rub",
             "via_round",
         )
-        return {key: detail[key] for key in keys}
+        public = {key: detail[key] for key in keys}
+        if detail.get("exit_rub"):
+            # Надбавка за выезд есть только у прямой ставки в город, откуда выезд ниже себестоимости.
+            public["exit_rub"] = detail["exit_rub"]
+        return public
 
     def _named_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
         """Ставка 1 — прямая перевозка ближайшей машиной. Ставка 2 — круг.
@@ -1121,7 +1154,8 @@ class CarrierAgent:
             return None
         truck = self.world.engine.trucks[plan.truck_id]
         margin = self._negotiated_margin(carrier_id, cargo, truck)
-        rate = minimum_rate(trip, margin)
+        surcharge = self._exit_surcharge(carrier_id, cargo)
+        rate = minimum_rate(trip, margin) + surcharge
         return {
             "rate_rub": int(rate),
             "min_rate_rub": int(rate),
@@ -1130,7 +1164,9 @@ class CarrierAgent:
             "empty_km": int(plan.deadhead_km),
             "empty_cost_rub": int(empty),
             "margin_pct": float(margin),
-            "margin_rub": int(rate) - int(trip),
+            # Маржа машины отдельно от надбавки за выезд: в строке журнала это два слагаемых.
+            "margin_rub": int(rate) - int(trip) - surcharge,
+            "exit_rub": surcharge,
             "via_round": False,
             "direct_rate": int(rate),
             "partner_cargo_id": None,
@@ -1289,16 +1325,23 @@ class CarrierAgent:
             if partner_cost is None or offer_cost is None or stored.loaded_km <= 0:
                 continue
             partner_rate = float(deal.carrier_rate_rub)
-            rate2 = minimum_second_leg_rate(
-                partner_rate,
-                float(offer_cost),
-                float(partner_cost),
-                threshold_pct=threshold,
-                lift_pct=lift,
+            # Надбавка за выезд из взятого рейса считается деньгами этого плеча: на неё оно
+            # может быть ниже своей себестоимости. Сумма двух ставок и порог круга те же.
+            allowance = self._exit_allowance(carrier_id, partner, cargo)
+            rate2 = max(
+                0,
+                minimum_second_leg_rate(
+                    partner_rate - allowance,
+                    float(offer_cost),
+                    float(partner_cost),
+                    threshold_pct=threshold,
+                    lift_pct=lift,
+                )
+                - allowance,
             )
             if not round_pair_allowed(
-                partner_rate,
-                float(rate2),
+                partner_rate - allowance,
+                float(rate2) + allowance,
                 float(partner_cost),
                 float(offer_cost),
                 threshold_pct=threshold,
@@ -1344,6 +1387,7 @@ class CarrierAgent:
             "empty_cost_rub": 0 if empty is None else int(empty),
             "margin_pct": float(margin),
             "margin_rub": rate2 - offer_cost,
+            "exit_rub": 0,
             "via_round": True,
             "direct_rate": direct_rate,
             "partner_cargo_id": body["partner_cargo_id"],
@@ -1762,15 +1806,23 @@ class CarrierAgent:
         booked: bool,
         threshold: float,
         lift: float,
+        allowance: float = 0.0,
     ) -> bool:
         """Порядок — ход машины. Уже взятый рейс исходящий, новый груз — обратный.
 
         Свободная машина сначала везёт новый груз: он может быть ниже себестоимости.
-        Обратное плечо поднимает прибыль круга на ``lift`` процентов.
+        Обратное плечо поднимает прибыль круга на ``lift`` процентов. ``allowance`` — надбавка
+        за выезд, заложенная во взятый рейс: она считается деньгами обратного плеча, и на неё
+        оно может быть ниже своей себестоимости. Сумма ставок и порог круга от этого не меняются.
         """
         if booked:
             return round_pair_allowed(
-                partner_rate, new_rate, partner_cost, new_cost, threshold_pct=threshold, lift_pct=lift
+                partner_rate - allowance,
+                new_rate + allowance,
+                partner_cost,
+                new_cost,
+                threshold_pct=threshold,
+                lift_pct=lift,
             )
         return round_pair_allowed(
             new_rate, partner_rate, new_cost, partner_cost, threshold_pct=threshold, lift_pct=lift
@@ -1820,8 +1872,16 @@ class CarrierAgent:
             return False
         threshold, lift = self._pair_limits(carrier_id)
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
+            allowance = self._exit_allowance(carrier_id, partner, cargo) if booked else 0
             if not self._travel_pair_allowed(
-                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold, lift=lift
+                rate,
+                cost,
+                partner_rate,
+                partner_cost,
+                booked=booked,
+                threshold=threshold,
+                lift=lift,
+                allowance=allowance,
             ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
@@ -1849,12 +1909,20 @@ class CarrierAgent:
             if negotiate
             else self._truck_margin(carrier_id, cargo, truck)
         )
-        if passes_margin(rate, cost, margin):
+        if passes_margin(rate - self._exit_surcharge(carrier_id, cargo), cost, margin):
             return None
         threshold, lift = self._pair_limits(carrier_id)
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
+            allowance = self._exit_allowance(carrier_id, partner, cargo) if booked else 0
             if not self._travel_pair_allowed(
-                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold, lift=lift
+                rate,
+                cost,
+                partner_rate,
+                partner_cost,
+                booked=booked,
+                threshold=threshold,
+                lift=lift,
+                allowance=allowance,
             ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
@@ -3142,6 +3210,7 @@ class CarrierAgent:
                 booked=booked,
                 threshold=threshold,
                 lift=lift,
+                allowance=self._exit_allowance(other.carrier_id, partner, other_cargo) if booked else 0,
             ):
                 continue
             best = max(best, other.rate_rub + partner_rate - other_cost - partner_cost)

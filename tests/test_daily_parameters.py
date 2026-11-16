@@ -68,7 +68,7 @@ SECRET = "СЕКРЕТ-ТК2-ЖУРНАЛ-77"
 OWN_TEXT = "своя ставка 1000"
 
 
-# Числа встроенной схемы: двенадцать параметров ТК и четыре числа блоков.
+# Числа встроенной схемы: тринадцать параметров ТК и четыре числа блоков.
 SCHEME_KEYS = [
     "home_direction_margin",
     "out_direction_margin",
@@ -82,6 +82,7 @@ SCHEME_KEYS = [
     "margin_max",
     "concession_step",
     "round_trip_margin_pct",
+    "exit_loss_share_pct",
     "instant__extra",
     "wait__min",
     "wait__max",
@@ -423,6 +424,7 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
             "маржа не выше",
             "шаг уступки",
             "порог пары «в круг», %",
+            "надбавка за выезд из города выгрузки, %",
             "«Покрывает маржу + запас?»: запас к марже",
             "«Ожидание»: окно от, мин",
             "«Ожидание»: окно до, мин",

@@ -126,6 +126,8 @@ class WorldSim:
         self._offer_epoch = 0
         # Направления выезда из города: (город, вес потока грузов, средняя ATI). За прогон не меняются.
         self._exit_lanes: dict[str, tuple[tuple[str, int, float], ...]] = {}
+        # Оценка выезда по ТК, городу и её ₽/км: порог ставки читает её на каждой машине.
+        self._exit_outlooks: dict[tuple[str, str, float], ExitOutlook | None] = {}
         # Утро ещё не кончилось: постоянные расходы этого дня спишутся в его конце.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -1110,6 +1112,9 @@ class WorldSim:
         per_km = self._company(carrier_id).cost_rub_per_km
         if per_km is None:
             return None
+        key = (carrier_id, city, float(per_km))
+        if key in self._exit_outlooks:
+            return self._exit_outlooks[key]
         lanes = self._exit_lanes.get(city)
         if lanes is None:
             scenario = self.engine.scenario
@@ -1130,9 +1135,11 @@ class WorldSim:
             lanes = tuple(found)
             self._exit_lanes[city] = lanes
         scenario = self.engine.scenario
-        return exit_outlook(
+        outlook = exit_outlook(
             [(float(weight), average, float(rubles(per_km * scenario.lane(city, dest).km))) for dest, weight, average in lanes]
         )
+        self._exit_outlooks[key] = outlook
+        return outlook
 
     def _empty_km(self, origin: str, dest: str) -> int:
         if origin == dest:

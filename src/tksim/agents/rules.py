@@ -342,6 +342,17 @@ def exit_outlook(lanes: Sequence[tuple[float, float, float]]) -> ExitOutlook | N
     )
 
 
+def exit_surcharge_rub(outlook: ExitOutlook | None, share_pct: float) -> int:
+    """Надбавка за выезд: доля убытка выезда из города выгрузки, целые рубли.
+
+    Убыток выезда — на сколько средняя ставка ATI из города ниже себестоимости ТК.
+    Выезд окупается, оценить его нечем или доля не больше нуля — надбавки нет.
+    """
+    if outlook is None or share_pct <= 0 or not outlook.below_cost:
+        return 0
+    return rubles(-outlook.profit_rub * share_pct / 100)
+
+
 def minimum_rate(cost: float, margin: float) -> int:
     """Наименьшая целая ставка, которая проходит порог этой маржи."""
     if cost < 0:

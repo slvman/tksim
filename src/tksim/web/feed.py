@@ -404,6 +404,7 @@ _RATE_DETAIL_KEYS = (
     "empty_cost_rub",
     "margin_pct",
     "margin_rub",
+    "exit_rub",
     "rate_basis",
     "via_round",
     "truck_id",
@@ -465,6 +466,10 @@ def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
         if empty_km > 0:
             bits.append(f"порож. {_money(envelope.get('empty_cost_rub') or 0)} ({empty_km} км)")
         bits.append(_journal_margin(envelope))
+        exit_rub = int(envelope.get("exit_rub") or 0)
+        if exit_rub > 0:
+            # Надбавка за выезд: рейс ведёт в город, откуда средние ставки ATI ниже себестоимости.
+            bits.append(f"выезд {_money(exit_rub)}")
         if envelope.get("via_round"):
             bits.append("круг")
         return " + ".join(bits)
