@@ -626,6 +626,13 @@ a.nav-link:visited {
   -webkit-text-fill-color: #e7eef4;
   text-decoration: none;
 }
+/* Текущий раздел шапки — тем же янтарным, на всех страницах. */
+a.nav-link[aria-current="page"],
+a.nav-link[aria-current="page"]:link,
+a.nav-link[aria-current="page"]:visited {
+  color: var(--amber);
+  -webkit-text-fill-color: var(--amber);
+}
 /* Сводка карточки груза: подпись слева, значение справа; опросы — во всю ширину. */
 #cargo-life.cargo-facts {
   display: grid;
