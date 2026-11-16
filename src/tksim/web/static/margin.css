@@ -8,7 +8,6 @@ body.margin-page { overflow: hidden; }
   text-decoration: none;
 }
 .margin-page a.brand:hover { color: var(--amber); -webkit-text-fill-color: var(--amber); }
-.margin-page a.nav-link[aria-current="page"] { color: var(--amber); -webkit-text-fill-color: var(--amber); }
 
 .margin-page {
   /* Серии графиков. Проверены валидатором палитры на фоне --panel (#1a242f). */

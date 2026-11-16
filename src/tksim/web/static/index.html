@@ -6,7 +6,7 @@
   <title>tksim</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet.css">
-  <link rel="stylesheet" href="/static/app.css?v=etk171">
+  <link rel="stylesheet" href="/static/app.css?v=etk172">
 </head>
 <body>
   <header class="top">
@@ -279,6 +279,7 @@
         <span data-pager="pos" class="entity-pager-pos"></span>
         <button type="button" data-pager="next" aria-label="Следующий" disabled><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path d="M9.5 5 16 12l-6.5 7" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </nav>
+      <button type="button" class="dialog-x" id="event-x" aria-label="Закрыть">×</button>
     </header>
     <dl id="event-detail"></dl>
     <button type="button" id="event-cargo" hidden>Карточка груза</button>
@@ -313,6 +314,7 @@
         <span data-pager="pos" class="entity-pager-pos"></span>
         <button type="button" data-pager="next" aria-label="Следующий" disabled><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path d="M9.5 5 16 12l-6.5 7" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </nav>
+      <button type="button" class="dialog-x" id="cargo-x" aria-label="Закрыть">×</button>
     </header>
     <dl id="cargo-life" class="cargo-facts"></dl>
     <h3>Журнал</h3>
@@ -323,16 +325,18 @@
   <dialog id="miss-dialog">
     <p id="miss-text"></p>
     <button type="button" id="miss-close">Закрыть</button>
+    <button type="button" class="dialog-x" id="miss-x" aria-label="Закрыть">×</button>
   </dialog>
   <dialog id="reset-dialog">
     <h2>Сбросить прогон?</h2>
     <p>Часы, грузы и журнал начнут с нуля.</p>
     <button type="button" id="reset-confirm">Сбросить</button>
     <button type="button" id="reset-cancel">Отмена</button>
+    <button type="button" class="dialog-x" id="reset-x" aria-label="Закрыть">×</button>
   </dialog>
   <script src="/static/vendor/leaflet.js"></script>
   <script src="/static/format.js?v=review1"></script>
   <script src="/static/stats.js?v=review1"></script>
-  <script src="/static/app.js?v=review1"></script>
+  <script src="/static/app.js?v=x1"></script>
 </body>
 </html>

@@ -151,3 +151,55 @@ def test_defaults_survive_restart_with_overlay_files(tmp_path: Path) -> None:
         assert client.get("/api/companies/ТК1/settings/defaults").json()["fleet_size"] == 5
         assert client.post("/api/sim/reset").status_code == 200
         assert client.get("/api/settings/defaults").json()["cargo"]["expire_days"] == 7
+
+
+# Пункты шапки главной: подпись, ссылка. Текущий раздел — aria-current="page".
+_HOME_NAV = [
+    ("Маржа", "/margin"),
+    ("Алгоритм ТК", "/algorithm"),
+    ("Алгоритм Эксп", "/algorithm/forwarder"),
+    ("Модель", "/model"),
+    ("Настройки", "/settings"),
+    ("Компании", "/settings/companies"),
+]
+
+
+def _top_nav(html: str) -> list[tuple[str, str, bool]]:
+    header = re.search(r'<header class="top">(.*?)</header>', html, re.S)
+    assert header is not None
+    found = re.findall(r'<a class="nav-link"([^>]*)>([^<]*)</a>', header.group(1))
+    links: list[tuple[str, str, bool]] = []
+    for attrs, label in found:
+        href = re.search(r'href="([^"]*)"', attrs)
+        assert href is not None
+        links.append((label, href.group(1), 'aria-current="page"' in attrs))
+    return links
+
+
+def test_site_header_matches_home(tmp_path: Path) -> None:
+    """Шапка сайта на всех страницах — те же пункты, что на главной."""
+    with TestClient(_app(tmp_path)) as client:
+        home = _top_nav(client.get("/").text)
+        assert [(label, href) for label, href, _current in home] == _HOME_NAV
+        assert not any(current for _label, _href, current in home)
+
+        pages = {
+            "/company/ТК1": None,
+            "/company/Эксп1": None,
+            "/margin": "/margin",
+            "/model": "/model",
+            "/settings": "/settings",
+            "/settings/companies": "/settings/companies",
+            "/company/ТК1/settings": "/settings/companies",
+            "/company/Эксп1/settings": "/settings/companies",
+            "/company/ТК1/algorithm": "/algorithm",
+        }
+        for path, current_href in pages.items():
+            links = _top_nav(client.get(path).text)
+            assert [(label, href) for label, href, _current in links] == _HOME_NAV, path
+            marked = [href for _label, href, current in links if current]
+            assert marked == ([current_href] if current_href else []), path
+
+        script = client.get("/static/company.js").text
+        assert "#company-settings" not in script
+        assert "Параметры" not in client.get("/company/ТК1").text.split("<header", 1)[1].split("</header>", 1)[0]

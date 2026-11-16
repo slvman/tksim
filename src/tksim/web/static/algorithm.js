@@ -1427,6 +1427,7 @@
     $("#algo-confirm-yes").focus();
   }
   $("#algo-confirm-no").addEventListener("click", closeConfirm);
+  $("#algo-confirm-x").addEventListener("click", closeConfirm);
   $("#algo-confirm-yes").addEventListener("click", () => {
     const action = state.confirm;
     closeConfirm();

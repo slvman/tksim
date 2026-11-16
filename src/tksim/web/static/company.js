@@ -145,8 +145,6 @@ function renderHead() {
   if (payload.labels) setLabels(payload.labels);
   const company = payload.company;
   document.title = `tksim · ${company.name}`;
-  const settingsLink = document.querySelector("#company-settings");
-  if (settingsLink) settingsLink.href = `/company/${encodeURIComponent(companyId)}/settings`;
   headEl.replaceChildren();
   const swatch = document.createElement("i");
   swatch.className = "swatch";
@@ -930,13 +928,17 @@ const eventPager = bindEntityPager(document.querySelector("#event-pager"), {
   },
   dialog,
 });
-document.querySelector("#event-close").addEventListener("click", () => {
+function closeEventDialog() {
   openEventId = null;
   dialog.close();
-});
+}
+document.querySelector("#event-close").addEventListener("click", closeEventDialog);
+document.querySelector("#event-x").addEventListener("click", closeEventDialog);
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => cargoDialog.close());
+document.querySelector("#cargo-x").addEventListener("click", () => cargoDialog.close());
 document.querySelector("#miss-close").addEventListener("click", () => missDialog.close());
+document.querySelector("#miss-x").addEventListener("click", () => missDialog.close());
 
 cargoDialog.addEventListener("close", () => {
   openCargoId = null;
