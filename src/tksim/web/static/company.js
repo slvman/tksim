@@ -145,8 +145,6 @@ function renderHead() {
   if (payload.labels) setLabels(payload.labels);
   const company = payload.company;
   document.title = `tksim · ${company.name}`;
-  const settingsLink = document.querySelector("#company-settings");
-  if (settingsLink) settingsLink.href = `/company/${encodeURIComponent(companyId)}/settings`;
   headEl.replaceChildren();
   const swatch = document.createElement("i");
   swatch.className = "swatch";
