@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from test_ask_price import _ask, _human, _round_asks
 from test_phase1_sim import _cargo
 from tksim.agents.rules import minimum_combined_rate, offer_rate
 from tksim.cargo.ladder import Ladder
 from tksim.cargo.model import Cargo
 from tksim.rates.provider import GapRateProvider
+from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import Offer, _money
 from tksim.world.engine import WorldEngine
@@ -81,6 +84,54 @@ def _answer_texts(sim: WorldSim) -> list[str]:
         for message in sim.bus.messages.values()
         if message.envelope and message.envelope.get("type") == "round_answer"
     ]
+
+
+@pytest.mark.parametrize("unavailable", ["taken", "closed", "expired", "missing_offer"])
+def test_abandoned_refresh_releases_waiting_offers(engine: WorldEngine, unavailable: str) -> None:
+    cargo = _back(engine.clock.now, 15_000)
+    sim, ask = _price_asked(engine, cargo)
+    assert sim.carrier._send_refresh(ask)
+
+    other = _out(engine.clock.now)
+    sim.add_cargo(other)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=other.cargo_id, title=other.cargo_id)
+    assert dialog is not None
+    waiting = Offer(
+        "waiting", other.cargo_id, "Эксп1", "ТК1", 1, 30_000, "sent", conversation_id=dialog.conversation_id
+    )
+    sim.offers[waiting.offer_id] = waiting
+    sim.carrier._defer_offer(waiting.offer_id)
+    sim._read_inbox("ТК1")
+    assert waiting.state == "sent" and sim.carrier._refresh
+
+    if unavailable == "taken":
+        truck = engine.trucks["ТК2-1"]
+        truck.city = cargo.origin
+        plan = plan_trip(engine, truck, cargo)
+        assert plan is not None
+        assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=15_000, offer_id=None)
+        sim.forwarder._release_others(cargo.cargo_id, keep=None)
+        assert ask.state == "released"
+    elif unavailable == "closed":
+        sim.bus.close(ask.conversation_id or "")
+    elif unavailable == "expired":
+        cargo.state = "expired"
+    else:
+        del sim.offers[ask.offer_id]
+
+    if unavailable in {"taken", "closed"}:
+        # Закрытый запрос цены не получает ни реплики снятия, ни ответа на повторный опрос.
+        sim._forwarder_inbox("Эксп1")
+        assert _answers(sim) == []
+        assert not any(
+            message.envelope and message.envelope["type"] == "release"
+            for message in sim.bus.messages_in(ask.conversation_id or "")
+        )
+    sim._read_inbox("ТК1")
+
+    assert sim.carrier._refresh == {}
+    assert sim.carrier._waiting_offers == []
+    assert waiting.state == "ready"
 
 
 def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldEngine) -> None:

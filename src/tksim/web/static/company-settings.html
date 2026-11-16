@@ -280,6 +280,15 @@
                   </select>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-refresh">Опрос перед сделкой</label>
+                  <p class="field-hint">Когда сделка уже созрела и с последнего опроса ставки прошло больше этого времени, ТК снова запрашивает ставку и не предлагает сделку по старой цифре. Пока сделка не созрела, опрос не уходит. 0 — перед сделкой ставка запрашивается, если опрос был раньше этого момента.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-refresh" name="tune-refresh" type="number" min="0" step="any" data-key="rate_refresh_hours" data-type="float" data-carrier data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
             </div>
           </section>
 

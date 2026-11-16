@@ -70,6 +70,7 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
                 "cost_rub_per_km",
                 "empty_cost_rub_per_km",
                 "second_leg_profit_lift_pct",
+                "rate_refresh_hours",
                 "fleet_size",
                 "home_direction_margin",
                 "idle_margin_discount",

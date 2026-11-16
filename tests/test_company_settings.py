@@ -63,6 +63,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["cost_rub_per_km"] == 75
         assert carrier["empty_cost_rub_per_km"] == 60
         assert carrier["second_leg_profit_lift_pct"] == 20
+        assert carrier["rate_refresh_hours"] == 1
         assert carrier["fleet_size"] == 5
         assert carrier["fixed_cost_rub_per_month"] == 600_000
         assert carrier["max_open_trips"] == 2
@@ -75,6 +76,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["carrier_stall_max_min"] == 40
         assert "Себестоимость порожнего пробега" in page.text
         assert "Прибавка второго плеча" in page.text
+        assert "Опрос перед сделкой" in page.text
         assert "ещё 2" in page.text and "000 ₽" in page.text
         forwarder_page = client.get("/company/Эксп1/settings").text
         assert 'id="sec-fleet" data-for="carrier"' in forwarder_page
@@ -83,6 +85,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert "cost_rub_per_km" not in forwarder
         assert "empty_cost_rub_per_km" not in forwarder
         assert "second_leg_profit_lift_pct" not in forwarder
+        assert "rate_refresh_hours" not in forwarder
         assert "fleet_size" not in forwarder
         assert forwarder["home"] == "yar"
         assert forwarder["fixed_cost_rub_per_month"] == 600_000
@@ -196,7 +199,11 @@ def test_legacy_company_overlay_keeps_new_settings_from_scenario(tmp_path: Path)
     scenario = replace(
         scenario,
         companies=tuple(
-            replace(company, policy=replace(company.policy, delivery_rating_increment=0.5))
+            replace(
+                company,
+                policy=replace(company.policy, delivery_rating_increment=0.5),
+                rate_refresh_hours=6.0 if company.kind == "carrier" else None,
+            )
             for company in scenario.companies
         ),
     )
@@ -204,6 +211,7 @@ def test_legacy_company_overlay_keeps_new_settings_from_scenario(tmp_path: Path)
     body.pop("delivery_rating_increment")
     body.pop("empty_cost_rub_per_km")
     body.pop("second_leg_profit_lift_pct")
+    body.pop("rate_refresh_hours")
     body["margin_pct"] = 18
     path = tmp_path / "companies.json"
     path.write_text(json.dumps({"ТК1": body}), encoding="utf-8")
@@ -211,6 +219,7 @@ def test_legacy_company_overlay_keeps_new_settings_from_scenario(tmp_path: Path)
     assert restored.policy.delivery_rating_increment == 0.5
     assert restored.empty_cost_rub_per_km == 60
     assert restored.second_leg_profit_lift_pct == 20
+    assert restored.rate_refresh_hours == 6
     assert restored.policy.margin_pct == 18
 
 
@@ -358,6 +367,25 @@ def test_threshold_fields_roundtrip_and_reject_empty(tmp_path: Path) -> None:
         assert "Шаг уступки" in refused.json()["detail"]
         empty["concession_step"] = ""
         assert client.post("/api/companies/ТК1/settings", json=empty).status_code == 422
+        body["rate_refresh_hours"] = 0
+        saved_zero = client.post("/api/companies/ТК1/settings", json=body)
+        assert saved_zero.status_code == 200
+        assert saved_zero.json()["rate_refresh_hours"] == 0
+        assert client.app.state.session.sim._company("ТК1").rate_refresh_hours == 0
+        blank = dict(body)
+        blank["rate_refresh_hours"] = None
+        refused_hour = client.post("/api/companies/ТК1/settings", json=blank)
+        assert refused_hour.status_code == 422
+        assert "Опрос перед сделкой" in refused_hour.json()["detail"]
+        assert "нужно число" in refused_hour.json()["detail"]
+        blank["rate_refresh_hours"] = ""
+        assert client.post("/api/companies/ТК1/settings", json=blank).status_code == 422
+        blank["rate_refresh_hours"] = -1
+        assert client.post("/api/companies/ТК1/settings", json=blank).status_code == 422
+        missing_hour = dict(body)
+        missing_hour.pop("rate_refresh_hours")
+        assert client.post("/api/companies/ТК1/settings", json=missing_hour).status_code == 422
+        assert _body(client, "ТК1")["rate_refresh_hours"] == 0
         missing = dict(body)
         missing.pop("round_trip_margin_pct")
         assert client.post("/api/companies/ТК1/settings", json=missing).status_code == 422
@@ -376,6 +404,7 @@ def test_threshold_fields_roundtrip_and_reject_empty(tmp_path: Path) -> None:
             "concession_step": 0,
         }
         assert client.get("/api/companies/ТК1/algorithm").json()["algorithm"]["params"]["chain_surcharge"] == -1.5
+        assert _body(client, "ТК1")["rate_refresh_hours"] == 0
         assert _body(client, "ТК2")["home_direction_margin"] == 4
 
 
@@ -476,6 +505,7 @@ def test_copy_settings_leaves_name_trucks_and_other_companies(tmp_path: Path) ->
         source["cost_rub_per_km"] = 81
         source["empty_cost_rub_per_km"] = 55
         source["second_leg_profit_lift_pct"] = 15
+        source["rate_refresh_hours"] = 4
         source["margin_pct"] = 19
         source["carrier_offer_window_min"] = 3
         source["carrier_offer_window_max"] = 11

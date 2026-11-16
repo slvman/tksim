@@ -34,6 +34,7 @@ from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import CarrierTuning, with_company_algorithm
 from tksim.sim.runner import WorldSim
+from tksim.sim.types import Offer
 from tksim.world.engine import WorldEngine
 
 
@@ -753,9 +754,10 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    # Десять блоков запроса ставки и пятнадцать — диалога, который начинает ТК:
-    # перед «Везти своей машиной» в нём стоят выезд из города выгрузки и поиск обратного груза.
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 15 == len(upgraded["nodes"])
+    # Десять блоков запроса ставки и семнадцать — диалога, который начинает ТК:
+    # перед «Везти своей машиной» стоят выезд и поиск обратного груза,
+    # перед сделкой одним рейсом — свежесть опроса и повторный запрос ставки.
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 17 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
@@ -861,7 +863,8 @@ def test_builtin_scheme_draws_the_chains_the_carrier_starts() -> None:
     assert step("own_seek", "next") == "own_trip"
     assert step(answer.node_id, "next") == "leg_valid"
     assert step("answer_valid", "yes") == "close_pair" and step("answer_valid", "no") == "done"
-    assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "propose_solo"
+    assert step("answer_pair", "yes") == "done" and step("answer_pair", "no") == "rate_fresh"
+    assert step("answer_fresh", "yes") == "propose_solo" and step("answer_fresh", "no") == "refresh_rate"
     quote_no = algorithm.follow(algorithm.node("quote"), "no")
     assert quote_no is not None and quote_no.type == "same_tick_round"
     assert step(quote_no.node_id, "yes") == "close_same_tick"
@@ -884,6 +887,28 @@ def test_blocks_of_the_carrier_dialog_stay_on_their_stage() -> None:
     _relink(document, "start", "next", "own_ask")
     with pytest.raises(AlgorithmError, match="работает только в решении по своему грузу"):
         parse_algorithm(document)
+
+
+def test_saved_scheme_asks_again_before_a_stale_solo_deal() -> None:
+    """Файл версии 8 получает проверку перед предложением. Версия 9 без неё её не возвращает."""
+    bare = {
+        "version": 8,
+        "nodes": [
+            {"id": "answer", "type": "leg_answer", "x": 40, "y": 40},
+            {"id": "solo", "type": "propose_solo", "x": 320, "y": 40},
+        ],
+        "edges": [{"from": "answer", "port": "next", "to": "solo"}],
+    }
+    document = upgrade_document(bare)
+    fresh = next(node["id"] for node in document["nodes"] if node["type"] == "rate_fresh")
+    ask = next(node["id"] for node in document["nodes"] if node["type"] == "refresh_rate")
+    links = {(edge["from"], edge["port"]): edge["to"] for edge in document["edges"]}
+    assert links[("answer", "next")] == fresh
+    assert links[(fresh, "yes")] == "solo"
+    assert links[(fresh, "no")] == ask
+    assert upgrade_document(document) is document
+    removed = {"version": VERSION, "nodes": list(bare["nodes"]), "edges": list(bare["edges"])}
+    assert upgrade_document(removed) is removed
 
 
 def test_file_saved_before_the_carrier_dialog_gets_its_chains_once() -> None:
@@ -1176,6 +1201,62 @@ def test_own_cargo_follows_the_scheme_into_a_round(engine: WorldEngine) -> None:
     _answered(sim)
     assert set(sim.deals) == {"C-OWN", "C-BACK"}
     assert sim.deals["C-OWN"].truck_id == sim.deals["C-BACK"].truck_id
+
+
+def test_stale_confirmed_pair_keeps_the_own_cargo_until_the_new_rate(engine: WorldEngine) -> None:
+    """Круг уже собирается, но опрос старый: свой груз не уезжает один, пока не придёт новая ставка."""
+    sim = _own_and_remembered(engine, own_price=20_000, back_rate=14_000)
+    sim.carrier._answered[("ТК1", "back")] = (True, 14_000.0)
+    sim.carrier._rate_at[("ТК1", "back")] = engine.clock.now - timedelta(hours=2)
+    asks = len(_envelopes(sim, "round_ask"))
+    sim._own_and_shared()
+    assert "C-OWN" not in sim.deals and "C-BACK" not in sim.deals
+    sent = _envelopes(sim, "round_ask")
+    assert len(sent) == asks + 1
+    assert sent[-1]["offer_id"] == "back"
+    assert sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
+    _answered(sim)
+    assert not sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
+    sim._own_and_shared()
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+    assert sim.deals["C-OWN"].pair_cargo_id == "C-BACK"
+    assert sim.deals["C-BACK"].pair_cargo_id == "C-OWN"
+
+
+def test_closed_dialog_drops_the_refresh_and_releases_other_offers(engine: WorldEngine) -> None:
+    """Закрытый диалог не оставляет ожидание опроса: другие предложения ТК снова разбираются."""
+    sim = _own_and_remembered(engine)
+    offer = sim.offers["back"]
+    offer.ask_price = True
+    offer.state = "quoted"
+    sim.carrier._refresh[f"refresh:{offer.offer_id}"] = ("ТК1", offer.offer_id)
+    sim.carrier._refresh_hold[("ТК1", offer.offer_id)] = {"C-OWN"}
+    other = _cargo(engine.clock.now, cargo_id="C-OTHER", price_rub=30_000)
+    sim.add_cargo(other)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id="C-OTHER", title="ETK")
+    assert dialog is not None
+    waiting = Offer(
+        "other",
+        "C-OTHER",
+        "Эксп1",
+        "ТК1",
+        1,
+        30_000,
+        "sent",
+        conversation_id=dialog.conversation_id,
+    )
+    sim.offers[waiting.offer_id] = waiting
+    sim.carrier._waiting_offers.append(waiting.offer_id)
+    assert offer.conversation_id is not None
+    sim.bus.close(offer.conversation_id)
+    assert sim.carrier._question_open("ТК1") is False
+    assert sim.carrier._refresh == {}
+    assert ("ТК1", offer.offer_id) not in sim.carrier._refresh_hold
+    # Пары в памяти нет: если ожидание снято, предложение разбирается, а не остаётся sent.
+    sim.carrier.memory.clear()
+    sim._read_inbox("ТК1")
+    assert waiting.state != "sent"
+    assert waiting.offer_id not in sim.carrier._waiting_offers
 
 
 def test_scheme_without_the_carrier_entries_decides_by_the_builtin_chains(engine: WorldEngine) -> None:

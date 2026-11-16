@@ -121,6 +121,9 @@ class Company:
     fleet_size: int = 0
     # На сколько процентов второе плечо обязано поднять прибыль круга. У экспедитора нет.
     second_leg_profit_lift_pct: float | None = None
+    # Сколько часов опрос ставки остаётся свежим перед сделкой. У экспедитора нет.
+    # None у ТК — тот же час, что значение по умолчанию: перед сделкой смотрим заново, если опрос старше.
+    rate_refresh_hours: float | None = None
     tuning: CarrierTuning = field(default_factory=CarrierTuning)
     # Схема ответа экспедитору (запрос ставки, ставка, сделка) и числа формулы маржи. None — встроенная схема.
     algorithm: Algorithm | None = None
@@ -481,6 +484,13 @@ def _companies(
                 )
             else:
                 second_leg_profit_lift_pct = 20.0
+            # Старый сценарий без поля: час. Ноль допустим — перед сделкой ставка запрашивается всегда.
+            if "rate_refresh_hours" in row:
+                rate_refresh_hours = _non_negative_float(
+                    row["rate_refresh_hours"], f"{company_id}.rate_refresh_hours"
+                )
+            else:
+                rate_refresh_hours = 1.0
         else:
             if "cost_rub_per_km" in row:
                 raise ScenarioError(f"{company_id} is a forwarder and has no cost_rub_per_km")
@@ -488,9 +498,12 @@ def _companies(
                 raise ScenarioError(f"{company_id} is a forwarder and has no empty_cost_rub_per_km")
             if "second_leg_profit_lift_pct" in row:
                 raise ScenarioError(f"{company_id} is a forwarder and has no second_leg_profit_lift_pct")
+            if "rate_refresh_hours" in row:
+                raise ScenarioError(f"{company_id} is a forwarder and has no rate_refresh_hours")
             cost_rub_per_km = None
             empty_cost_rub_per_km = None
             second_leg_profit_lift_pct = None
+            rate_refresh_hours = None
         fixed_cost = _non_negative_int(
             row.get("fixed_cost_rub_per_month", 0),
             f"{company_id}.fixed_cost_rub_per_month",
@@ -507,6 +520,7 @@ def _companies(
                 cost_rub_per_km=cost_rub_per_km,
                 empty_cost_rub_per_km=empty_cost_rub_per_km,
                 second_leg_profit_lift_pct=second_leg_profit_lift_pct,
+                rate_refresh_hours=rate_refresh_hours,
                 policy=policy,
                 fixed_cost_rub_per_month=fixed_cost,
                 fleet_size=per_carrier if kind == "carrier" else 0,
