@@ -928,13 +928,17 @@ const eventPager = bindEntityPager(document.querySelector("#event-pager"), {
   },
   dialog,
 });
-document.querySelector("#event-close").addEventListener("click", () => {
+function closeEventDialog() {
   openEventId = null;
   dialog.close();
-});
+}
+document.querySelector("#event-close").addEventListener("click", closeEventDialog);
+document.querySelector("#event-x").addEventListener("click", closeEventDialog);
 document.querySelector("#thread-close").addEventListener("click", () => threadDialog.close());
 document.querySelector("#cargo-close").addEventListener("click", () => cargoDialog.close());
+document.querySelector("#cargo-x").addEventListener("click", () => cargoDialog.close());
 document.querySelector("#miss-close").addEventListener("click", () => missDialog.close());
+document.querySelector("#miss-x").addEventListener("click", () => missDialog.close());
 
 cargoDialog.addEventListener("close", () => {
   openCargoId = null;
