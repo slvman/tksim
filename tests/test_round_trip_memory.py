@@ -348,7 +348,10 @@ def test_direct_customer_cargo_asks_and_closes_the_remembered_offer(engine: Worl
 
 
 @pytest.mark.parametrize("shared", [False, True])
-def test_own_pair_waits_for_refreshed_rate_before_booking(engine: WorldEngine, shared: bool) -> None:
+@pytest.mark.parametrize("incoming_offer", [False, True])
+def test_own_pair_waits_for_refreshed_rate_before_booking(
+    engine: WorldEngine, shared: bool, incoming_offer: bool,
+) -> None:
     sim = _sim(engine)
     now = engine.clock.now
     _offer_to(sim, _back(now), "back", "ТК1", 14_000)
@@ -364,8 +367,13 @@ def test_own_pair_waits_for_refreshed_rate_before_booking(engine: WorldEngine, s
     )
     sim.add_cargo(own)
 
-    sim._own_and_shared()
+    if incoming_offer:
+        # Новое предложение запускает короткий проход своего груза до обычного хода ТК.
+        _offer_to(sim, _flat(now, cargo_id="C-OTHER"), "other", "ТК1", 1)
+    else:
+        sim._own_and_shared()
     assert len(_envelopes(sim, "round_ask")) == 1
+    assert sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
     assert sim.deals == {}
     assert _envelopes(sim, "propose_deal") == []
 
