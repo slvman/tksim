@@ -12,8 +12,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from tksim.algorithm import PARAM_SPECS
-from tksim.scenario import TUNING_FIELDS, CarrierTuning, Scenario, truck_specs, with_company_tuning
+from tksim.algorithm import PARAM_SPECS, AlgoParams, AlgorithmError, parse_params
+from tksim.scenario import (
+    TUNING_FIELDS,
+    CarrierTuning,
+    Scenario,
+    truck_specs,
+    with_company_algorithm,
+    with_company_tuning,
+)
 from tksim.web.settings import SettingsError
 
 _FORBIDDEN = (
@@ -46,6 +53,8 @@ _FORWARDER_FIELDS = (
     "carrier_stall_max_min",
     "carrier_stall_floor_real_s",
 )
+# Остальные «Параметры ТК» схемы: те же числа, что в панели на странице алгоритма.
+SCHEME_FIELDS = tuple(spec.key for spec in PARAM_SPECS if spec.key not in TUNING_FIELDS)
 _CARRIER_FIELDS = (
     *_FORWARDER_FIELDS,
     "cost_rub_per_km",
@@ -53,6 +62,7 @@ _CARRIER_FIELDS = (
     "second_leg_profit_lift_pct",
     "fleet_size",
     *TUNING_FIELDS,
+    *SCHEME_FIELDS,
 )
 # Подписи — те же, что у чисел схемы. Новых имён у порога нет.
 _TUNING_LABEL = {spec.key: spec.label for spec in PARAM_SPECS}
@@ -87,6 +97,8 @@ class CompanyPatch:
     fleet_size: int | None
     # Пять чисел порога котировки. У экспедитора нет.
     tuning: CarrierTuning | None = None
+    # Все «Параметры ТК» схемы этой ТК; пять чисел порога в них те же, что в ``tuning``. У экспедитора нет.
+    params: AlgoParams | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -122,6 +134,9 @@ class CompanyPatch:
             payload["fleet_size"] = self.fleet_size
         if self.tuning is not None:
             payload.update(self.tuning.as_dict())
+        if self.params is not None:
+            numbers = self.params.to_dict()
+            payload.update({key: numbers[key] for key in SCHEME_FIELDS})
         return payload
 
 
@@ -161,6 +176,7 @@ def patch_from_company(scenario: Scenario, company_id: str) -> CompanyPatch:
         second_leg_profit_lift_pct=company.second_leg_profit_lift_pct,
         fleet_size=None if company.kind != "carrier" else company.fleet_size,
         tuning=None if company.kind != "carrier" else company.tuning,
+        params=None if company.kind != "carrier" else _with_tuning(company.flow.params, company.tuning),
     )
 
 
@@ -192,6 +208,7 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
     window_max = _int(data["carrier_offer_window_max"], "Окно ожидания лучшего / «в круг», до", minimum=0)
     if window_min > window_max:
         raise SettingsError("Окно ожидания лучшего / «в круг»: минимум больше максимума")
+    tuning = None if kind != "carrier" else _tuning(data)
     return CompanyPatch(
         home=home,
         fixed_cost_rub_per_month=_int(data["fixed_cost_rub_per_month"], "Фиксированные расходы", minimum=0),
@@ -232,7 +249,8 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
         if kind != "carrier"
         else _float(data["second_leg_profit_lift_pct"], "Прибавка второго плеча, %"),
         fleet_size=None if kind != "carrier" else _int(data["fleet_size"], "Машин в парке", minimum=1),
-        tuning=None if kind != "carrier" else _tuning(data),
+        tuning=tuning,
+        params=None if tuning is None else _scheme_params(data, tuning),
     )
 
 
@@ -330,6 +348,11 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
     if current.kind == "carrier" and patch.tuning is not None:
         # Те же пять чисел — в прогоне и в схеме этой ТК. Узлы схемы не подменяются.
         updated = with_company_tuning(updated, company_id, patch.tuning)
+        if patch.params is not None:
+            # Остальные параметры ТК — тоже в схему: прогон читает их из неё.
+            flow = updated.find_company(company_id).flow
+            params = _with_tuning(patch.params, patch.tuning)
+            updated = with_company_algorithm(updated, company_id, replace(flow, params=params))
     return updated
 
 
@@ -375,6 +398,10 @@ def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
         # Старый оверлей без пяти чисел порога: оставить порог, который у компании уже есть.
         if company.kind == "carrier" and isinstance(payload, dict) and any(key not in payload for key in TUNING_FIELDS):
             payload = {**company.tuning.as_dict(), **cast(dict[str, Any], payload)}
+        # Старый оверлей без остальных параметров ТК: оставить те, что у компании уже есть.
+        if company.kind == "carrier" and isinstance(payload, dict) and any(key not in payload for key in SCHEME_FIELDS):
+            numbers = company.flow.params.to_dict()
+            payload = {**{key: numbers[key] for key in SCHEME_FIELDS}, **cast(dict[str, Any], payload)}
         patch = parse_company_patch(payload, kind=company.kind, cities=cities)
         scenario = apply_company_patch(scenario, company_id, patch)
     return scenario
@@ -407,6 +434,19 @@ def _int(value: Any, label: str, *, minimum: int) -> int:
 def _tuning(data: dict[str, Any]) -> CarrierTuning:
     """Пять чисел как в схеме: границы не подставляются, пустое не становится нулём или константой."""
     return CarrierTuning(**{key: _unbounded(data[key], _TUNING_LABEL[key]) for key in TUNING_FIELDS})
+
+
+def _with_tuning(params: AlgoParams, tuning: CarrierTuning) -> AlgoParams:
+    numbers: dict[str, Any] = dict(tuning.as_dict())
+    return replace(params, **numbers)
+
+
+def _scheme_params(data: dict[str, Any], tuning: CarrierTuning) -> AlgoParams:
+    """Параметры ТК проверяются так же, как при сохранении схемы."""
+    try:
+        return parse_params({**{key: data[key] for key in SCHEME_FIELDS}, **tuning.as_dict()})
+    except AlgorithmError as exc:
+        raise SettingsError(str(exc)) from exc
 
 
 def _unbounded(value: Any, label: str) -> float:
