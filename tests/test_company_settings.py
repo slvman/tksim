@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tksim.algorithm import PARAM_SPECS
+from tksim.forwarder_algorithm import default_document
 from tksim.ledger import daily_fixed_rub
 from tksim.scenario import (
     TUNING_FIELDS,
@@ -571,6 +572,87 @@ def test_copy_settings_leaves_name_trucks_and_other_companies(tmp_path: Path) ->
         assert session.sim.parameter_journal == parameters
         assert "ТК1-6" not in engine.trucks
         assert "ТК2-6" in engine.trucks
+
+
+def _forwarder_scheme(hours: int) -> dict:
+    document = default_document()
+    node = next(item for item in document["nodes"] if item["id"] == "step_later")
+    node["params"] = {"hours": hours}
+    return document
+
+
+def test_copy_forwarder_settings_leaves_name_and_other_companies(tmp_path: Path) -> None:
+    """Копирование переносит настройки экспедитора и не трогает имя, схему и чужие компании."""
+    with TestClient(_app(tmp_path)) as client:
+        page = client.get("/company/Эксп1/settings").text
+        assert 'id="copy-settings"' in page
+        script = client.get("/static/company-settings.js").text
+        assert "Скопировать настройки с другого экспедитора" in script
+        assert "Выберите экспедитора" in script
+        source = _body(client, "Эксп2")
+        source["home"] = "kzn"
+        source["fixed_cost_rub_per_month"] = 100_000
+        source["max_open_trips"] = 1
+        source["margin_pct"] = 22
+        source["margin_floor_pct"] = 8
+        source["margin_lift_max_pct"] = 4
+        source["margin_cut_after_min"] = 15
+        source["margin_cut_points"] = 3
+        source["next_round_hours"] = 4
+        source["fanout_local"] = 1
+        source["fanout_panda"] = 2
+        source["cancel_rating_penalty"] = 2.5
+        source["delivery_rating_increment"] = 0
+        source["forwarder_collect_min"] = 25
+        source["forwarder_collect_floor_real_s"] = 3
+        source["forwarder_deal_wait_min"] = 40
+        source["forwarder_deal_wait_floor_real_s"] = 4
+        source["carrier_offer_window_min"] = 2
+        source["carrier_offer_window_max"] = 9
+        source["carrier_stall_max_min"] = 12
+        source["carrier_stall_floor_real_s"] = 5
+        assert client.post("/api/companies/Эксп2/settings", json=source).status_code == 200
+        assert client.post("/api/companies/Эксп1/algorithm", json=_forwarder_scheme(1)).status_code == 200
+        assert client.post("/api/companies/Эксп2/algorithm", json=_forwarder_scheme(6)).status_code == 200
+        session = client.app.state.session
+        engine = session.engine
+        names = {company.company_id: company.name for company in engine.scenario.companies}
+        third = _body(client, "Эксп3")
+        schemes = {
+            company_id: client.get(f"/api/companies/{company_id}/algorithm").json()["algorithm"]
+            for company_id in ("Эксп1", "Эксп2", "Эксп3")
+        }
+        journal = len(session.journal)
+        deals = set(session.sim.deals)
+        ledger = len(session.sim.ledger)
+        parameters = list(session.sim.parameter_journal)
+        assert client.post("/api/companies/Эксп1/settings/copy", json={}).status_code == 422
+        assert client.post("/api/companies/Эксп1/settings/copy", json={"source": "Эксп1"}).status_code == 422
+        assert client.post("/api/companies/Эксп1/settings/copy", json={"source": "ТК1"}).status_code == 422
+        assert client.post("/api/companies/Эксп1/settings/copy", json={"source": "нет"}).status_code == 422
+        assert _body(client, "Эксп1")["margin_pct"] == 15
+        copied = client.post("/api/companies/Эксп1/settings/copy", json={"source": "Эксп2"})
+        assert copied.status_code == 200
+        current = _body(client, "Эксп1")
+        assert current == _body(client, "Эксп2")
+        assert current["home"] == "kzn"
+        assert current["margin_pct"] == 22
+        assert current["fanout_local"] == 1
+        assert current["forwarder_collect_min"] == 25
+        assert copied.json()["name"] == names["Эксп1"] == "Эксп1"
+        assert copied.json()["name"] != names["Эксп2"]
+        assert {company.company_id: company.name for company in engine.scenario.companies} == names
+        assert engine.scenario.find_company("Эксп1").forwarder_algorithm is not None
+        assert _body(client, "Эксп3") == third
+        assert _body(client, "Эксп2")["home"] == "kzn"
+        assert _body(client, "Эксп2")["margin_pct"] == 22
+        for company_id, scheme in schemes.items():
+            assert client.get(f"/api/companies/{company_id}/algorithm").json()["algorithm"] == scheme
+        assert len(session.journal) == journal
+        assert set(session.sim.deals) == deals
+        assert len(session.sim.ledger) == ledger
+        assert session.sim.parameter_journal == parameters
+        assert not any(truck.company_id == "Эксп1" for truck in engine.trucks.values())
 
 
 def test_fanout_is_read_from_the_company(tmp_path: Path) -> None:

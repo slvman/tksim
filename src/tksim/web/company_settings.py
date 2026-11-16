@@ -269,13 +269,18 @@ def parse_company_patch(payload: Any, *, kind: str, cities: set[str]) -> Company
 
 
 def copy_settings_patch(source: CompanyPatch, target: CompanyPatch) -> CompanyPatch:
-    """Настройки источника для текущей ТК.
+    """Настройки источника для текущей компании той же роли.
 
-    Имени в патче нет. Число машин остаётся у текущей: парк и его история не переезжают.
+    Имени в патче нет. У ТК число машин остаётся у текущей: парк и его история не переезжают.
+    У экспедитора парка нет — переносятся только его настройки.
     """
-    if source.tuning is None or target.tuning is None or source.fleet_size is None or target.fleet_size is None:
-        raise SettingsError("Скопировать настройки можно только между ТК")
-    return replace(source, fleet_size=target.fleet_size)
+    source_carrier = source.fleet_size is not None
+    target_carrier = target.fleet_size is not None
+    if source_carrier != target_carrier or (source.tuning is None) != (target.tuning is None):
+        raise SettingsError("Скопировать настройки можно только между компаниями одной роли")
+    if source_carrier:
+        return replace(source, fleet_size=target.fleet_size)
+    return source
 
 
 def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch) -> Scenario:
