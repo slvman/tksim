@@ -289,6 +289,9 @@ class CarrierAgent:
         if price is not None and not self._rate_plans(carrier_id, cargo, price, [plan], negotiate=negotiate):
             return "low_rate"
         partner_id = self.dependent_pair_cargo(carrier_id, cargo, price, plan, negotiate=negotiate)
+        # Прямой рейс прошёл порог вместе с надбавкой за выезд: эта сумма в ставке есть.
+        # У рейса в круге и у груза без цены её нет.
+        exit_rub = self._exit_surcharge(carrier_id, cargo) if price is not None and partner_id is None else 0
         booking = Booking(plan, kind, customer, rate, offer_id, partner_id)
         if partner_id is None or partner_id in self.world.deals:
             reason = self.world._try_commit(
@@ -296,7 +299,7 @@ class CarrierAgent:
                 offer_id=offer_id, pair_cargo_id=partner_id,
             )
             if reason is None:
-                self._trip_booked(carrier_id, cargo, plan, round_trip=partner_id is not None)
+                self._trip_booked(carrier_id, cargo, plan, round_trip=partner_id is not None, exit_rub=exit_rub)
             return reason
         partner = self.world.cargos[partner_id]
         if partner.shared or partner.owner_company_id != carrier_id:
@@ -686,13 +689,17 @@ class CarrierAgent:
         """На сколько следующий рейс за уже взятым может быть ниже своей себестоимости.
 
         Это надбавка за выезд, заложенная во взятый рейс: она оплачивает выезд из его города
-        выгрузки. Тратится только на рейс, который ведёт в город, откуда выезд окупается:
+        выгрузки. Сумма записана в сделке при бронировании: если число схемы потом сменили,
+        допуск остаётся тем, что реально вошло в ставку рейса, — не появляется задним числом
+        и не пропадает. Тратится только на рейс, который ведёт в город, откуда выезд окупается:
         из одного убыточного города в другой машина за эти деньги не едет.
         """
-        surcharge = self._exit_surcharge(carrier_id, booked)
-        if surcharge <= 0 or not self._exit_pays(carrier_id, following):
+        deal = self.world.deals.get(booked.cargo_id)
+        if deal is None or deal.carrier_id != carrier_id or deal.exit_rub <= 0:
             return 0
-        return surcharge
+        if not self._exit_pays(carrier_id, following):
+            return 0
+        return deal.exit_rub
 
     def _want_return(self, carrier_id: str, cargo: Cargo) -> None:
         """Блок «Искать обратный груз»: ТК решила искать. Вопросы уходят, когда рейс назначен.
@@ -702,12 +709,18 @@ class CarrierAgent:
         """
         self._return_wanted.add((carrier_id, cargo.cargo_id))
 
-    def _trip_booked(self, carrier_id: str, cargo: Cargo, plan: TripPlan, *, round_trip: bool) -> None:
+    def _trip_booked(
+        self, carrier_id: str, cargo: Cargo, plan: TripPlan, *, round_trip: bool, exit_rub: int = 0
+    ) -> None:
         """Рейс назначен. Схема решила искать обратный груз и рейс не в круге — вопросы экспедиторам.
 
         Сами вопросы уходят в ближайший ход этой ТК: бронь ставит и экспедитор, разбирая
         подтверждение, а письмо, отправленное посреди его хода, он в этом проходе уже не прочтёт.
+        ``exit_rub`` — надбавка за выезд, заложенная в ставку этого рейса: она записывается в сделку.
         """
+        deal = self.world.deals.get(cargo.cargo_id)
+        if deal is not None and deal.carrier_id == carrier_id:
+            deal.exit_rub = exit_rub
         key = (carrier_id, cargo.cargo_id)
         wanted = key in self._return_wanted
         # Груз, который уже забрали или сняли, обратного груза не ждёт.

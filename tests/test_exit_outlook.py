@@ -791,3 +791,37 @@ def test_surcharge_pays_for_a_return_cargo_below_its_cost(engine: WorldEngine) -
     assert there.pair_cargo_id == "C-BACK" and back.pair_cargo_id == "C-OWN"
     # Круг целиком по-прежнему выше порога: 14 000 + 9 350 при себестоимости 20 000 ₽.
     assert there.carrier_rate_rub + back.carrier_rate_rub > 20_000 * 1.05
+    # Надбавка записана в сделке прямого рейса. У плеча, взятого в круг, её нет.
+    assert there.exit_rub == KAZAN_LOSS and back.exit_rub == 0
+
+
+def test_trip_booked_without_the_surcharge_gets_no_allowance_later(engine: WorldEngine) -> None:
+    """Рейс взят при доле 0, потом долю подняли: допуска за надбавку, которой в ставке не было, нет."""
+    sim = _world(engine, share=0)
+    trip = _own_cargo(sim)
+    trip.price_rub = float(DIRECT)
+    sim._settle()
+    assert sim.deals["C-OWN"].exit_rub == 0
+    home = _back(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(home)
+    assert sim.carrier._min_rate("ТК1", home) == 10_240
+    # Так число меняет и дневной агент: схема компании заменяется, пока рейс ещё идёт.
+    _use(engine, "ТК1", _share(100))
+    assert sim.carrier._exit_surcharge("ТК1", trip) == KAZAN_LOSS
+    assert sim.carrier._exit_allowance("ТК1", trip, home) == 0
+    assert sim.carrier._min_rate("ТК1", home) == 10_240
+
+
+def test_surcharge_paid_at_booking_survives_a_later_change_of_the_share(engine: WorldEngine) -> None:
+    """Рейс взят с надбавкой, потом долю обнулили: уже оплаченный выезд у следующего рейса не отнимается."""
+    sim = _world(engine, share=100)
+    trip = _own_cargo(sim)
+    trip.price_rub = float(DIRECT + KAZAN_LOSS)
+    sim._settle()
+    assert sim.deals["C-OWN"].exit_rub == KAZAN_LOSS
+    home = _back(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(home)
+    _use(engine, "ТК1", _share(0))
+    assert sim.carrier._exit_surcharge("ТК1", trip) == 0
+    assert sim.carrier._exit_allowance("ТК1", trip, home) == KAZAN_LOSS
+    assert sim.carrier._min_rate("ТК1", home) == 10_240 - KAZAN_LOSS
