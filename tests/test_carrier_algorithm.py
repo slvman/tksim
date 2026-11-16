@@ -34,6 +34,7 @@ from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import CarrierTuning, with_company_algorithm
 from tksim.sim.runner import WorldSim
+from tksim.sim.types import Offer
 from tksim.world.engine import WorldEngine
 
 
@@ -1200,6 +1201,62 @@ def test_own_cargo_follows_the_scheme_into_a_round(engine: WorldEngine) -> None:
     _answered(sim)
     assert set(sim.deals) == {"C-OWN", "C-BACK"}
     assert sim.deals["C-OWN"].truck_id == sim.deals["C-BACK"].truck_id
+
+
+def test_stale_confirmed_pair_keeps_the_own_cargo_until_the_new_rate(engine: WorldEngine) -> None:
+    """Круг уже собирается, но опрос старый: свой груз не уезжает один, пока не придёт новая ставка."""
+    sim = _own_and_remembered(engine, own_price=20_000, back_rate=14_000)
+    sim.carrier._answered[("ТК1", "back")] = (True, 14_000.0)
+    sim.carrier._rate_at[("ТК1", "back")] = engine.clock.now - timedelta(hours=2)
+    asks = len(_envelopes(sim, "round_ask"))
+    sim._own_and_shared()
+    assert "C-OWN" not in sim.deals and "C-BACK" not in sim.deals
+    sent = _envelopes(sim, "round_ask")
+    assert len(sent) == asks + 1
+    assert sent[-1]["offer_id"] == "back"
+    assert sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
+    _answered(sim)
+    assert not sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
+    sim._own_and_shared()
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+    assert sim.deals["C-OWN"].pair_cargo_id == "C-BACK"
+    assert sim.deals["C-BACK"].pair_cargo_id == "C-OWN"
+
+
+def test_closed_dialog_drops_the_refresh_and_releases_other_offers(engine: WorldEngine) -> None:
+    """Закрытый диалог не оставляет ожидание опроса: другие предложения ТК снова разбираются."""
+    sim = _own_and_remembered(engine)
+    offer = sim.offers["back"]
+    offer.ask_price = True
+    offer.state = "quoted"
+    sim.carrier._refresh[f"refresh:{offer.offer_id}"] = ("ТК1", offer.offer_id)
+    sim.carrier._refresh_hold[("ТК1", offer.offer_id)] = {"C-OWN"}
+    other = _cargo(engine.clock.now, cargo_id="C-OTHER", price_rub=30_000)
+    sim.add_cargo(other)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id="C-OTHER", title="ETK")
+    assert dialog is not None
+    waiting = Offer(
+        "other",
+        "C-OTHER",
+        "Эксп1",
+        "ТК1",
+        1,
+        30_000,
+        "sent",
+        conversation_id=dialog.conversation_id,
+    )
+    sim.offers[waiting.offer_id] = waiting
+    sim.carrier._waiting_offers.append(waiting.offer_id)
+    assert offer.conversation_id is not None
+    sim.bus.close(offer.conversation_id)
+    assert sim.carrier._question_open("ТК1") is False
+    assert sim.carrier._refresh == {}
+    assert ("ТК1", offer.offer_id) not in sim.carrier._refresh_hold
+    # Пары в памяти нет: если ожидание снято, предложение разбирается, а не остаётся sent.
+    sim.carrier.memory.clear()
+    sim._read_inbox("ТК1")
+    assert waiting.state != "sent"
+    assert waiting.offer_id not in sim.carrier._waiting_offers
 
 
 def test_scheme_without_the_carrier_entries_decides_by_the_builtin_chains(engine: WorldEngine) -> None:

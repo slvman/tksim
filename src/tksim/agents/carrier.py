@@ -194,6 +194,8 @@ class CarrierAgent:
         self._rate_at: dict[tuple[str, str], datetime] = {}
         # Повторный запрос ставки перед созревшей сделкой: round_id → (ТК, запрос). Сделку по старой цифре не открывает.
         self._refresh: dict[str, tuple[str, str]] = {}
+        # (ТК, запрос) → грузы, которым искали пару. Пока ответ не пришёл, своим рейсом они не уезжают.
+        self._refresh_hold: dict[tuple[str, str], set[str]] = {}
         # В этот момент по запросу уже пробовали спросить заново. Пока часы не сдвинулись, второй запрос не уходит.
         self._refresh_tried: dict[tuple[str, str], datetime] = {}
         # Ответ опроса ставки. В отличие от `_answered`, сам по себе сделку не открывает.
@@ -219,6 +221,7 @@ class CarrierAgent:
         self._return_retry: set[tuple[str, str]] = set()
 
     def _own_and_shared(self) -> bool:
+        self._drop_dead_refreshes()
         changed = False
         for company in self.world._carriers_companies():
             for cargo in self.world._visible(company.company_id):
@@ -2102,6 +2105,8 @@ class CarrierAgent:
         self._remember(offer)
 
     def _pair_waiting(self, carrier_id: str, cargo_id: str) -> bool:
+        if self._cargo_on_refresh_hold(carrier_id, cargo_id):
+            return True
         return any(item.carrier_id == carrier_id and item.new_cargo_id == cargo_id for item in self._pending.values())
 
     def _remembered_ask_open(self, carrier_id: str, memory_cargo_id: str) -> bool:
@@ -2110,6 +2115,7 @@ class CarrierAgent:
         Ключ — груз, о котором спрашивают, а не новое плечо: иначе один проход
         шлёт одинаковый ``round_ask`` на каждое подходящее плечо.
         """
+        self._drop_dead_refreshes(carrier_id)
         if any(
             item.carrier_id == carrier_id and item.memory_cargo_id == memory_cargo_id for item in self._pending.values()
         ):
@@ -2124,9 +2130,43 @@ class CarrierAgent:
 
     def _question_open(self, carrier_id: str) -> bool:
         """По этой ТК ещё нет ответа: отложенные предложения ждут и его, и повторный опрос перед сделкой."""
+        self._drop_dead_refreshes(carrier_id)
         if any(item.carrier_id == carrier_id for item in self._pending.values()):
             return True
         return any(item_carrier == carrier_id for item_carrier, _offer_id in self._refresh.values())
+
+    def _hold_for_refresh(self, carrier_id: str, offer_id: str, cargo_id: str) -> None:
+        self._refresh_hold.setdefault((carrier_id, offer_id), set()).add(cargo_id)
+
+    def _cargo_on_refresh_hold(self, carrier_id: str, cargo_id: str) -> bool:
+        return any(
+            item_carrier == carrier_id and cargo_id in cargos
+            for (item_carrier, _offer_id), cargos in self._refresh_hold.items()
+        )
+
+    def _refresh_alive(self, carrier_id: str, offer_id: str) -> bool:
+        """Ответ ещё может прийти. Закрытый диалог и ушедший груз ожидание не держат."""
+        offer = self.world.offers.get(offer_id)
+        if offer is None or offer.carrier_id != carrier_id:
+            return False
+        cargo = self.world.cargos.get(offer.cargo_id)
+        if not self._cargo_free(cargo, self.world.deals):
+            return False
+        return bool(offer.conversation_id) and self.world._conversation_open(offer.conversation_id)
+
+    def _drop_dead_refreshes(self, carrier_id: str | None = None) -> None:
+        """Снять повторный опрос, на который ответа уже не будет.
+
+        Иначе ожидание остаётся навсегда и держит отложенные предложения всей ТК.
+        """
+        dead = [
+            round_id
+            for round_id, (item_carrier, offer_id) in self._refresh.items()
+            if (carrier_id is None or item_carrier == carrier_id) and not self._refresh_alive(item_carrier, offer_id)
+        ]
+        for round_id in dead:
+            item_carrier, offer_id = self._refresh.pop(round_id)
+            self._refresh_hold.pop((item_carrier, offer_id), None)
 
     def _defer_offer(self, offer_id: str | None) -> None:
         if offer_id is None or offer_id in self._waiting_offers:
@@ -2212,7 +2252,9 @@ class CarrierAgent:
         algorithm, node = self._initiative_entry(carrier_id, "own_cargo")
         if not self._walk_initiative(flow, algorithm, node):
             # Оборванная цепочка: груз не должен зависнуть — он едет своей машиной.
-            flow.carry = True
+            # Исключение — ждём свежую ставку круга: своим рейсом он пока не уезжает.
+            if not self._cargo_on_refresh_hold(carrier_id, cargo.cargo_id):
+                flow.carry = True
         return flow.changed, flow.carry
 
     def _walk_initiative(self, flow: _Initiative, algorithm: Algorithm, node: Node | None) -> bool:
@@ -2236,7 +2278,9 @@ class CarrierAgent:
                 node = algorithm.follow(node, "next")
             else:
                 if kind == "own_trip":
-                    flow.carry = True
+                    cargo = flow.cargo
+                    if cargo is None or not self._cargo_on_refresh_hold(flow.carrier_id, cargo.cargo_id):
+                        flow.carry = True
                 elif kind == "refresh_rate" and flow.inquiry is not None:
                     # «Нет» у свежести. Свежий опрос этот блок не предлагает: сделку ставит propose_solo.
                     if not self._rate_is_fresh(flow.carrier_id, flow.inquiry.memory_offer_id):
@@ -2445,6 +2489,10 @@ class CarrierAgent:
         """
         if self._close_known_pair(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id):
             return True
+        if self._cargo_on_refresh_hold(carrier_id, cargo.cargo_id):
+            # Ставка запрошена заново. Предложение ждёт ответ и одним рейсом не уходит.
+            self._defer_offer(offer_id)
+            return True
         self._propose_confirmed_solos(carrier_id, except_cargo=cargo.cargo_id)
         return self._ask_leg(carrier_id, cargo, rate, kind=kind, customer=customer, offer_id=offer_id)
 
@@ -2471,6 +2519,10 @@ class CarrierAgent:
         if stored is None:
             return False
         status = self._close_answered_pair(confirmed, stored)
+        if status == "stale":
+            # Пара собралась, но цифра старая. Груз ждёт ответ и своим рейсом не уезжает.
+            self._hold_for_refresh(carrier_id, confirmed.memory_offer_id, confirmed.new_cargo_id)
+            return False
         return status in {"closed", "voiced"}
 
     def _ask_leg(
@@ -3026,6 +3078,7 @@ class CarrierAgent:
     def _finish_refresh(self, carrier_id: str, offer_id: str, round_id: str, envelope: dict[str, Any]) -> bool:
         """Ответ на запрос перед сделкой. Ставку обновляет и больше ничего: сделку откроет следующее решение."""
         self._refresh.pop(round_id, None)
+        self._refresh_hold.pop((carrier_id, offer_id), None)
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._answered[(carrier_id, offer_id)] = (True, float(raw))
