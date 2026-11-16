@@ -504,6 +504,27 @@ dialog {
   padding: 16px;
 }
 
+/* Крестик поп-апа: тот же вид, что #thread-close в шапке диалога (12px, padding 3px 9px). */
+button.dialog-x {
+  flex: none;
+  align-self: flex-start;
+  margin: 0;
+  padding: 3px 9px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+/* Окна без шапки: тот же отступ от края, что у крестика диалога (padding шапки 10px 12px). */
+dialog > button.dialog-x {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 2;
+}
+#miss-dialog,
+#reset-dialog {
+  padding-right: 52px;
+}
+
 dialog.sheet {
   width: min(760px, 94vw);
   max-height: 86vh;
@@ -604,6 +625,13 @@ a.nav-link:visited {
   color: #e7eef4;
   -webkit-text-fill-color: #e7eef4;
   text-decoration: none;
+}
+/* Текущий раздел шапки — тем же янтарным, на всех страницах. */
+a.nav-link[aria-current="page"],
+a.nav-link[aria-current="page"]:link,
+a.nav-link[aria-current="page"]:visited {
+  color: var(--amber);
+  -webkit-text-fill-color: var(--amber);
 }
 /* Сводка карточки груза: подпись слева, значение справа; опросы — во всю ширину. */
 #cargo-life.cargo-facts {
