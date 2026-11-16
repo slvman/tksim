@@ -781,6 +781,20 @@ def test_company_api_shows_only_live_offers_and_caps_them(tmp_path):
             },
         )
         assert [row["id"] for row in client.get("/api/companies/ТК2").json()["offers"]] == ["O-C-OVERFLOW-0001"]
+        # «В силе» по снятому опросу со ставкой ставит declined. Это не отказ ТК, строка остаётся.
+        held.state = "declined"
+        held.ask_price = False
+        held.reason = None
+        held.rate_rub = 50_000
+        affirmed = client.get("/api/companies/ТК2").json()["offers"]
+        assert [row["id"] for row in affirmed] == ["O-C-OVERFLOW-0001"]
+        assert affirmed[0]["state_label"] == "в силе"
+        held.reason = "low_rate"
+        assert client.get("/api/companies/ТК2").json()["offers"] == []
+        held.reason = None
+        held.state = "released"
+        held.ask_price = True
+        held.rate_rub = 0.0
         cargo.state = "searching"
         session.sim.offers["O-C-OVERFLOW-0003"].state = "ready"
         live = client.get("/api/companies/ТК2").json()["offers"]

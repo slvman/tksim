@@ -19,6 +19,8 @@ _TERMINAL_CARGO = frozenset({"delivered", "expired"})
 _OPEN_OFFER = frozenset({"sent", "quoted"}) | LIVE_STATES
 # Снятый запрос экспедитор ещё не закрыл ответом «уже не предлагаю»: ТК на него рассчитывает.
 _LISTED_OFFER = _OPEN_OFFER | frozenset({"released"})
+# Настоящий отказ ТК. ``declined`` без этих причин — пометка «в силе, в раунд не возвращать».
+_CARRIER_REFUSAL = frozenset({"low_rate", "no_truck", "truck_busy", "late"})
 
 
 def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
@@ -254,12 +256,11 @@ def _offer_rank(offer: Offer) -> tuple[int, int]:
     return (offer.round, seq)
 
 
-def _forwarder_withdrew(sim: WorldSim) -> dict[tuple[str, str, str], tuple[int, int]]:
-    """До какого раунда пара (груз, экспедитор, перевозчик) снята ответом «уже не предлагаю».
+def _latest_round_answer(sim: WorldSim) -> dict[tuple[str, str, str], tuple[bool, tuple[int, int]]]:
+    """Последний ответ на «ещё в силе?» по паре (груз, экспедитор, перевозчик) и ранг оффера.
 
-    Вопрос ТК идёт в последний оффер, а снимает и предыдущие раунды той же пары: новый раунд
-    уже перевёл их в ``released`` и выдал им новые id. Ответ новее этой границы пару не снимает.
-    Пока такого ответа нет, снятие запроса, конец дня и закрытый груз для ТК груз не снимают.
+    Вопрос ТК идёт в последний оффер и покрывает предыдущие раунды той же пары: новый раунд
+    уже перевёл их в ``released`` и выдал им новые id. Ответ новее этой границы их не касается.
     """
     latest: dict[tuple[str, str, str], tuple[str, int, bool, tuple[int, int]]] = {}
     for message in sim.bus.messages.values():
@@ -283,11 +284,34 @@ def _forwarder_withdrew(sim: WorldSim) -> dict[tuple[str, str, str], tuple[int, 
         previous = latest.get(key)
         if previous is None or stamp[:2] >= previous[:2]:
             latest[key] = stamp
-    return {key: stamp[3] for key, stamp in latest.items() if not stamp[2]}
+    return {key: (stamp[2], stamp[3]) for key, stamp in latest.items()}
+
+
+def _offer_counts(offer: Offer, answer: tuple[bool, tuple[int, int]] | None) -> bool:
+    """Груз ещё можно брать в круг или прямой рейс.
+
+    «Уже не предлагаю» снимает этот раунд и более ранние. Пока такого ответа нет, снятие
+    запроса, конец дня и закрытый груз строку не убирают. ``declined`` после «в силе» на
+    снятом опросе со ставкой — не отказ ТК: экспедитор подтвердил груз и назвал ставку.
+    """
+    rank = _offer_rank(offer)
+    if answer is not None and not answer[0] and rank <= answer[1]:
+        return False
+    if offer.state in _LISTED_OFFER:
+        return True
+    return (
+        offer.state == "declined"
+        and offer.reason not in _CARRIER_REFUSAL
+        and answer is not None
+        and answer[0]
+        and rank <= answer[1]
+    )
 
 
 def _listed_label(offer: Offer) -> str:
-    """В списке снятый запрос не называется «снято»: груз для ТК ещё в силе."""
+    """В списке снятый запрос не называется «снято», а подтверждённый — «отказ»."""
+    if offer.state == "declined":
+        return "в силе"
     if offer.state != "released":
         return label(offer.state)
     if offer.counter_rate_rub is not None:
@@ -302,17 +326,15 @@ def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
 
     Груз уходит из списка только после ответа экспедитора «уже не предлагаю» на вопрос
     «ещё в силе?». До этого снятый запрос остаётся: по нему строят круг или прямой рейс.
-    Отказ и подтверждённая сделка в список не идут — сделка видна в «Рейсах и сделках».
+    Ответ «в силе» по снятому опросу со ставкой оставляет строку, хотя состояние становится
+    ``declined``. Отказ ТК и подтверждённая сделка в список не идут — сделка видна в «Рейсах».
     """
-    withdrawn = _forwarder_withdrew(sim)
+    answers = _latest_round_answer(sim)
     rows = []
     for offer in sim.offers.values():
         if company_id not in {offer.forwarder_id, offer.carrier_id}:
             continue
-        if offer.state not in _LISTED_OFFER:
-            continue
-        ceiling = withdrawn.get((offer.cargo_id, offer.forwarder_id, offer.carrier_id))
-        if ceiling is not None and _offer_rank(offer) <= ceiling:
+        if not _offer_counts(offer, answers.get((offer.cargo_id, offer.forwarder_id, offer.carrier_id))):
             continue
         cargo = sim.cargos.get(offer.cargo_id)
         if cargo is None:
