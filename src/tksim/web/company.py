@@ -247,25 +247,43 @@ def _offer_updated(sim: WorldSim, offer: Offer, cargo: Cargo) -> str:
     return moment.isoformat()
 
 
-def _forwarder_withdrew(sim: WorldSim) -> set[str]:
-    """Офферы, по которым последний ответ на «ещё в силе?» — «уже не предлагаю».
+def _offer_rank(offer: Offer) -> tuple[int, int]:
+    """Порядок раунда: номер раунда, затем хвост id. Новый оффер экспедитора больше старого."""
+    tail = offer.offer_id.rsplit("-", 1)[-1]
+    seq = int(tail) if tail.isdigit() else 0
+    return (offer.round, seq)
 
+
+def _forwarder_withdrew(sim: WorldSim) -> dict[tuple[str, str, str], tuple[int, int]]:
+    """До какого раунда пара (груз, экспедитор, перевозчик) снята ответом «уже не предлагаю».
+
+    Вопрос ТК идёт в последний оффер, а снимает и предыдущие раунды той же пары: новый раунд
+    уже перевёл их в ``released`` и выдал им новые id. Ответ новее этой границы пару не снимает.
     Пока такого ответа нет, снятие запроса, конец дня и закрытый груз для ТК груз не снимают.
     """
-    latest: dict[str, tuple[str, int, bool]] = {}
+    latest: dict[tuple[str, str, str], tuple[str, int, bool, tuple[int, int]]] = {}
     for message in sim.bus.messages.values():
         envelope = message.envelope
         if not envelope or envelope.get("type") != "round_answer":
             continue
         offer_id = envelope.get("offer_id")
-        if not isinstance(offer_id, str) or not offer_id:
-            continue
+        offer = sim.offers.get(offer_id) if isinstance(offer_id, str) else None
+        if offer is not None:
+            key = (offer.cargo_id, offer.forwarder_id, offer.carrier_id)
+            rank = _offer_rank(offer)
+        else:
+            cargo_id = envelope.get("cargo_id")
+            conversation = sim.bus.conversations.get(message.conversation_id)
+            if not isinstance(cargo_id, str) or conversation is None:
+                continue
+            key = (cargo_id, conversation.forwarder_id, conversation.carrier_id)
+            rank = (10**9, 10**9)
         moment = "" if message.sim_at is None else message.sim_at.isoformat()
-        stamp = (moment, message.seq, bool(envelope.get("valid")))
-        previous = latest.get(offer_id)
+        stamp = (moment, message.seq, bool(envelope.get("valid")), rank)
+        previous = latest.get(key)
         if previous is None or stamp[:2] >= previous[:2]:
-            latest[offer_id] = stamp
-    return {offer_id for offer_id, stamp in latest.items() if not stamp[2]}
+            latest[key] = stamp
+    return {key: stamp[3] for key, stamp in latest.items() if not stamp[2]}
 
 
 def _listed_label(offer: Offer) -> str:
@@ -291,7 +309,10 @@ def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
     for offer in sim.offers.values():
         if company_id not in {offer.forwarder_id, offer.carrier_id}:
             continue
-        if offer.state not in _LISTED_OFFER or offer.offer_id in withdrawn:
+        if offer.state not in _LISTED_OFFER:
+            continue
+        ceiling = withdrawn.get((offer.cargo_id, offer.forwarder_id, offer.carrier_id))
+        if ceiling is not None and _offer_rank(offer) <= ceiling:
             continue
         cargo = sim.cargos.get(offer.cargo_id)
         if cargo is None:

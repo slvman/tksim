@@ -728,6 +728,16 @@ def test_company_api_shows_only_live_offers_and_caps_them(tmp_path):
         # Груз закрыт в мире, но экспедитор «уже не предлагаю» не говорил.
         cargo.state = "expired"
         assert [row["id"] for row in client.get("/api/companies/ТК2").json()["offers"]] == ["O-C-OVERFLOW-0001"]
+        # Прошлый раунд той же пары: вопрос уйдёт в новый id, а снять должен и старый.
+        previous = session.sim.offers["O-C-OVERFLOW-0002"]
+        previous.state = "released"
+        previous.round = 1
+        previous.ask_price = True
+        held.round = 2
+        assert [row["id"] for row in client.get("/api/companies/ТК2").json()["offers"]] == [
+            "O-C-OVERFLOW-0002",
+            "O-C-OVERFLOW-0001",
+        ]
         conversation = session.sim.bus.start(
             forwarder_id="Эксп1",
             carrier_id="ТК2",
@@ -748,6 +758,15 @@ def test_company_api_shows_only_live_offers_and_caps_them(tmp_path):
             },
         )
         assert client.get("/api/companies/ТК2").json()["offers"] == []
+        # Раунд новее ответа экспедитор уже снова предложил: старое «нет» его не прячет.
+        later = session.sim.offers["O-C-OVERFLOW-0004"]
+        later.state = "released"
+        later.round = 3
+        later.ask_price = True
+        assert [row["id"] for row in client.get("/api/companies/ТК2").json()["offers"]] == ["O-C-OVERFLOW-0004"]
+        later.state = "declined"
+        previous.state = "declined"
+        held.round = 1
         session.sim._post_message(
             conversation_id=conversation.conversation_id,
             sender="Эксп1",
