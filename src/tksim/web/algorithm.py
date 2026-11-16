@@ -23,6 +23,7 @@ from tksim.algorithm import (
     parse_algorithm,
     upgrade_document,
 )
+from tksim.forwarder_algorithm import ForwarderAlgorithm
 from tksim.scenario import Company, Scenario, with_company_algorithm
 from tksim.web.settings import SettingsError
 
@@ -31,7 +32,7 @@ class AlgorithmConflict(SettingsError):
     """Схему успели изменить, пока её правили в редакторе: дневной агент или другая вкладка."""
 
 
-def revision(algorithm: Algorithm) -> str:
+def revision(algorithm: Algorithm | ForwarderAlgorithm) -> str:
     """Отметка версии схемы: редактор шлёт её при сохранении, чтобы не затереть чужую правку."""
     text = json.dumps(algorithm.to_dict(), ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
@@ -138,10 +139,22 @@ def algorithm_payload(
     """Схема ТК для редактора. ``daily_agent`` — компания, числа схемы которой меняет дневной агент."""
     company = _carrier(scenario, company_id)
     policy = company.policy
+    carriers = [
+        {
+            "id": item.company_id,
+            "name": item.name,
+            "color": item.color,
+            "own": item.company_id in store.companies,
+        }
+        for item in scenario.companies
+        if item.kind == "carrier"
+    ]
     return {
         "id": company.company_id,
         "name": company.name,
         "color": company.color,
+        # Чья схема: редактор один на ТК и экспедиторов (``tksim.web.forwarder_algorithm``).
+        "side": "carrier",
         "own": company_id in store.companies,
         "daily_agent": company_id == daily_agent,
         "revision": revision(store.effective(company_id)),
@@ -154,15 +167,8 @@ def algorithm_payload(
             "carrier_offer_window_max": policy.carrier_offer_window_max,
             "carrier_stall_max_min": policy.carrier_stall_max_min,
         },
-        "carriers": [
-            {
-                "id": item.company_id,
-                "name": item.name,
-                "color": item.color,
-                "own": item.company_id in store.companies,
-            }
-            for item in scenario.companies
-            if item.kind == "carrier"
-        ],
+        "carriers": carriers,
+        # Компании с такой же схемой: вкладки редактора и «Скопировать с».
+        "peers": carriers,
         "catalog": catalog(),
     }

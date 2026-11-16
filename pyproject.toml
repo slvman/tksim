@@ -34,7 +34,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build]
-exclude = ["/.env", "/.env.*", "/secrets.toml", "/system_settings.json", "/company_settings.json", "/carrier_algorithms.json"]
+exclude = ["/.env", "/.env.*", "/secrets.toml", "/system_settings.json", "/company_settings.json", "/carrier_algorithms.json", "/forwarder_algorithms.json"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "scenario.toml" = "tksim/_data/scenario.toml"

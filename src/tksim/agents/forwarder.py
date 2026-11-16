@@ -11,17 +11,31 @@
 
 Отказ «не успеть к погрузке» (`late`) закрывает исходящие опросы этого груза этой ТК.
 Рост цены заказчика их не возобновляет. Входящий запрос самой ТК экспедитор по-прежнему отвечает.
+
+Порядок шагов — схема компании (``tksim.forwarder_algorithm``): новый груз, раунд, шаг переговоров,
+подтверждение ТК и её вопрос «груз ещё в силе?» идут от своего входа по связям до блока без выхода.
+Встроенная схема повторяет порядок, который раньше был зашит здесь. Любая правка этого порядка
+сразу вносится в блоки и во встроенную схему, правка схемы — сюда.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from tksim.agents.rules import carrier_ask_too_high, offer_rate, reduce_margin, starting_margin_pct
+from tksim.agents.rules import (
+    CARRIER_ASK_OVER_PCT,
+    carrier_ask_too_high,
+    offer_rate,
+    reduce_margin,
+    starting_margin_pct,
+)
+from tksim.algorithm import Node
 from tksim.bus.envelope import render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo
+from tksim.forwarder_algorithm import ASKED, CARGO, CONFIRM, DEFAULT_ALGORITHM, ROUND, STEP
 from tksim.money import rubles
 from tksim.rates.quote import LADDER_TONNAGE_T
 from tksim.sim.planner import TripPlan, load_deadline
@@ -34,6 +48,26 @@ if TYPE_CHECKING:
 
 def _proposal_text(rate_rub: float) -> str:
     return f"Предлагаю заключить сделку по ставке {_money(rate_rub)} ₽."
+
+
+@dataclass
+class _Step:
+    """Один проход схемы экспедитора: от входа до блока без выхода."""
+
+    forwarder_id: str
+    stage: str
+    cargo: Cargo | None = None
+    negotiation: Negotiation | None = None
+    # Запрос, по которому пришёл ход ТК: подтверждение перевозки или вопрос «ещё в силе?».
+    offer: Offer | None = None
+    envelope: dict[str, Any] | None = None
+    # Что вернёт проход: мир изменился, шаг прогона стоит повторить.
+    changed: bool = False
+    # Раунд: приемлемые ставки ТК и ТК со ставкой выше потолка — как было до снятия прошлого раунда.
+    facts: tuple[dict[str, int], set[str]] | None = None
+    targets: list[str] | None = None
+    # Машина, забронированная в этом проходе.
+    plan: TripPlan | None = None
 
 
 class ForwarderAgent:
@@ -103,47 +137,45 @@ class ForwarderAgent:
     def _on_deal_confirm(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
         """Бронь и сделка — только здесь, после подтверждения перевозки ТК. «Рейс назначен» закрывает диалог.
 
-        Груз уже ушёл другому ТК — «Снимаю». Машина занята, не успевает или ставка больше не проходит —
-        отказ публикует ТК, экспедитор идёт к следующему готовому.
+        Дальше — схема от входа «ТК подтвердила перевозку». Груз уже ушёл другому ТК — «Снимаю».
+        Машина занята, не успевает или ставка больше не проходит — отказ публикует ТК,
+        экспедитор идёт к следующему готовому.
         """
         offer = self.world.offers.get(str(envelope.get("offer_id")))
         if offer is None or offer.forwarder_id != forwarder_id or offer.state != "agreed":
             return False
-        cargo = self.world.cargos.get(offer.cargo_id)
-        existing = None if cargo is None else self.world.deals.get(cargo.cargo_id)
-        if cargo is not None and existing is not None and existing.offer_id == offer.offer_id:
-            plan = self.world.plans.get(cargo.cargo_id)
-            offer.state = "confirmed"
-            self.world._offer_epoch += 1
-            offer.truck_id = existing.truck_id
-            if plan is not None:
-                offer.eta = plan.load_start
-            negotiation = self.world.negotiations.get(cargo.cargo_id)
-            if negotiation is not None:
-                negotiation.chosen = offer.offer_id
-                negotiation.deal_wait_until = None
-                negotiation.queue.clear()
-                negotiation.pending_rates.clear()
-                negotiation.awaiting_counter.clear()
-            fields: dict[str, Any] = {"deal_id": existing.deal_id, "truck_id": existing.truck_id}
-            if plan is not None:
-                fields["eta_pickup"] = plan.load_start.isoformat()
-            self._post_forwarder(
-                offer,
-                "scheduled",
-                fields,
-                f"Рейс назначен, сделка {existing.deal_id}.",
-            )
-            if offer.conversation_id:
-                self.world.bus.close(offer.conversation_id)
-            self._release_others(cargo.cargo_id, keep=offer.offer_id)
+        flow = _Step(
+            forwarder_id,
+            CONFIRM,
+            cargo=self.world.cargos.get(offer.cargo_id),
+            negotiation=self.world.negotiations.get(offer.cargo_id),
+            offer=offer,
+            envelope=envelope,
+            changed=True,
+        )
+        return self._run(flow, "fw_confirm")
+
+    def _booked(self, flow: _Step) -> bool:
+        """Машина по этому предложению уже забронирована: ТК закрыла круг до разбора подтверждения."""
+        offer = cast(Offer, flow.offer)
+        existing = None if flow.cargo is None else self.world.deals.get(flow.cargo.cargo_id)
+        return existing is not None and existing.offer_id == offer.offer_id
+
+    def _cargo_open(self, cargo: Cargo | None) -> bool:
+        return cargo is not None and cargo.cargo_id not in self.world.deals and cargo.state in {"new", "searching"}
+
+    def _book_truck(self, flow: _Step) -> bool:
+        """Бронь машины, которую назвала ТК. Отказ при неудаче публикует ТК."""
+        offer = cast(Offer, flow.offer)
+        if self._booked(flow):
             return True
-        if cargo is None or cargo.cargo_id in self.world.deals or cargo.state not in {"new", "searching"}:
+        if not self._cargo_open(flow.cargo):
+            # Схема не спросила «Груз ещё свободен?»: бронировать занятый груз нельзя.
             self._send_release(offer)
-            return True
-        plan = self.world.carrier.plan_for_booking(offer, envelope.get("truck_id"))
+            return False
+        plan = self.world.carrier.plan_for_booking(offer, (flow.envelope or {}).get("truck_id"))
         if plan is None:
-            return True
+            return False
         reason = self.world.carrier.book_plan(
             plan,
             kind="carriage",
@@ -154,12 +186,25 @@ class ForwarderAgent:
         )
         if reason is not None:
             self.world.carrier.decline_unassigned(offer, reason)
-            return True
+            return False
+        flow.plan = plan
+        return True
+
+    def _announce_scheduled(self, flow: _Step) -> None:
+        """«Рейс назначен»: диалог закрыт, остальные запросы по грузу сняты."""
+        offer = cast(Offer, flow.offer)
+        cargo = flow.cargo
+        if cargo is None or not self._booked(flow):
+            # Сделки по этому предложению нет: назначать нечего.
+            self._send_release(offer)
+            return
+        deal = self.world.deals[cargo.cargo_id]
+        plan = flow.plan or self.world.plans.get(cargo.cargo_id)
         offer.state = "confirmed"
         self.world._offer_epoch += 1
-        offer.truck_id = plan.truck_id
-        offer.eta = plan.load_start
-        deal = self.world.deals[cargo.cargo_id]
+        offer.truck_id = deal.truck_id if flow.plan is None else flow.plan.truck_id
+        if plan is not None:
+            offer.eta = plan.load_start
         negotiation = self.world.negotiations.get(cargo.cargo_id)
         if negotiation is not None:
             negotiation.chosen = offer.offer_id
@@ -167,19 +212,21 @@ class ForwarderAgent:
             negotiation.queue.clear()
             negotiation.pending_rates.clear()
             negotiation.awaiting_counter.clear()
+        fields: dict[str, Any] = {"deal_id": deal.deal_id, "truck_id": offer.truck_id}
+        if plan is not None:
+            fields["eta_pickup"] = plan.load_start.isoformat()
         self._post_forwarder(
             offer,
             "scheduled",
-            {"deal_id": deal.deal_id, "truck_id": plan.truck_id, "eta_pickup": plan.load_start.isoformat()},
+            fields,
             f"Рейс назначен, сделка {deal.deal_id}.",
         )
         if offer.conversation_id:
             self.world.bus.close(offer.conversation_id)
         self._release_others(cargo.cargo_id, keep=offer.offer_id)
-        return True
 
     def _on_round_ask(self, forwarder_id: str, envelope: dict[str, Any]) -> bool:
-        """В силе ли груз и какая ставка на этот момент.
+        """В силе ли груз и какая ставка на этот момент. Схема от входа «ТК спросила „груз ещё в силе?“».
 
         Свою ставку экспедитор знает и называет её по текущей цене груза (``_asked_rate``):
         и по запросу цены, где её ещё не было, и вместо суммы, названной раньше. Сумма
@@ -192,34 +239,57 @@ class ForwarderAgent:
         для ТК. «Уже не предлагаю» — только если груз забран, снят или переговоров нет.
         """
         offer = self.world.offers.get(str(envelope.get("offer_id") or ""))
-        cargo = None if offer is None else self.world.cargos.get(offer.cargo_id)
-        valid = (
-            offer is not None
-            and offer.forwarder_id == forwarder_id
-            and offer.state != "confirmed"
-            and cargo is not None
-            and cargo.state in {"new", "searching"}
-            and cargo.cargo_id not in self.world.deals
-        )
         if offer is None or not self.world._conversation_open(offer.conversation_id):
             return False
+        flow = _Step(
+            forwarder_id,
+            ASKED,
+            cargo=self.world.cargos.get(offer.cargo_id),
+            negotiation=self.world.negotiations.get(offer.cargo_id),
+            offer=offer,
+            envelope=envelope,
+            changed=True,
+        )
+        return self._run(flow, "fw_asked")
+
+    def _still_offered(self, flow: _Step) -> bool:
+        """Запрос этого экспедитора, рейс по нему не назначен, груз свободен."""
+        offer = cast(Offer, flow.offer)
+        return offer.forwarder_id == flow.forwarder_id and offer.state != "confirmed" and self._cargo_open(flow.cargo)
+
+    @staticmethod
+    def _rate_in_play(offer: Offer) -> bool:
+        """ТК ещё отвечает на ставку или уже ответила «Готов»: ставка в торге, ответ её повторяет."""
+        return not (offer.state in {"released", "declined", "quoted"} or (offer.ask_price and not offer.rate_rub))
+
+    def _name_rate(self, flow: _Step) -> bool:
+        """Ставка на этот момент записывается за запросом; снятый запрос снова в силе для ТК."""
+        offer = cast(Offer, flow.offer)
+        if not self._still_offered(flow) or flow.cargo is None:
+            return False
+        if self._rate_in_play(offer):
+            # Ставка в торге уже названа: заменять её нельзя.
+            return True
+        asked = self._asked_rate(flow.forwarder_id, offer.carrier_id, flow.cargo)
+        if not asked:
+            return False
+        stale = offer.state == "released"
+        offer.rate_rub = float(asked)
+        if stale:
+            # Для ТК запрос снова в силе. В раунд экспедитора он не возвращается.
+            offer.state = "quoted" if offer.ask_price else "declined"
+        self.world._offer_epoch += 1
+        return True
+
+    def _reply_round_ask(self, flow: _Step, *, valid: bool) -> None:
+        """Ответ на вопрос ТК. «В силе» — только пока груз предлагается и запрос не снят."""
+        offer = cast(Offer, flow.offer)
+        envelope = flow.envelope or {}
+        valid = valid and self._still_offered(flow) and offer.state != "released"
         named: float | None = None
-        if valid and cargo is not None:
-            stale = offer.state == "released"
-            if offer.state in {"released", "declined", "quoted"} or (offer.ask_price and not offer.rate_rub):
-                asked = self._asked_rate(forwarder_id, offer.carrier_id, cargo)
-                if asked:
-                    offer.rate_rub = float(asked)
-                    if stale:
-                        # Для ТК запрос снова в силе. В раунд экспедитора он не возвращается.
-                        offer.state = "quoted" if offer.ask_price else "declined"
-                    self.world._offer_epoch += 1
-                elif stale:
-                    valid = False
-        if valid:
-            # Запрос цены без переговоров или без цены груза: ноль из offer.rate_rub не ставка.
-            if offer.rate_rub or not offer.ask_price:
-                named = float(offer.rate_rub)
+        # Запрос цены без переговоров или без цены груза: ноль из offer.rate_rub не ставка.
+        if valid and (offer.rate_rub or not offer.ask_price):
+            named = float(offer.rate_rub)
         cargo_id = str(envelope.get("cargo_id") or offer.cargo_id)
         fields: dict[str, Any] = {
             "round_id": envelope.get("round_id"),
@@ -237,12 +307,11 @@ class ForwarderAgent:
         answer = {"run": self.world.engine.run_id, "type": "round_answer", **fields}
         self.world._post_message(
             conversation_id=offer.conversation_id or "",
-            sender=forwarder_id,
+            sender=flow.forwarder_id,
             recipient=offer.carrier_id,
             text=render(text, answer),
             envelope=answer,
         )
-        return True
 
     def _asked_rate(self, forwarder_id: str, carrier_id: str, cargo: Cargo) -> int | None:
         """Ставка экспедитора для этой ТК, пока в диалоге был только запрос цены.
@@ -290,7 +359,202 @@ class ForwarderAgent:
             if offer.cargo_id == cargo_id and offer.offer_id != keep and offer.state in {"sent", "quoted"} | LIVE_STATES:
                 self._send_release(offer)
 
-    def _open_negotiation(self, forwarder_id: str, cargo: Cargo) -> Negotiation:
+    # --- Схема компании: порядок шагов экспедитора ---
+
+    def _run(self, flow: _Step, entry: str) -> bool:
+        """Идти от входа по связям до блока без выхода. True — мир изменился."""
+        algorithm = self.world._company(flow.forwarder_id).forwarder_flow
+        node = algorithm.entry(entry)
+        if node is None:
+            # Входа в схеме компании нет: эту цепочку ведёт встроенная схема.
+            algorithm = DEFAULT_ALGORITHM
+            node = algorithm.entry(entry)
+        for _ in range(len(algorithm.nodes) + 1):
+            if node is None or flow.stage not in node.stages:
+                break
+            block = node.block
+            if block.opens is not None:
+                node = algorithm.follow(node, "next")
+            elif block.group == "check":
+                node = algorithm.follow(node, "yes" if self._check(flow, node) else "no")
+            elif block.ports:
+                self._act(flow, node)
+                node = algorithm.follow(node, "next")
+            else:
+                self._finish(flow, node)
+                break
+        return flow.changed
+
+    def _number(self, flow: _Step, node: Node, key: str) -> float:
+        """Число блока. Пустое — «как в настройках компании»."""
+        value = node.param(key)
+        if value is None:
+            spec = next(item for item in node.block.params if item.key == key)
+            value = getattr(self.world._company(flow.forwarder_id).policy, cast(str, spec.inherit))
+        return float(cast(float, value))
+
+    def _talks(self, flow: _Step) -> tuple[Cargo, Negotiation]:
+        """Груз и переговоры прохода. По новому грузу переговоры создаются здесь, если схема не назначила маржу."""
+        cargo = cast(Cargo, flow.cargo)
+        if flow.negotiation is None:
+            policy = self.world._company(flow.forwarder_id).policy
+            flow.negotiation = self._new_negotiation(
+                flow.forwarder_id, cargo, desired=policy.margin_pct, lift_max=policy.margin_lift_max_pct
+            )
+        return cargo, flow.negotiation
+
+    def _check(self, flow: _Step, node: Node) -> bool:
+        kind = node.type
+        now = self.world.engine.clock.now
+        if kind == "fw_dialogs_open":
+            return self.world._dialogs_allowed()
+        if kind == "fw_booked":
+            return self._booked(flow)
+        if kind == "fw_cargo_open":
+            return self._cargo_open(flow.cargo)
+        if kind == "fw_book_truck":
+            return self._book_truck(flow)
+        if kind == "fw_still_offered":
+            return self._still_offered(flow)
+        if kind == "fw_rate_in_play":
+            return self._rate_in_play(cast(Offer, flow.offer))
+        if kind == "fw_name_rate":
+            return self._name_rate(flow)
+        if kind == "fw_was_released":
+            return cast(Offer, flow.offer).state == "released"
+        cargo, negotiation = self._talks(flow)
+        forwarder_id = flow.forwarder_id
+        if kind == "fw_has_targets":
+            return bool(self._round_targets(flow))
+        if kind == "fw_price_asked":
+            return negotiation.price_asked
+        if kind == "fw_paused":
+            return negotiation.next_round_at is not None
+        if kind == "fw_pause_over":
+            return negotiation.next_round_at is None or now >= negotiation.next_round_at
+        if kind == "fw_cut_due":
+            return negotiation.pending_cut
+        if kind == "fw_has_offers":
+            sent = any(offer_id in self.world.offers for offer_id in negotiation.offered.values())
+            return sent or bool(negotiation.queue)
+        if kind == "fw_deal_pending":
+            return any(
+                offer_id in self.world.offers and self.world.offers[offer_id].state in {"proposed", "agreed"}
+                for offer_id in negotiation.proposed
+            )
+        if kind == "fw_deal_wait_over":
+            return negotiation.deal_wait_until is None or now >= negotiation.deal_wait_until
+        if kind == "fw_collecting":
+            if negotiation.collect_until is None or now >= negotiation.collect_until:
+                return False
+            unread = any(offer_id not in self.world.offers for offer_id in negotiation.offered.values())
+            return unread or any(offer.state == "sent" for offer in self._live_offers(negotiation))
+        if kind == "fw_next_queue":
+            collect = int(self._number(flow, node, "collect"))
+            sent = self._outreach_next(forwarder_id, cargo, negotiation, collect_min=collect)
+            flow.changed |= sent
+            return sent
+        if kind == "fw_answer_counter":
+            sent = self._send_counters(
+                forwarder_id,
+                cargo,
+                negotiation,
+                over_pct=self._number(flow, node, "over"),
+                collect_min=int(self._number(flow, node, "collect")),
+            )
+            flow.changed |= sent
+            return sent
+        if kind == "fw_has_ready":
+            return self._next_ready(negotiation) is not None
+        if kind == "fw_queue_left":
+            return bool(negotiation.queue)
+        if kind == "fw_low_declined":
+            floor = self.world._company(forwarder_id).policy.margin_floor_pct
+            declined = any(
+                offer_id in self.world.offers
+                and self.world.offers[offer_id].state == "declined"
+                and self.world.offers[offer_id].reason == "low_rate"
+                for offer_id in negotiation.offered.values()
+            )
+            return declined and negotiation.margin_pct > floor
+        raise ValueError(f"unknown check block: {kind}")
+
+    def _act(self, flow: _Step, node: Node) -> None:
+        """Блок с выходом «далее»: действие, за которым решение идёт дальше."""
+        kind = node.type
+        cargo = cast(Cargo, flow.cargo)
+        if kind == "fw_start_margin":
+            if flow.negotiation is None:
+                flow.negotiation = self._new_negotiation(
+                    flow.forwarder_id,
+                    cargo,
+                    desired=self._number(flow, node, "desired"),
+                    lift_max=self._number(flow, node, "lift"),
+                )
+            return
+        cargo, negotiation = self._talks(flow)
+        if kind == "fw_reset_round":
+            self._reset_round(flow)
+        elif kind == "fw_resume":
+            negotiation.next_round_at = None
+            negotiation.pending_cut = False
+            flow.changed = True
+        elif kind == "fw_reduce_margin":
+            floor = self.world._company(flow.forwarder_id).policy.margin_floor_pct
+            negotiation.margin_pct = reduce_margin(negotiation.margin_pct, self._number(flow, node, "step"), floor)
+            negotiation.pending_cut = False
+        elif kind == "fw_drop_silent":
+            for offer in self._live_offers(negotiation):
+                if offer.state == "sent":
+                    self._timeout_sent(offer)
+        else:
+            raise ValueError(f"unknown action block: {kind}")
+
+    def _finish(self, flow: _Step, node: Node) -> None:
+        """Блок без выхода: последний ход прохода."""
+        kind = node.type
+        if kind == "fw_wait_step":
+            return
+        if kind == "fw_scheduled":
+            self._announce_scheduled(flow)
+            return
+        if kind == "fw_release":
+            self._send_release(cast(Offer, flow.offer))
+            return
+        if kind in {"fw_reply_valid", "fw_reply_gone"}:
+            self._reply_round_ask(flow, valid=kind == "fw_reply_valid")
+            return
+        cargo, negotiation = self._talks(flow)
+        forwarder_id = flow.forwarder_id
+        now = self.world.engine.clock.now
+        if kind == "fw_begin_round":
+            negotiation.next_round_at = None
+            self._send_round(forwarder_id, cargo, negotiation)
+            flow.changed = True
+        elif kind == "fw_postpone":
+            negotiation.next_round_at = self.world._next_morning(now)
+            negotiation.collect_until = None
+        elif kind == "fw_plan_round":
+            negotiation.next_round_at = self.world._later(now, self._number(flow, node, "hours") * 3600)
+            flow.changed = True
+        elif kind == "fw_plan_cut":
+            negotiation.pending_cut = True
+            negotiation.next_round_at = self.world._later(now, self._number(flow, node, "after") * 60)
+            flow.changed = True
+        elif kind == "fw_ask_prices":
+            self._ask_prices(flow, int(self._number(flow, node, "collect")))
+        elif kind == "fw_poll_queue":
+            self._poll_queue(flow, int(self._number(flow, node, "collect")))
+        elif kind == "fw_propose_deal":
+            ready = self._next_ready(negotiation)
+            if ready is not None:
+                self._propose_deal(forwarder_id, negotiation, ready, wait_min=int(self._number(flow, node, "wait")))
+                flow.changed = True
+        else:
+            raise ValueError(f"unknown outcome block: {kind}")
+
+    def _new_negotiation(self, forwarder_id: str, cargo: Cargo, *, desired: float, lift_max: float) -> Negotiation:
+        """Переговоры по грузу со стартовой маржой: желаемая плюс надбавка за разброс, не ниже пола."""
         company = self.world._company(forwarder_id)
         quote = self.world.provider.quote(
             from_city_id=cargo.origin_city_id,
@@ -299,98 +563,33 @@ class ForwarderAgent:
             weight_t=LADDER_TONNAGE_T,
         )
         margin = starting_margin_pct(
-            desired=company.policy.margin_pct,
-            lift_max=company.policy.margin_lift_max_pct,
+            desired=desired,
+            lift_max=lift_max,
             spread=quote.spread_rub_per_km,
             mean_spread=self.world._mean_spread,
             roll=stream_rng(self.world.seed, f"margin:{cargo.cargo_id}").random(),
         )
         margin = max(company.policy.margin_floor_pct, margin)
-        negotiation = Negotiation(forwarder_id=forwarder_id, margin_pct=margin)
-        self._send_round(forwarder_id, cargo, negotiation)
-        return negotiation
+        return Negotiation(forwarder_id=forwarder_id, margin_pct=margin)
+
+    def _open_negotiation(self, forwarder_id: str, cargo: Cargo) -> Negotiation:
+        """Новый груз: схема от входа «У экспедитора новый груз» — стартовая маржа и первый раунд."""
+        flow = _Step(forwarder_id, CARGO, cargo=cargo)
+        self._run(flow, "fw_cargo")
+        return self._talks(flow)[1]
 
     def _advance_negotiation(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
         """Запрос цены / опрос со ставкой → ответ → следующая из очереди → предложение сделки.
 
+        Схема от входа «Шаг переговоров по грузу». Во встроенной схеме порядок такой.
         Пока предложение сделки ждёт ответа, новые опросы и встречные ставки не идут; по истечении
-        ``forwarder_deal_wait_min`` сделка предлагается следующему готовому без отзыва первого.
-        Когда очередь пуста и живых предложений нет — прежняя логика раундов и снижения маржи.
+        срока ответа сделка предлагается следующему готовому без отзыва первого.
+        Когда очередь пуста и живых предложений нет — раунды и снижение маржи.
         Встречная, ставшая приемлемой с ростом цены груза, уходит сразу, не дожидаясь раунда.
         В последние минуты дня новый раунд не начинается и живые предложения не снимаются:
         их закроет конец дня.
         """
-        now = self.world.engine.clock.now
-        if negotiation.next_round_at is not None:
-            if now < negotiation.next_round_at:
-                if not self._send_counters(forwarder_id, cargo, negotiation):
-                    return False
-                negotiation.next_round_at = None
-                negotiation.pending_cut = False
-                return True
-            if not self.world._dialogs_allowed():
-                negotiation.collect_until = None
-                negotiation.next_round_at = self.world._next_morning(now)
-                return False
-            negotiation.next_round_at = None
-            if negotiation.pending_cut:
-                policy = self.world._company(forwarder_id).policy
-                negotiation.margin_pct = reduce_margin(
-                    negotiation.margin_pct, policy.margin_cut_points, policy.margin_floor_pct
-                )
-                negotiation.pending_cut = False
-            self._send_round(forwarder_id, cargo, negotiation)
-            return True
-        offers = [
-            self.world.offers[offer_id] for offer_id in negotiation.offered.values() if offer_id in self.world.offers
-        ]
-        if not offers and not negotiation.queue:
-            return False
-        waiting = [
-            self.world.offers[offer_id]
-            for offer_id in negotiation.proposed
-            if offer_id in self.world.offers and self.world.offers[offer_id].state in {"proposed", "agreed"}
-        ]
-        if waiting:
-            if negotiation.deal_wait_until is not None and now < negotiation.deal_wait_until:
-                return False
-            nxt = self._next_ready(negotiation)
-            if nxt is None:
-                return False
-            self._propose_deal(forwarder_id, negotiation, nxt)
-            return True
-        unread = any(offer_id not in self.world.offers for offer_id in negotiation.offered.values())
-        if unread and negotiation.collect_until is not None and now < negotiation.collect_until:
-            return False
-        live = self._live_offers(negotiation)
-        pending = [offer for offer in live if offer.state == "sent"]
-        if pending and negotiation.collect_until is not None and now < negotiation.collect_until:
-            return False
-        if pending:
-            for offer in pending:
-                self._timeout_sent(offer)
-            if self._outreach_next(forwarder_id, cargo, negotiation):
-                return True
-        # Сначала оставшиеся ТК раунда той же ставкой, потом ответы на ставки ТК отдельным раундом.
-        if self._outreach_next(forwarder_id, cargo, negotiation):
-            return True
-        if self._send_counters(forwarder_id, cargo, negotiation):
-            return True
-        nxt = self._next_ready(negotiation)
-        if nxt is not None:
-            self._propose_deal(forwarder_id, negotiation, nxt)
-            return True
-        if negotiation.queue:
-            return False
-        policy = self.world._company(forwarder_id).policy
-        if any(
-            offer.reason == "low_rate" for offer in offers if offer.state == "declined"
-        ) and negotiation.margin_pct > policy.margin_floor_pct:
-            negotiation.pending_cut = True
-            negotiation.next_round_at = self.world._later(now, policy.margin_cut_after_min * 60)
-            return True
-        negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
-        return True
+        return self._run(_Step(forwarder_id, STEP, cargo=cargo, negotiation=negotiation), "fw_step")
 
     def _live_offers(self, negotiation: Negotiation) -> list[Offer]:
         return [
@@ -409,8 +608,18 @@ class ForwarderAgent:
         if offer.conversation_id:
             self.world.bus.close(offer.conversation_id)
 
-    def _outreach_next(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
-        """Уходит ровно один следующий offer со ставкой из очереди, если сейчас нет живого опроса."""
+    def _outreach_next(
+        self,
+        forwarder_id: str,
+        cargo: Cargo,
+        negotiation: Negotiation,
+        *,
+        collect_min: int | None = None,
+    ) -> bool:
+        """Уходит ровно один следующий offer со ставкой из очереди, если сейчас нет живого опроса.
+
+        ``collect_min`` — окно сбора ответов из блока схемы; None — из настроек компании.
+        """
         if self._live_offers(negotiation):
             return False
         if not self.world._dialogs_allowed():
@@ -433,22 +642,36 @@ class ForwarderAgent:
             if carrier_id in negotiation.awaiting_counter:
                 negotiation.countered.add(carrier_id)
                 negotiation.awaiting_counter.discard(carrier_id)
-            policy = self.world._company(forwarder_id).policy
-            seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
-            negotiation.collect_until = self.world._later(self.world.engine.clock.now, seconds)
+            negotiation.collect_until = self._collect_until(forwarder_id, collect_min)
             return True
         return False
 
-    def _send_counters(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> bool:
+    def _collect_until(self, forwarder_id: str, collect_min: int | None) -> datetime:
+        """Конец окна сбора ответов, считая от этого момента."""
+        policy = self.world._company(forwarder_id).policy
+        minutes = policy.forwarder_collect_min if collect_min is None else collect_min
+        seconds = self.world._deadline(minutes, policy.forwarder_collect_floor_real_s)
+        return self.world._later(self.world.engine.clock.now, seconds)
+
+    def _send_counters(
+        self,
+        forwarder_id: str,
+        cargo: Cargo,
+        negotiation: Negotiation,
+        *,
+        over_pct: float = CARRIER_ASK_OVER_PCT,
+        collect_min: int | None = None,
+    ) -> bool:
         """Ответ на ставку ТК: приемлемую берём как ставку сделки; выше потолка — шлём максимум экспедитора.
 
         Приемлема встреча/ответ на запрос цены не выше потолка (пол маржи) по текущей цене груза.
         Потолок — наибольшая ставка, которую экспедитор готов платить; уходит один раз, в ``countered``
         не ставится, чтобы при росте цены встречная могла уйти позже. Опросы со ставкой — по одной.
 
-        Если ставка ТК строго больше текущей ставки экспедитора более чем на ``CARRIER_ASK_OVER_PCT``,
-        свою цену не называем: диалог закрывается. Встречная остаётся в ``counters`` — когда потолок
-        дорастёт, уйдёт точный ``offer`` по ней.
+        Если ставка ТК строго больше текущей ставки экспедитора более чем на ``over_pct`` (число блока
+        схемы, по умолчанию ``CARRIER_ASK_OVER_PCT``), свою цену не называем: диалог закрывается.
+        Встречная остаётся в ``counters`` — когда потолок дорастёт, уйдёт точный ``offer`` по ней.
+        ``collect_min`` — окно сбора ответов из блока схемы; None — из настроек компании.
         """
         policy = self.world._company(forwarder_id).policy
         ceiling = offer_rate(cargo.price_rub or 0, policy.margin_floor_pct)
@@ -487,7 +710,7 @@ class ForwarderAgent:
             ):
                 continue
             if offer.high_ask_closed or carrier_ask_too_high(
-                offer.counter_rate_rub, self._gap_reference_rate(offer, ceiling)
+                offer.counter_rate_rub, self._gap_reference_rate(offer, ceiling), over_pct=over_pct
             ):
                 self._close_high_ask_dialog(offer)
                 continue
@@ -503,7 +726,7 @@ class ForwarderAgent:
             negotiation.pending_basis[carrier_id] = "counter" if carrier_id in exact else "ceiling"
             if carrier_id in exact:
                 negotiation.awaiting_counter.add(carrier_id)
-        if not self._outreach_next(forwarder_id, cargo, negotiation):
+        if not self._outreach_next(forwarder_id, cargo, negotiation, collect_min=collect_min):
             negotiation.round -= 1
             for carrier_id, _rate in batch:
                 if carrier_id in negotiation.queue:
@@ -548,21 +771,27 @@ class ForwarderAgent:
         return {carrier_id: rate for carrier_id, rate in negotiation.counters.items() if rate <= ceiling}
 
     def _send_round(self, forwarder_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
-        """Первый раунд — запрос цены у ТК без ставки экспедитора. Дальше — ставка раунда по одной ТК.
+        """Раунд: схема от входа «Экспедитор начинает раунд».
 
-        Ставка раунда не выше самой дешёвой приемлемой встречной; ТК со встречной получает ровно её.
-        ТК, чья известная встречная выше потолка экспедитора, в раунд не попадает: её ответ заранее
-        известен. Запрос ей уйдёт ровно по встречной, когда цена груза дорастёт до неё.
-        Отказ «не успеть к погрузке» в очередь не попадает и ростом цены не снимается.
+        Во встроенной схеме первый раунд — запрос цены у ТК без ставки экспедитора, дальше —
+        ставка раунда по одной ТК. В конце дня раунд переносится на утро.
         """
-        now = self.world.engine.clock.now
-        if not self.world._dialogs_allowed():
-            negotiation.next_round_at = self.world._next_morning(now)
-            negotiation.collect_until = None
-            return
-        ask_first = not negotiation.price_asked
-        counters = {} if ask_first else self._counters(cargo, negotiation)
-        priced_out = set() if ask_first else set(negotiation.counters) - set(counters)
+        self._run(_Step(forwarder_id, ROUND, cargo=cargo, negotiation=negotiation), "fw_round")
+
+    def _round_facts(self, flow: _Step) -> tuple[dict[str, int], set[str]]:
+        """Приемлемые ставки ТК и ТК со ставкой выше потолка. Считаются один раз, до снятия прошлого раунда."""
+        if flow.facts is None:
+            cargo, negotiation = self._talks(flow)
+            ask_first = not negotiation.price_asked
+            counters = {} if ask_first else self._counters(cargo, negotiation)
+            priced_out = set() if ask_first else set(negotiation.counters) - set(counters)
+            flow.facts = (counters, priced_out)
+        return flow.facts
+
+    def _reset_round(self, flow: _Step) -> None:
+        """Снять запросы прошлого раунда и обнулить его очередь. Названные ТК ставки остаются в памяти."""
+        cargo, negotiation = self._talks(flow)
+        self._round_facts(flow)
         for offer_id in list(negotiation.offered.values()):
             offer = self.world.offers.get(offer_id)
             if offer is None:
@@ -589,25 +818,57 @@ class ForwarderAgent:
         negotiation.queue = []
         negotiation.pending_rates = {}
         negotiation.pending_basis = {}
-        policy = self.world._company(forwarder_id).policy
-        seconds = self.world._deadline(policy.forwarder_collect_min, policy.forwarder_collect_floor_real_s)
-        negotiation.collect_until = self.world._later(now, seconds)
-        late = self._late_carriers(forwarder_id, cargo.cargo_id)
-        targets = [
-            carrier_id
-            for carrier_id in self.world._targets(forwarder_id, cargo)
-            if carrier_id not in priced_out and carrier_id not in late
-        ]
+        negotiation.collect_until = self._collect_until(flow.forwarder_id, None)
+
+    def _round_targets(self, flow: _Step) -> list[str]:
+        """ТК этого раунда. Отбор сдвигает очередь ротации, поэтому делается один раз за проход.
+
+        ТК, чья известная встречная выше потолка экспедитора, в раунд не попадает: её ответ заранее
+        известен. Запрос ей уйдёт ровно по встречной, когда цена груза дорастёт до неё.
+        Отказ «не успеть к погрузке» в раунд не попадает и ростом цены не снимается.
+        """
+        if flow.targets is None:
+            cargo, _negotiation = self._talks(flow)
+            _counters, priced_out = self._round_facts(flow)
+            late = self._late_carriers(flow.forwarder_id, cargo.cargo_id)
+            flow.targets = [
+                carrier_id
+                for carrier_id in self.world._targets(flow.forwarder_id, cargo)
+                if carrier_id not in priced_out and carrier_id not in late
+            ]
+        return flow.targets
+
+    def _searching(self, flow: _Step) -> list[str]:
+        """ТК раунда; груз переходит в «поиск». Писать некому — новый раунд позже, как у пустого раунда."""
+        cargo, negotiation = self._talks(flow)
+        targets = self._round_targets(flow)
+        now = self.world.engine.clock.now
         if not targets:
-            negotiation.next_round_at = self.world._later(now, policy.next_round_hours * 3600)
-            return
+            hours = self.world._company(flow.forwarder_id).policy.next_round_hours
+            negotiation.next_round_at = self.world._later(now, hours * 3600)
+            return []
         cargo.state = "searching"
         self.world._mark_cargo(cargo, now)
-        if ask_first:
-            negotiation.price_asked = True
-            for carrier_id in targets:
-                self._send_ask_price(forwarder_id, carrier_id, cargo, negotiation)
+        return targets
+
+    def _ask_prices(self, flow: _Step, collect_min: int) -> None:
+        """Первый раунд: запрос цены у всех ТК раунда, без ставки экспедитора."""
+        cargo, negotiation = self._talks(flow)
+        targets = self._searching(flow)
+        if not targets:
             return
+        negotiation.price_asked = True
+        negotiation.collect_until = self._collect_until(flow.forwarder_id, collect_min)
+        for carrier_id in targets:
+            self._send_ask_price(flow.forwarder_id, carrier_id, cargo, negotiation)
+
+    def _poll_queue(self, flow: _Step, collect_min: int) -> None:
+        """Ставка раунда по одной ТК: не выше самой дешёвой приемлемой встречной; ТК со встречной — ровно её."""
+        cargo, negotiation = self._talks(flow)
+        targets = self._searching(flow)
+        if not targets:
+            return
+        counters, _priced_out = self._round_facts(flow)
         margin_rate = offer_rate(cargo.price_rub or 0, negotiation.margin_pct)
         rate = self._round_rate(cargo, negotiation, counters)
         negotiation.queue = list(targets)
@@ -616,7 +877,7 @@ class ForwarderAgent:
             carrier_id: ("counter" if carrier_id in counters or rate < margin_rate else "margin")
             for carrier_id in targets
         }
-        self._outreach_next(forwarder_id, cargo, negotiation)
+        self._outreach_next(flow.forwarder_id, cargo, negotiation, collect_min=collect_min)
 
     def _dialog_title(self, cargo: Cargo) -> str:
         return f"ETK {cargo.cargo_id} {self.world._route(cargo.origin, cargo.dest)}"
@@ -787,7 +1048,15 @@ class ForwarderAgent:
         ]
         return min(ready, key=self._deal_rank) if ready else None
 
-    def _propose_deal(self, forwarder_id: str, negotiation: Negotiation, offer: Offer) -> None:
+    def _propose_deal(
+        self,
+        forwarder_id: str,
+        negotiation: Negotiation,
+        offer: Offer,
+        *,
+        wait_min: int | None = None,
+    ) -> None:
+        """Предложение сделки готовой ТК. ``wait_min`` — срок ответа из блока схемы; None — из настроек компании."""
         if not self.world._conversation_open(offer.conversation_id):
             offer.state = "released"
             self.world._offer_epoch += 1
@@ -796,7 +1065,8 @@ class ForwarderAgent:
         offer.state = "proposed"
         self.world._offer_epoch += 1
         negotiation.proposed.append(offer.offer_id)
-        seconds = self.world._deadline(policy.forwarder_deal_wait_min, policy.forwarder_deal_wait_floor_real_s)
+        minutes = policy.forwarder_deal_wait_min if wait_min is None else wait_min
+        seconds = self.world._deadline(minutes, policy.forwarder_deal_wait_floor_real_s)
         negotiation.deal_wait_until = self.world._later(self.world.engine.clock.now, seconds)
         self._post_forwarder(
             offer,

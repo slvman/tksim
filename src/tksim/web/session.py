@@ -19,6 +19,7 @@ from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
 from tksim.scenario import Scenario, load_scenario
 from tksim.sim.runner import Deal, WorldSim, _money, _when
+from tksim.web import forwarder_algorithm as forwarder_schemes
 from tksim.web.algorithm import (
     AlgorithmConflict,
     AlgorithmStore,
@@ -137,6 +138,8 @@ class LiveSession:
             Path(company_settings_path) if company_settings_path is not None else default_company_settings_path()
         )
         self.algorithm_path = Path(algorithm_path) if algorithm_path is not None else default_algorithm_path()
+        # Схемы экспедиторов лежат рядом со схемами ТК.
+        self.forwarder_algorithm_path = forwarder_schemes.forwarder_algorithm_path(self.algorithm_path)
         self._lock = threading.Lock()
         self._world = threading.Lock()
         self._hold_box: _Hold | None = None
@@ -158,6 +161,7 @@ class LiveSession:
         scenario = apply_system_settings(scenario, self.system)
         scenario = load_company_overlay(scenario, self.company_settings_path)
         scenario = load_algorithm_overlay(scenario, self.algorithm_path)
+        scenario = forwarder_schemes.load_overlay(scenario, self.forwarder_algorithm_path)
         self.pulse.window = timedelta(seconds=self.system.sim_hour_seconds)
         self.pulse.day_start = scenario.day_start
         self.pulse.day_end = scenario.day_end
@@ -620,6 +624,61 @@ class LiveSession:
         with self._lock:
             return [item.company_id for item in self.engine.scenario.companies if item.kind == "carrier"]
 
+    def forwarder_ids(self) -> list[str]:
+        with self._lock:
+            return self._forwarder_ids()
+
+    def _forwarder_ids(self) -> list[str]:
+        return [item.company_id for item in self.engine.scenario.companies if item.kind == "forwarder"]
+
+    def has_algorithm(self, company_id: str) -> bool:
+        """У компании есть схема решений: у ТК — ответ экспедитору, у экспедитора — переговоры с ТК."""
+        with self._lock:
+            return any(
+                item.company_id == company_id and item.kind in {"carrier", "forwarder"}
+                for item in self.engine.scenario.companies
+            )
+
+    def _is_forwarder(self, company_id: str | None) -> bool:
+        return company_id is not None and company_id in self._forwarder_ids()
+
+    def _forwarder_payload(self, store: forwarder_schemes.ForwarderStore, company_id: str) -> dict[str, Any]:
+        return forwarder_schemes.algorithm_payload(self.engine.scenario, store, company_id)
+
+    def _update_forwarder_algorithm(self, company_id: str, payload: Any, base: str | None) -> dict[str, Any]:
+        algorithm = forwarder_schemes.parse_document(payload)
+        store = forwarder_schemes.load_store(self.forwarder_algorithm_path)
+        if base is not None and base != revision(store.effective(company_id)):
+            raise AlgorithmConflict("Схему успели изменить: её сохранили в другой вкладке.")
+        self._use_scenario(forwarder_schemes.apply_algorithm(self.engine.scenario, company_id, algorithm))
+        store.companies[company_id] = algorithm
+        forwarder_schemes.write_store(self.forwarder_algorithm_path, store)
+        return self._forwarder_payload(store, company_id)
+
+    def _follow_default_forwarder(self, company_id: str) -> dict[str, Any]:
+        store = forwarder_schemes.load_store(self.forwarder_algorithm_path)
+        self._use_scenario(forwarder_schemes.apply_algorithm(self.engine.scenario, company_id, store.shared()))
+        store.companies.pop(company_id, None)
+        forwarder_schemes.write_store(self.forwarder_algorithm_path, store)
+        return self._forwarder_payload(store, company_id)
+
+    def _save_default_forwarder(self, payload: Any, company_id: str) -> dict[str, Any]:
+        algorithm = forwarder_schemes.parse_document(payload)
+        store = forwarder_schemes.load_store(self.forwarder_algorithm_path)
+        store.default = algorithm
+        store.companies.pop(company_id, None)
+        scenario = self.engine.scenario
+        forwarders = self._forwarder_ids()
+        for forwarder_id in forwarders:
+            if forwarder_id not in store.companies:
+                scenario = forwarder_schemes.apply_algorithm(scenario, forwarder_id, store.shared())
+        self._use_scenario(scenario)
+        forwarder_schemes.write_store(self.forwarder_algorithm_path, store)
+        body = self._forwarder_payload(store, company_id)
+        body["applied_to"] = [item for item in forwarders if item not in store.companies]
+        body["kept_own"] = [item for item in forwarders if item in store.companies]
+        return body
+
     def _daily_company(self) -> str | None:
         agent = self.sim.daily_agent
         return None if agent is None else agent.company_id
@@ -640,8 +699,11 @@ class LiveSession:
         write_store(self.algorithm_path, store)
 
     def algorithm(self, company_id: str) -> dict[str, Any]:
-        """Схема ответа ТК экспедитору, вариант по умолчанию и палитра блоков."""
+        """Схема компании, вариант по умолчанию и палитра блоков: у ТК — ответ экспедитору, у экспедитора — переговоры с ТК."""
         with self._lock:
+            if self._is_forwarder(company_id):
+                store = forwarder_schemes.load_store(self.forwarder_algorithm_path)
+                return self._forwarder_payload(store, company_id)
             return self._algorithm_payload(load_store(self.algorithm_path), company_id)
 
     def update_algorithm(self, company_id: str, payload: Any, base: str | None = None) -> dict[str, Any]:
@@ -652,6 +714,8 @@ class LiveSession:
         молча пропали бы. Без ``base`` запись идёт поверх.
         """
         with self._exclusive():
+            if self._is_forwarder(company_id):
+                return self._update_forwarder_algorithm(company_id, payload, base)
             algorithm = parse_document(payload)
             store = load_store(self.algorithm_path)
             if base is not None and base != revision(store.effective(company_id)):
@@ -666,6 +730,8 @@ class LiveSession:
     def follow_default_algorithm(self, company_id: str) -> dict[str, Any]:
         """Снять свой вариант ТК: дальше она идёт по варианту по умолчанию."""
         with self._exclusive():
+            if self._is_forwarder(company_id):
+                return self._follow_default_forwarder(company_id)
             store = load_store(self.algorithm_path)
             self._use_scenario(apply_algorithm(self.engine.scenario, company_id, store.shared()))
             store.companies.pop(company_id, None)
@@ -673,8 +739,13 @@ class LiveSession:
             return self._algorithm_payload(store, company_id)
 
     def save_default_algorithm(self, payload: Any, company_id: str | None = None) -> dict[str, Any]:
-        """Записать вариант по умолчанию. Его получают все ТК без своего варианта и ТК ``company_id``."""
+        """Записать вариант по умолчанию. Его получают все ТК без своего варианта и ТК ``company_id``.
+
+        ``company_id`` экспедитора — вариант по умолчанию схемы экспедиторов: у них он свой.
+        """
         with self._exclusive():
+            if company_id is not None and self._is_forwarder(company_id):
+                return self._save_default_forwarder(payload, company_id)
             algorithm = parse_document(payload)
             store = load_store(self.algorithm_path)
             store.default = algorithm

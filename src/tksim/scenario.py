@@ -16,6 +16,8 @@ from tksim.cargo.ladder import (
     DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT,
     DEFAULT_UNCLAIMED_RAISE_PCT,
 )
+from tksim.forwarder_algorithm import DEFAULT_ALGORITHM as DEFAULT_FORWARDER_ALGORITHM
+from tksim.forwarder_algorithm import ForwarderAlgorithm
 from tksim.resources import resource_path
 from tksim.world.clock import SPEED_PRESETS, ensure_msk
 from tksim.world.movement import DEFAULT_TRUCK_SPEED_KMH, clock_seconds, day_length_seconds, in_work
@@ -123,9 +125,16 @@ class Company:
     # Схема ответа экспедитору (запрос ставки, ставка, сделка) и числа формулы маржи. None — встроенная схема.
     algorithm: Algorithm | None = None
 
+    # Схема экспедитора: раунды, очередь, сделка и ответы ТК. None — встроенная схема. У ТК нет.
+    forwarder_algorithm: ForwarderAlgorithm | None = None
+
     @property
     def flow(self) -> Algorithm:
         return DEFAULT_ALGORITHM if self.algorithm is None else self.algorithm
+
+    @property
+    def forwarder_flow(self) -> ForwarderAlgorithm:
+        return DEFAULT_FORWARDER_ALGORITHM if self.forwarder_algorithm is None else self.forwarder_algorithm
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +252,17 @@ def with_company_algorithm(scenario: Scenario, company_id: str, algorithm: Algor
     if not found:
         raise KeyError(company_id)
     return replace(scenario, companies=tuple(companies))
+
+
+def with_forwarder_algorithm(scenario: Scenario, company_id: str, algorithm: ForwarderAlgorithm | None) -> Scenario:
+    """Новый сценарий: у одного экспедитора другая схема переговоров. Остальные компании те же."""
+    company = scenario.find_company(company_id)
+    own = None if algorithm is None or algorithm == DEFAULT_FORWARDER_ALGORITHM else algorithm
+    changed = replace(company, forwarder_algorithm=own)
+    return replace(
+        scenario,
+        companies=tuple(changed if item.company_id == company_id else item for item in scenario.companies),
+    )
 
 
 def with_company_tuning(scenario: Scenario, company_id: str, tuning: CarrierTuning) -> Scenario:

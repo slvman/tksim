@@ -673,6 +673,18 @@ BLOCK_LIST: tuple[BlockType, ...] = (
     ),
 )
 BLOCKS: dict[str, BlockType] = {block.key: block for block in BLOCK_LIST}
+# Все типы блоков, по которым блок схемы находит свой тип: блоки ТК и блоки других схем
+# (схема экспедитора — ``tksim.forwarder_algorithm``). Ключи типов у разных схем не совпадают.
+_REGISTRY: dict[str, BlockType] = dict(BLOCKS)
+
+
+def register_blocks(blocks: Mapping[str, BlockType]) -> None:
+    """Добавить типы блоков другой схемы. Ключ, занятый блоком ТК, — ошибка в коде."""
+    taken = sorted(key for key, block in blocks.items() if _REGISTRY.get(key, block) is not block)
+    if taken:
+        raise ValueError(f"block type is already registered: {taken[0]}")
+    _REGISTRY.update(blocks)
+
 ENTRY_TYPES = tuple(block.key for block in BLOCK_LIST if block.opens is not None)
 
 
@@ -870,7 +882,7 @@ class Node:
 
     @property
     def block(self) -> BlockType:
-        return BLOCKS[self.type]
+        return _REGISTRY[self.type]
 
     @property
     def label(self) -> str:
@@ -917,18 +929,11 @@ class Edge:
 
 
 @dataclass(frozen=True, slots=True)
-class Algorithm:
-    params: AlgoParams
+class Scheme:
+    """Блоки и связи. Общая часть схемы ТК и схемы экспедитора."""
+
     nodes: tuple[Node, ...]
     edges: tuple[Edge, ...]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "version": VERSION,
-            "params": self.params.to_dict(),
-            "nodes": [node.to_dict() for node in self.nodes],
-            "edges": [edge.to_dict() for edge in self.edges],
-        }
 
     def node(self, node_id: str) -> Node | None:
         return _index(self)[0].get(node_id)
@@ -944,15 +949,40 @@ class Algorithm:
         return None if target is None else nodes.get(target)
 
 
-@lru_cache(maxsize=64)
-def _index(algorithm: Algorithm) -> tuple[dict[str, Node], dict[tuple[str, str], str], dict[str, Node]]:
+@dataclass(frozen=True, slots=True)
+class Algorithm(Scheme):
+    params: AlgoParams
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": VERSION,
+            "params": self.params.to_dict(),
+            "nodes": [node.to_dict() for node in self.nodes],
+            "edges": [edge.to_dict() for edge in self.edges],
+        }
+
+
+_Index = tuple[dict[str, Node], dict[tuple[str, str], str], dict[str, Node]]
+# Указатель схемы по её объекту, а не по значению: хэш схемы обходит все блоки и связи,
+# а агенты спрашивают указатель на каждом шаге решения. Схема неизменяема, объект хранится рядом.
+_INDEX: dict[int, tuple[Scheme, _Index]] = {}
+
+
+def _index(algorithm: Scheme) -> _Index:
+    hit = _INDEX.get(id(algorithm))
+    if hit is not None and hit[0] is algorithm:
+        return hit[1]
     nodes = {node.node_id: node for node in algorithm.nodes}
     links = {(edge.source, edge.port): edge.target for edge in algorithm.edges}
     entries: dict[str, Node] = {}
     for node in algorithm.nodes:
         if node.block.opens is not None:
             entries.setdefault(node.type, node)
-    return nodes, links, entries
+    if len(_INDEX) >= 256:
+        _INDEX.clear()
+    index = (nodes, links, entries)
+    _INDEX[id(algorithm)] = (algorithm, index)
+    return index
 
 
 def parse_algorithm(payload: Any) -> Algorithm:
@@ -1051,7 +1081,7 @@ def _upgrade(raw_nodes: Any, raw_edges: Any) -> tuple[Any, Any]:
     return nodes, edges
 
 
-def _parse_nodes(raw: Any) -> tuple[Node, ...]:
+def _parse_nodes(raw: Any, blocks: Mapping[str, BlockType] = BLOCKS) -> tuple[Node, ...]:
     if not isinstance(raw, list) or not raw:
         raise AlgorithmError("В схеме нет блоков")
     if len(raw) > MAX_NODES + _LOAD_HEADROOM:
@@ -1072,7 +1102,7 @@ def _parse_nodes(raw: Any) -> tuple[Node, ...]:
             raise AlgorithmError(f"Два блока с одним id: {node_id}")
         seen.add(node_id)
         kind, raw_params = _legacy_wait(str(data.get("type")), data.get("params", {}))
-        block = BLOCKS.get(kind)
+        block = blocks.get(kind)
         if block is None:
             raise AlgorithmError(f"Неизвестный тип блока: {data.get('type')}")
         title = data.get("title", "")
@@ -1236,7 +1266,7 @@ def open_ended(node: Node) -> bool:
 
 
 @lru_cache(maxsize=64)
-def reachable(algorithm: Algorithm) -> frozenset[str]:
+def reachable(algorithm: Scheme) -> frozenset[str]:
     """id блоков, до которых доходит решение хотя бы от одного входа."""
     found: set[str] = set()
     for node in algorithm.nodes:
@@ -1379,7 +1409,7 @@ def with_numbers(algorithm: Algorithm, values: Mapping[str, float], inherited: M
     return changed
 
 
-def _walk(algorithm: Algorithm, entry: Node, stage: str) -> set[str]:
+def _walk(algorithm: Scheme, entry: Node, stage: str, stage_ru: Mapping[str, str] = STAGE_RU) -> set[str]:
     """Обойти цепочку от входа: стадии блоков, подключённые выходы, отсутствие колец."""
     done: set[tuple[str, str]] = set()
     path: list[str] = []
@@ -1392,9 +1422,9 @@ def _walk(algorithm: Algorithm, entry: Node, stage: str) -> set[str]:
         if (node.node_id, stage) in done:
             return
         if stage not in node.stages:
-            allowed = " или ".join(STAGE_RU[item] for item in node.stages)
+            allowed = " или ".join(stage_ru[item] for item in node.stages)
             raise AlgorithmError(
-                f"Блок «{node.label}» стоит {STAGE_RU[stage]}, а работает только {allowed}"
+                f"Блок «{node.label}» стоит {stage_ru[stage]}, а работает только {allowed}"
             )
         path.append(node.node_id)
         for port, label in node.block.ports:

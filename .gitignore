@@ -22,3 +22,5 @@ carrier_algorithms.json
 carrier_algorithms.json.tmp
 model_switch.json
 model_switch.json.tmp
+forwarder_algorithms.json
+forwarder_algorithms.json.tmp
