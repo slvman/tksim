@@ -145,6 +145,18 @@ function summarizeThreshold() {
   ]);
 }
 
+function summarizeExit() {
+  const share = numberAt(form, "exit_loss_share_pct");
+  setSum("#sum-exit", [
+    share == null ? null : share > 0 ? ["в ставку рейса — ", `${number(share)} %`, " убытка выезда"] : "надбавки нет",
+  ]);
+}
+
+function summarizeOwn() {
+  const hold = form.querySelector("[data-key='hold_for_own_cargo']").value === "true";
+  setSum("#sum-own", [hold ? "машина ждёт свой груз в городе" : "машина уходит под чужой груз"]);
+}
+
 function summarizeAnswer() {
   const low = numberAt(form, "carrier_offer_window_min");
   const high = numberAt(form, "carrier_offer_window_max");
@@ -169,6 +181,8 @@ function summarize() {
   summarizeCompany();
   summarizeFleet();
   summarizeThreshold();
+  summarizeExit();
+  summarizeOwn();
   summarizeMargin();
   summarizePoll();
   summarizeAnswer();

@@ -76,6 +76,16 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
                 "chain_surcharge",
                 "round_trip_margin_pct",
                 "concession_step",
+                # Остальные «Параметры ТК» схемы: на странице компании те же числа.
+                "out_direction_margin",
+                "pass_direction_margin",
+                "idle_step_hours",
+                "idle_discount_cap",
+                "chain_surcharge_cap",
+                "margin_min",
+                "margin_max",
+                "exit_loss_share_pct",
+                "hold_for_own_cargo",
             }
         )
         assert page.index("/static/settings-kit.js") < page.index("/static/company-settings.js")

@@ -35,7 +35,7 @@
               <option value="">Выберите ТК</option>
             </select>
             <button type="button" class="btn-ghost" id="copy-apply" disabled>Скопировать</button>
-            <p class="field-hint">В текущую ТК записываются настройки выбранной, включая порог. Имя, машины и история остаются своими. Источник не меняется.</p>
+            <p class="field-hint">В текущую ТК записываются настройки выбранной, включая порог и остальные параметры ТК. Имя, машины и история остаются своими. Источник не меняется.</p>
           </div>
           <section class="set-card" id="sec-company">
             <header class="set-card-head">
@@ -132,47 +132,151 @@
             <div class="set-card-body">
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="tune-home">Рейс домой</label>
+                  <label class="field-label" for="tune-home-direction-margin">Рейс домой</label>
                   <p class="field-hint">Груз едет в домашний город ТК.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="tune-home" name="tune-home" type="number" step="any" data-key="home_direction_margin" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                  <span class="unit-input"><input id="tune-home-direction-margin" name="tune-home-direction-margin" type="number" step="any" data-key="home_direction_margin" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
                 </div>
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="tune-idle">Скидка за простой</label>
+                  <label class="field-label" for="tune-out-direction-margin">Выезд из дома</label>
+                  <p class="field-hint">Погрузка в домашнем городе.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-out-direction-margin" name="tune-out-direction-margin" type="number" min="0" step="any" data-key="out_direction_margin" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-pass-direction-margin">Плечо мимо дома</label>
+                  <p class="field-hint">Ни погрузка, ни выгрузка не в домашнем городе.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-pass-direction-margin" name="tune-pass-direction-margin" type="number" min="0" step="any" data-key="pass_direction_margin" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-idle-margin-discount">Скидка за простой</label>
                   <p class="field-hint">Столько пунктов снимается за каждый шаг простоя.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="tune-idle" name="tune-idle" type="number" step="any" data-key="idle_margin_discount" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                  <span class="unit-input"><input id="tune-idle-margin-discount" name="tune-idle-margin-discount" type="number" step="any" data-key="idle_margin_discount" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
                 </div>
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="tune-chain">Надбавка за рейс не домой</label>
+                  <label class="field-label" for="tune-idle-step-hours">Шаг простоя</label>
+                  <p class="field-hint">Рабочие часы простоя, за которые даётся одна скидка.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-idle-step-hours" name="tune-idle-step-hours" type="number" min="0" step="any" data-key="idle_step_hours" data-type="float" data-carrier data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-idle-discount-cap">Потолок скидки</label>
+                  <p class="field-hint">Больше этого простой маржу не снижает.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-idle-discount-cap" name="tune-idle-discount-cap" type="number" min="0" step="any" data-key="idle_discount_cap" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-chain-surcharge">Надбавка за рейс не домой</label>
                   <p class="field-hint">За каждый рейс вдали от дома в хвосте цепочки машины.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="tune-chain" name="tune-chain" type="number" step="any" data-key="chain_surcharge" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                  <span class="unit-input"><input id="tune-chain-surcharge" name="tune-chain-surcharge" type="number" step="any" data-key="chain_surcharge" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
                 </div>
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="tune-concession">Шаг уступки</label>
+                  <label class="field-label" for="tune-chain-surcharge-cap">Потолок надбавки</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-chain-surcharge-cap" name="tune-chain-surcharge-cap" type="number" min="0" step="any" data-key="chain_surcharge_cap" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-margin-min">Маржа не ниже</label>
+                  <p class="field-hint">Собранная маржа зажимается в эти границы до шага уступки.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-margin-min" name="tune-margin-min" type="number" min="0" step="any" data-key="margin_min" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-margin-max">Маржа не выше</label>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-margin-max" name="tune-margin-max" type="number" min="0" step="any" data-key="margin_max" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-concession-step">Шаг уступки</label>
                   <p class="field-hint">Вычитается из маржи машины, когда ТК решает чужой запрос. Свой груз и общий лот его не используют.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="tune-concession" name="tune-concession" type="number" step="any" data-key="concession_step" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
+                  <span class="unit-input"><input id="tune-concession-step" name="tune-concession-step" type="number" step="any" data-key="concession_step" data-type="float" data-carrier data-unit="п." required><i>п.</i></span>
                 </div>
               </div>
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="tune-round">Порог круга</label>
+                  <label class="field-label" for="tune-round-trip-margin-pct">Порог круга</label>
                   <p class="field-hint">Пара рейсов одной машины берётся, если общая маржа пары строго выше.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="tune-round" name="tune-round" type="number" step="any" data-key="round_trip_margin_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
+                  <span class="unit-input"><input id="tune-round-trip-margin-pct" name="tune-round-trip-margin-pct" type="number" step="any" data-key="round_trip_margin_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="set-card" id="sec-exit" data-for="carrier">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Выезд из города выгрузки</h2>
+                <p class="set-card-sum" id="sum-exit"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-exit-loss-share-pct">Надбавка за выезд</label>
+                  <p class="field-hint">Доля убытка выезда из города выгрузки, которую ТК добавляет к порогу и ставке прямого рейса туда. Убыток выезда — на сколько средняя ставка ATI из города ниже себестоимости ТК. Следующий рейс за таким рейсом может быть ниже своей себестоимости на эту надбавку, если сам ведёт в город, откуда выезд окупается. 0 — надбавки нет, и обратное плечо снова покрывает свою себестоимость.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-exit-loss-share-pct" name="tune-exit-loss-share-pct" type="number" min="0" step="any" data-key="exit_loss_share_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="set-card" id="sec-own" data-for="carrier">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Свой груз</h2>
+                <p class="set-card-sum" id="sum-own"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-hold-for-own-cargo">Держать машину под свой груз</label>
+                  <p class="field-hint">ТК не отдаёт машину, если в её городе ждёт свой груз ТК, а другой свободной машины там нет.</p>
+                </div>
+                <div class="field-control">
+                  <select id="tune-hold-for-own-cargo" name="tune-hold-for-own-cargo" data-key="hold_for_own_cargo" data-type="bool" data-carrier>
+                    <option value="true">Да</option>
+                    <option value="false">Нет</option>
+                  </select>
                 </div>
               </div>
             </div>

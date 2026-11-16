@@ -597,7 +597,7 @@ class LiveSession:
         return body
 
     def _store_company_tuning(self, company_id: str) -> None:
-        """Пять чисел порога в файле схемы — те же, что в прогоне. Узлы схемы не подменяются.
+        """Параметры ТК в файле схемы — те же, что в прогоне. Узлы схемы не подменяются.
 
         Файл не трогаем, если эти числа и так совпали: чужой вариант и вариант по умолчанию остаются.
         """
@@ -605,7 +605,7 @@ class LiveSession:
         if company.kind != "carrier":
             return
         store = load_store(self.algorithm_path)
-        if store.effective(company_id).params.tuning() == company.tuning.as_dict():
+        if store.effective(company_id).params == company.flow.params:
             return
         store.companies[company_id] = company.flow
         write_store(self.algorithm_path, store)

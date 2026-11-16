@@ -1,5 +1,5 @@
 /* Общий каркас страниц настроек: навигация, несохранённые правки, значения сценария, сохранение.
-   Поле — элемент с data-key (путь через точку) и data-type: text | int | float.
+   Поле — элемент с data-key (путь через точку) и data-type: text | int | float | bool.
    Строка поля — .field, раздел — section.set-card с id. */
 const SettingsKit = (() => {
   const KIND_LABEL = { carrier: "ТК", forwarder: "экспедитор" };
@@ -48,6 +48,7 @@ const SettingsKit = (() => {
     const kind = kindOf(input);
     const raw = input.value.trim();
     if (kind === "text") return raw;
+    if (kind === "bool") return raw === "true";
     if (raw === "") return null;
     const value = Number(raw);
     if (!Number.isFinite(value)) return raw;

@@ -972,6 +972,11 @@ def parse_algorithm(payload: Any) -> Algorithm:
     return algorithm
 
 
+def parse_params(raw: Any) -> AlgoParams:
+    """Проверить «Параметры ТК» отдельно от схемы: страница настроек компании сохраняет их без узлов."""
+    return _parse_params(raw)
+
+
 def _parse_params(raw: Any) -> AlgoParams:
     if not isinstance(raw, dict):
         raise AlgorithmError("Параметры ТК: ожидается объект")
