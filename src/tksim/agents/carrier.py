@@ -2136,7 +2136,10 @@ class CarrierAgent:
         return any(item_carrier == carrier_id for item_carrier, _offer_id in self._refresh.values())
 
     def _hold_for_refresh(self, carrier_id: str, offer_id: str, cargo_id: str) -> None:
-        self._refresh_hold.setdefault((carrier_id, offer_id), set()).add(cargo_id)
+        key = (carrier_id, offer_id)
+        # Лимит диалогов мог не дать отправить запрос: тогда ждать нечего, следующий ход попробует снова.
+        if key in self._refresh.values():
+            self._refresh_hold.setdefault(key, set()).add(cargo_id)
 
     def _cargo_on_refresh_hold(self, carrier_id: str, cargo_id: str) -> bool:
         return any(

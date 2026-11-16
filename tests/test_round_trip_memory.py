@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from test_carrier_algorithm import _relink, _use
 from test_phase1_sim import _cargo, _offer
 from tksim.agents.rules import combined_margin_clears, minimum_combined_rate, minimum_rate
@@ -14,7 +16,7 @@ from tksim.rates.provider import GapRateProvider
 from tksim.scenario import Scenario
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
-from tksim.sim.types import _money
+from tksim.sim.types import Offer, _money
 from tksim.web.company import build_company
 from tksim.web.feed import cargo_card
 from tksim.web.snapshot import build_snapshot
@@ -343,6 +345,122 @@ def test_direct_customer_cargo_asks_and_closes_the_remembered_offer(engine: Worl
     assert not any(
         message.envelope and message.envelope.get("cargo_id") == "C-OWN" for message in sim.bus.messages.values()
     )
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_own_pair_waits_for_refreshed_rate_before_booking(engine: WorldEngine, shared: bool) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", 14_000)
+    sim.carrier._answered[("ТК1", "back")] = (True, 14_000)
+    sim.carrier._rate_at[("ТК1", "back")] = now - timedelta(hours=2)
+    own = _flat(
+        now,
+        cargo_id="C-OWN",
+        owner_company_id="ТК1",
+        visibility=("ТК1",),
+        price_rub=20_000,
+        shared=shared,
+    )
+    sim.add_cargo(own)
+
+    sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert sim.deals == {}
+    assert _envelopes(sim, "propose_deal") == []
+
+    # До ответа ни повторный проход, ни ход времени не превращают первое плечо в одиночный рейс.
+    sim._own_and_shared()
+    engine.clock.jump_to(now + timedelta(minutes=1))
+    sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert sim.deals == {}
+
+    sim.offers["back"].rate_rub = 15_000
+    _answer(sim)
+    assert sim.deals == {}
+    assert sim._own_and_shared()
+
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+    outbound, back = sim.deals["C-OWN"], sim.deals["C-BACK"]
+    assert outbound.truck_id == back.truck_id
+    assert outbound.pair_cargo_id == back.cargo_id and back.pair_cargo_id == outbound.cargo_id
+    assert outbound.pair_deal_id == back.deal_id and back.pair_deal_id == outbound.deal_id
+    assert back.carrier_rate_rub == 15_000
+    assert len(_envelopes(sim, "round_ask")) == 1
+    _assert_pair_close(sim, "back", 15_000)
+
+
+def test_deferred_offer_keeps_waiting_when_pair_rate_needs_refresh(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", 14_000)
+    sim.carrier._answered[("ТК1", "back")] = (True, 14_000)
+    sim.carrier._rate_at[("ТК1", "back")] = now - timedelta(hours=2)
+    cargo = _out(now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=cargo.cargo_id, title=cargo.cargo_id)
+    assert dialog is not None
+    sim.offers["out"] = Offer(
+        "out", cargo.cargo_id, "Эксп1", "ТК1", 1, 20_000, "sent", conversation_id=dialog.conversation_id
+    )
+    sim.carrier._defer_offer("out")
+
+    sim._read_inbox("ТК1")
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert sim.deals == {}
+    assert sim.carrier._waiting_offers == ["out"]
+
+    _answer(sim)
+    assert sim.carrier._waiting_offers == []
+    assert set(sim.deals) == {"C-OUT", "C-BACK"}
+    assert sim.deals["C-OUT"].pair_cargo_id == "C-BACK"
+    _assert_pair_close(sim, "back", 14_000)
+
+
+@pytest.mark.parametrize("limited_company", ["ТК1", "Эксп1"])
+def test_failed_refresh_does_not_hold_pair_and_retries_after_dialog_slot_opens(
+    engine: WorldEngine, limited_company: str,
+) -> None:
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", 14_000)
+    sim.carrier._answered[("ТК1", "back")] = (True, 14_000)
+    sim.carrier._rate_at[("ТК1", "back")] = now - timedelta(hours=2)
+    sim.bus.close(sim.offers["back"].conversation_id or "")
+    own = _flat(now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",), price_rub=CLEARS)
+    sim.add_cargo(own)
+    fillers = [
+        sim.bus.start(
+            forwarder_id="Эксп1" if limited_company == "Эксп1" else "Эксп2",
+            carrier_id="ТК1" if limited_company == "ТК1" else "ТК2",
+            cargo_id=f"C-FILL-{index}",
+            title="ETK",
+        )
+        for index in range(sim.bus.dialog_limit)
+    ]
+    assert all(fillers)
+    assert sim.bus.open_count(limited_company) == sim.bus.dialog_limit
+
+    sim._own_and_shared()
+    assert _envelopes(sim, "round_ask") == []
+    assert sim.carrier._refresh == {} and sim.carrier._refresh_hold == {}
+    assert sim.deals == {}
+
+    first = fillers[0]
+    assert first is not None
+    sim.bus.close(first.conversation_id)
+    engine.clock.jump_to(now + timedelta(minutes=1))
+    sim._own_and_shared()
+    assert len(_envelopes(sim, "round_ask")) == 1
+    assert sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
+    assert sim.deals == {}
+
+    _answer(sim)
+    sim._own_and_shared()
+    assert set(sim.deals) == {"C-OWN", "C-BACK"}
+    assert sim.carrier._refresh == {} and sim.carrier._refresh_hold == {}
+    assert sim.deals["C-OWN"].pair_cargo_id == "C-BACK"
 
 
 def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) -> None:
