@@ -199,15 +199,40 @@ const copySource = document.querySelector("#copy-source");
 const copyButton = document.querySelector("#copy-apply");
 let copyBusy = false;
 
+const COPY_TEXT = {
+  carrier: {
+    label: "Скопировать настройки с другой ТК",
+    placeholder: "Выберите ТК",
+    hint:
+      "В текущую ТК записываются настройки выбранной, включая порог и остальные параметры ТК. " +
+      "Имя, машины и история остаются своими. Источник не меняется.",
+  },
+  forwarder: {
+    label: "Скопировать настройки с другого экспедитора",
+    placeholder: "Выберите экспедитора",
+    hint:
+      "В текущего экспедитора записываются настройки выбранного. " +
+      "Имя и история остаются своими. Источник не меняется.",
+  },
+};
+
 function fillCopySources(companies, currentId, kind) {
-  const carriers = (companies || []).filter((company) => company.kind === "carrier" && company.id !== currentId);
-  copyBox.hidden = kind !== "carrier" || carriers.length === 0;
+  const text = COPY_TEXT[kind];
+  const peers = text
+    ? (companies || []).filter((company) => company.kind === kind && company.id !== currentId)
+    : [];
+  if (!text) {
+    copyBox.hidden = true;
+    return;
+  }
+  copyBox.querySelector("label").textContent = text.label;
+  copyBox.querySelector(".field-hint").textContent = text.hint;
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = "Выберите ТК";
+  placeholder.textContent = text.placeholder;
   copySource.replaceChildren(
     placeholder,
-    ...carriers.map((company) => {
+    ...peers.map((company) => {
       const option = document.createElement("option");
       option.value = company.id;
       option.textContent = company.name;
@@ -216,6 +241,7 @@ function fillCopySources(companies, currentId, kind) {
   );
   copySource.value = "";
   copyButton.disabled = true;
+  copyBox.hidden = peers.length === 0;
 }
 
 copySource.addEventListener("change", () => {

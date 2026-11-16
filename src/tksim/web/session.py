@@ -563,25 +563,37 @@ class LiveSession:
             return self._commit_company_patch(company_id, patch)
 
     def copy_company_settings(self, company_id: str, source_id: Any) -> dict[str, Any]:
-        """Записать в текущую ТК настройки другой. Имя, машины и история не переносятся."""
+        """Записать в текущую компанию настройки другой той же роли. Имя и история не переносятся.
+
+        У ТК число машин остаётся своим: парк и его история не переезжают.
+        """
         self._reject_if_model()
         with self._exclusive():
-            if not isinstance(source_id, str) or not source_id.strip():
-                raise SettingsError("Выберите ТК, с которой скопировать настройки")
-            source_id = source_id.strip()
-            if source_id == company_id:
-                raise SettingsError("Выберите другую ТК")
             try:
-                self.engine.scenario.find_company(company_id)
+                target = self.engine.scenario.find_company(company_id)
             except KeyError as exc:
                 raise KeyError(company_id) from exc
+            if target.kind == "carrier":
+                pick = "Выберите ТК, с которой скопировать настройки"
+                another = "Выберите другую ТК"
+                same_role = "Скопировать настройки можно только между ТК"
+            elif target.kind == "forwarder":
+                pick = "Выберите экспедитора, с которого скопировать настройки"
+                another = "Выберите другого экспедитора"
+                same_role = "Скопировать настройки можно только между экспедиторами"
+            else:
+                raise SettingsError("Скопировать настройки можно только между ТК или экспедиторами")
+            if not isinstance(source_id, str) or not source_id.strip():
+                raise SettingsError(pick)
+            source_id = source_id.strip()
+            if source_id == company_id:
+                raise SettingsError(another)
             try:
                 source = self.engine.scenario.find_company(source_id)
             except KeyError as exc:
                 raise SettingsError("Нет такой компании") from exc
-            target = self.engine.scenario.find_company(company_id)
-            if target.kind != "carrier" or source.kind != "carrier":
-                raise SettingsError("Скопировать настройки можно только между ТК")
+            if source.kind != target.kind:
+                raise SettingsError(same_role)
             patch = copy_settings_patch(
                 patch_from_company(self.engine.scenario, source_id),
                 patch_from_company(self.engine.scenario, company_id),
