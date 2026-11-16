@@ -35,7 +35,7 @@ def _instant(document: dict[str, Any]) -> dict[str, Any]:
     return next(node for node in document["nodes"] if node["id"] == "instant")
 
 
-def test_page_opens_for_carriers_only(tmp_path: Path) -> None:
+def test_page_opens_for_carriers(tmp_path: Path) -> None:
     app = _app(tmp_path)
     with TestClient(app) as client:
         first = client.get("/algorithm", follow_redirects=False)
@@ -44,9 +44,11 @@ def test_page_opens_for_carriers_only(tmp_path: Path) -> None:
         page = client.get("/company/ТК1/algorithm")
         assert page.status_code == 200
         assert "Алгоритм ТК" in page.text and "/static/algorithm.js" in page.text
-        assert client.get("/company/Эксп1/algorithm").status_code == 404
+        # У экспедитора своя схема на той же странице: tests/test_forwarder_algorithm.py.
+        assert client.get("/company/Эксп1/algorithm").status_code == 200
         assert client.get("/company/нет-такой/algorithm").status_code == 404
-        assert client.get("/api/companies/Эксп1/algorithm").status_code == 404
+        assert client.get("/api/companies/Эксп1/algorithm").json()["side"] == "forwarder"
+        assert client.get("/api/companies/нет-такой/algorithm").status_code == 404
         for name in ("algorithm.js", "algorithm.css"):
             assert client.get(f"/static/{name}").status_code == 200
         # Ссылка на редактор есть в шапке остальных страниц.
@@ -119,7 +121,9 @@ def test_broken_scheme_is_not_saved(tmp_path: Path) -> None:
         assert refused.status_code == 422
         assert "не подключён выход «нет»" in refused.json()["detail"]
         assert client.post("/api/companies/ТК1/algorithm", content="{").status_code == 422
-        assert client.post("/api/companies/Эксп1/algorithm", json=default_document()).status_code == 404
+        # Схема ТК экспедитору не подходит: у него свои блоки.
+        assert client.post("/api/companies/Эксп1/algorithm", json=default_document()).status_code == 422
+        assert client.post("/api/companies/нет-такой/algorithm", json=default_document()).status_code == 404
         assert client.post("/api/algorithm/default", json={"nodes": []}).status_code == 422
         assert client.get("/api/companies/ТК1/algorithm").json()["own"] is False
     assert not (tmp_path / "algorithms.json").exists()
@@ -153,7 +157,7 @@ def test_default_variant_reaches_every_carrier_without_its_own(tmp_path: Path) -
         assert followed.status_code == 200 and followed.json()["own"] is False
         assert _instant(followed.json()["algorithm"])["params"]["extra"] == 8
         assert _company(app, "ТК1").tuning.round_trip_margin_pct == 7
-        assert client.delete("/api/companies/Эксп1/algorithm").status_code == 404
+        assert client.delete("/api/companies/нет-такой/algorithm").status_code == 404
     stored = json.loads((tmp_path / "algorithms.json").read_text(encoding="utf-8"))
     assert stored["companies"] == {} and _instant(stored["default"])["params"]["extra"] == 8
 

@@ -1,4 +1,6 @@
 /* Редактор алгоритма ТК: схема ответа экспедитору — на запрос ставки, на названную ставку и на предложение сделки.
+ * Тот же редактор рисует схему экспедитора («Алгоритм Эксп»): раунды, очередь, сделка, ответы ТК.
+ * Чья схема на странице, говорит поле side ответа API; блоки, группы и стадии приходят в catalog.
  *
  * Документ — { params, nodes, edges }, как его отдаёт и принимает /api/companies/<id>/algorithm.
  * Правила проверки повторяют src/tksim/algorithm.py: сервер проверяет ещё раз при сохранении.
@@ -21,6 +23,16 @@
     ["entry", "Входы"],
   ];
   const SVG_NS = "http://www.w3.org/2000/svg";
+  /* Подписи страницы для схемы экспедитора. У схемы ТК остаются те, что стоят в algorithm.html. */
+  const FORWARDER_TEXT = {
+    nav: "/algorithm/forwarder",
+    tabs: "Экспедиторы",
+    lead:
+      "Как экспедитор ведёт переговоры с ТК: стартовая маржа, раунды опроса, очередь, ответ на ставки ТК, " +
+      "предложение сделки и бронь, ответ на вопрос «груз ещё в силе?». Сохранённая схема действует на " +
+      "следующие решения текущего прогона.",
+    share: "Записать эту схему как вариант по умолчанию для всех экспедиторов",
+  };
 
   const $ = (selector) => document.querySelector(selector);
   const stage = $("#algo-stage");
@@ -84,6 +96,26 @@
 
   function block(node) {
     return state.blocks[node.type];
+  }
+
+  function isForwarder() {
+    return Boolean(state.data) && state.data.side === "forwarder";
+  }
+
+  /** Компании с такой же схемой: вкладки и «Скопировать с». */
+  function peers() {
+    return state.data.peers || state.data.carriers || [];
+  }
+
+  /** Подпись группы на блоке: у схемы экспедитора свои слова («действие» вместо «ход ТК»). */
+  function groupLabel(group) {
+    const own = state.data.catalog.groups;
+    return own && own[group] ? own[group].one : GROUP_RU[group];
+  }
+
+  function paletteGroups() {
+    const own = state.data.catalog.groups;
+    return PALETTE_GROUPS.map(([group, title]) => [group, own && own[group] ? own[group].many : title]);
   }
 
   function nodeById(id) {
@@ -286,7 +318,8 @@
       if (entries.has(node.type)) fail(`Вход «${block(node).title}» должен быть один`, node);
       else entries.set(node.type, node);
     }
-    if (!entries.has("start")) fail(`В схеме нет входа «${state.blocks.start.title}»`);
+    const required = state.data.catalog.required_entry || "start";
+    if (!entries.has(required)) fail(`В схеме нет входа «${state.blocks[required].title}»`);
 
     const reached = new Set();
     for (const entry of entries.values()) {
@@ -319,7 +352,7 @@
       visit(entry, block(entry).stages[0]);
     }
     const kinds = new Set([...reached].map((id) => byId.get(id).type));
-    if (kinds.has("ready") && !entries.has("proposal")) {
+    if (state.blocks.ready && kinds.has("ready") && !entries.has("proposal")) {
       fail(
         `Есть блок «${state.blocks.ready.title}», но нет входа «${state.blocks.proposal.title}»: на предложение сделки ответить будет нечем`,
       );
@@ -450,6 +483,16 @@
       const choice = spec.choices.find((item) => item.value === params.reason);
       return choice ? choice.label : "";
     }
+    const numbers = block(node).params.filter((spec) => spec.kind === "number" || spec.kind === "integer");
+    if (numbers.length) {
+      // Числа блока одной строкой; пустое число — «как у компании».
+      const inherited = numbers.every((spec) => spec.inherit && params[spec.key] === null);
+      const parts = numbers.map((spec) => {
+        const value = params[spec.key] === null && spec.inherit ? policy[spec.inherit] : params[spec.key];
+        return `${typeof value === "number" ? num(value) : "?"} ${spec.unit}`.trim();
+      });
+      return `${parts.join(" · ")}${inherited ? " · как у компании" : ""}`;
+    }
     return node.title ? block(node).title : "";
   }
 
@@ -468,7 +511,7 @@
         if (state.report.bad.has(node.id)) box.classList.add("is-error");
         if (state.report.idle.has(node.id)) box.classList.add("is-idle");
         box.append(
-          el("div", "algo-node-kind", GROUP_RU[type.group]),
+          el("div", "algo-node-kind", groupLabel(type.group)),
           el("div", "algo-node-title", label(node)),
           el("div", "algo-node-sub", subtitle(node)),
         );
@@ -558,8 +601,8 @@
     $("#algo-share").disabled = errors > 0;
     $("#algo-follow").disabled = !state.data.own;
     $("#algo-follow").title = state.data.own
-      ? "Снять свой вариант: ТК пойдёт по варианту по умолчанию"
-      : "ТК уже идёт по варианту по умолчанию";
+      ? `Снять свой вариант: ${state.data.name} пойдёт по варианту по умолчанию`
+      : `${state.data.name} уже идёт по варианту по умолчанию`;
     for (const button of document.querySelectorAll(".algo-zoom [data-zoom]")) {
       if (button.dataset.zoom === "undo") button.disabled = !state.undo.length;
       if (button.dataset.zoom === "redo") button.disabled = !state.redo.length;
@@ -612,7 +655,7 @@
   function drawPalette() {
     const holder = $("#algo-palette");
     holder.replaceChildren();
-    for (const [group, title] of PALETTE_GROUPS) {
+    for (const [group, title] of paletteGroups()) {
       holder.append(el("p", "algo-group-label", title));
       for (const type of state.data.catalog.blocks.filter((item) => item.group === group)) {
         const chip = el("button", "algo-chip", type.title);
@@ -634,7 +677,7 @@
   function drawTabs() {
     const tabs = $("#algo-tabs");
     tabs.replaceChildren(
-      ...state.data.carriers.map((carrier) => {
+      ...peers().map((carrier) => {
         const link = el("a");
         link.href = `/company/${encodeURIComponent(carrier.id)}/algorithm`;
         if (carrier.id === state.companyId) {
@@ -653,11 +696,37 @@
     chip.classList.toggle("is-warn", state.data.own);
     const copy = $("#algo-copy");
     copy.replaceChildren(new Option("…", ""));
-    for (const carrier of state.data.carriers) {
+    for (const carrier of peers()) {
       if (carrier.id !== state.companyId) copy.append(new Option(carrier.name, `carrier:${carrier.id}`));
     }
     copy.append(new Option("варианта по умолчанию", "default"), new Option("встроенной схемы", "builtin"));
     document.title = `tksim · алгоритм ${state.data.name}`;
+    drawSide();
+  }
+
+  /** Шапка и подписи страницы под сторону схемы: ТК или экспедитор. */
+  function drawSide() {
+    const forwarder = isForwarder();
+    for (const link of document.querySelectorAll(".top .nav-link")) {
+      const href = link.getAttribute("href");
+      if (href !== "/algorithm" && href !== FORWARDER_TEXT.nav) continue;
+      if ((href === FORWARDER_TEXT.nav) === forwarder) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    // Общих параметров у схемы экспедитора нет: её числа стоят в блоках.
+    const hasParams = state.data.catalog.params.length > 0;
+    $("#algo-params-toggle").hidden = !hasParams;
+    if (!hasParams && state.paramsOpen) {
+      state.paramsOpen = false;
+      layoutInspector();
+    }
+    if (!forwarder) return;
+    $("#algo-tabs").setAttribute("aria-label", FORWARDER_TEXT.tabs);
+    const lead = document.querySelector(".algo-lead");
+    lead.textContent = FORWARDER_TEXT.lead;
+    lead.title = FORWARDER_TEXT.lead;
+    $("#algo-share").title = FORWARDER_TEXT.share;
+    $("#algo-copy").setAttribute("aria-label", "Скопировать схему");
   }
 
   function addBlock(type, at) {
@@ -860,7 +929,7 @@
     const type = block(node);
 
     const head = el("p", "algo-hint is-head");
-    head.append(el("b", "", `${GROUP_RU[type.group]} · `), type.hint);
+    head.append(el("b", "", `${groupLabel(type.group)} · `), type.hint);
     holder.append(head);
 
     const titleField = el("div", "algo-field");
@@ -1504,11 +1573,11 @@
       return;
     }
     show(answer.data, { keepView: true });
-    setMessage(`Сохранено. ${answer.data.name} отвечает по этой схеме со следующего решения.`, "ok");
+    setMessage(`Сохранено. ${answer.data.name} идёт по этой схеме со следующего решения.`, "ok");
   }
 
   function names(ids) {
-    return ids.map((id) => (state.data.carriers.find((carrier) => carrier.id === id) || { name: id }).name).join(", ");
+    return ids.map((id) => (peers().find((carrier) => carrier.id === id) || { name: id }).name).join(", ");
   }
 
   $("#algo-submit").addEventListener("click", save);
@@ -1535,10 +1604,11 @@
 
   $("#algo-share").addEventListener("click", () => {
     if (state.report.errors.length) return;
-    const others = state.data.carriers.filter((carrier) => carrier.id !== state.companyId);
+    const others = peers().filter((carrier) => carrier.id !== state.companyId);
     const follow = [state.companyId, ...others.filter((carrier) => !carrier.own).map((carrier) => carrier.id)];
     const keep = others.filter((carrier) => carrier.own).map((carrier) => carrier.id);
-    let text = `Записать эту схему и параметры как вариант по умолчанию? По нему пойдут: ${names(follow)}.`;
+    const what = state.data.catalog.params.length ? "эту схему и параметры" : "эту схему";
+    let text = `Записать ${what} как вариант по умолчанию? По нему пойдут: ${names(follow)}.`;
     if (keep.length) text += ` Свой вариант останется у: ${names(keep)}.`;
     ask(text, async () => {
       const url = `/api/algorithm/default?company=${encodeURIComponent(state.companyId)}`;

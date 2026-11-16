@@ -167,6 +167,7 @@ def test_defaults_survive_restart_with_overlay_files(tmp_path: Path) -> None:
 _HOME_NAV = [
     ("Маржа", "/margin"),
     ("Алгоритм ТК", "/algorithm"),
+    ("Алгоритм Эксп", "/algorithm/forwarder"),
     ("Модель", "/model"),
     ("Настройки", "/settings"),
     ("Компании", "/settings/companies"),

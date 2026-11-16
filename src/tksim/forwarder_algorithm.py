@@ -1,0 +1,817 @@
+"""Алгоритм экспедитора в переговорах с ТК: блоки, связи и числа одной компании.
+
+Схема — входы и цепочки блоков от каждого. Три входа — ход самого экспедитора:
+
+- «У экспедитора новый груз» — груз виден, цена есть, переговоров по нему ещё нет;
+- «Экспедитор начинает раунд» — сюда решение приходит из блока «Начать раунд»:
+  первый раунд — запрос ставки у ТК, дальше — своя ставка ТК по очереди;
+- «Шаг переговоров по грузу» — на каждом шаге прогона, пока груз свободен: пауза до
+  нового раунда, ответ на предложение сделки, окно сбора, очередь, встречные ставки ТК.
+
+Два входа — ответ на ход ТК:
+
+- «ТК подтвердила перевозку» — бронь машины и «Рейс назначен»;
+- «ТК спросила „груз ещё в силе?“» — ответ со ставкой на этот момент.
+
+Агент экспедитора (``tksim.agents.forwarder``) идёт от входа по связям до блока без выхода.
+Проверка выбирает выход «да» или «нет»; часть проверок сама делает ход («Следующей ТК
+ушла ставка?») и отвечает, удалось ли. Встроенная схема повторяет порядок шагов, который
+раньше был зашит в коде. Обязателен только вход «Шаг переговоров по грузу»: схема без
+остального входа идёт от него по встроенной цепочке.
+
+Числа блоков по умолчанию пусты: блок берёт число из настроек компании. Общих параметров,
+как у ТК, у схемы экспедитора нет — маржа, пол и сроки живут в настройках компании.
+
+Здесь только модель: разбор, проверка и запись в JSON. Общие части (блок, связь, проверка
+цепочек) — в ``tksim.algorithm``. Файл с вариантами компаний — в ``tksim.web.algorithm``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, cast
+
+from tksim.algorithm import (
+    AlgorithmError,
+    BlockType,
+    Node,
+    ParamSpec,
+    ParamValue,
+    Scheme,
+    _parse_edges,
+    _parse_nodes,
+    _walk,
+    register_blocks,
+)
+
+# 1 — первая схема экспедитора. Новый шаг решения — блок в ``BLOCK_LIST`` и узлы в
+# ``default_document()``, VERSION + 1 и дополнение сохранённых файлов в ``upgrade_document()``.
+VERSION = 1
+
+CARGO = "cargo"
+ROUND = "round"
+STEP = "step"
+CONFIRM = "confirm"
+ASKED = "asked"
+STAGE_RU = {
+    CARGO: "в цепочке нового груза",
+    ROUND: "в цепочке раунда",
+    STEP: "в шаге переговоров",
+    CONFIRM: "после подтверждения ТК",
+    ASKED: "после вопроса ТК",
+}
+
+# Подписи групп блоков в редакторе: (один блок, раздел палитры).
+GROUPS = {
+    "check": ("проверка", "Проверки"),
+    "wait": ("ожидание", "Ожидание"),
+    "answer": ("сообщение ТК", "Сообщения ТК"),
+    "action": ("действие", "Действия"),
+    "entry": ("вход", "Входы"),
+}
+
+# То же число, что ``tksim.agents.rules.CARRIER_ASK_OVER_PCT``: оттуда импорт замкнул бы сценарий на агентов.
+ASK_OVER_PCT = 10.0
+
+# Поля настроек компании, из которых блок берёт пустое число.
+INHERITED = (
+    "margin_pct",
+    "margin_lift_max_pct",
+    "margin_cut_points",
+    "margin_cut_after_min",
+    "next_round_hours",
+    "forwarder_collect_min",
+    "forwarder_deal_wait_min",
+)
+
+_YES_NO = (("yes", "да"), ("no", "нет"))
+_NEXT = (("next", "далее"),)
+
+_COLLECT = ParamSpec(
+    "collect",
+    "Ждать ответ ТК",
+    "integer",
+    None,
+    unit="мин",
+    hint="Окно сбора ответов: пока оно открыто, экспедитор не снимает опрос без ответа и не идёт дальше.",
+    inherit="forwarder_collect_min",
+    name="окно сбора",
+)
+
+BLOCK_LIST: tuple[BlockType, ...] = (
+    # --- Новый груз ---
+    BlockType(
+        "fw_cargo",
+        "У экспедитора новый груз",
+        "entry",
+        "Вход: груз экспедитора или общий лот виден, цена у него есть, сделки и переговоров по нему ещё нет.",
+        ports=_NEXT,
+        stages=(CARGO,),
+        opens=CARGO,
+    ),
+    BlockType(
+        "fw_start_margin",
+        "Назначить стартовую маржу",
+        "action",
+        "Маржа, с которой экспедитор начинает торг: желаемая маржа компании. Если разброс ставок ATI на "
+        "направлении больше среднего, она поднимается на случайную долю надбавки. Ниже пола маржи не опускается.",
+        ports=_NEXT,
+        stages=(CARGO,),
+        params=(
+            ParamSpec(
+                "desired",
+                "Желаемая маржа",
+                "number",
+                None,
+                unit="%",
+                inherit="margin_pct",
+                name="желаемая маржа",
+            ),
+            ParamSpec(
+                "lift",
+                "Надбавка за разброс, до",
+                "number",
+                None,
+                unit="п.",
+                hint="На направлении с разбросом ставок выше среднего старт поднимается на 0…столько пунктов.",
+                inherit="margin_lift_max_pct",
+                name="надбавка за разброс",
+            ),
+        ),
+    ),
+    BlockType(
+        "fw_begin_round",
+        "Начать раунд",
+        "action",
+        "Экспедитор начинает новый раунд опроса: решение идёт от входа «Экспедитор начинает раунд». "
+        "Пауза до раунда, если она была, снята.",
+        stages=(CARGO, STEP),
+    ),
+    # --- Раунд ---
+    BlockType(
+        "fw_round",
+        "Экспедитор начинает раунд",
+        "entry",
+        "Вход: сюда решение приходит из блока «Начать раунд» — по новому грузу и когда вышла пауза "
+        "до нового раунда.",
+        ports=_NEXT,
+        stages=(ROUND,),
+        opens=ROUND,
+    ),
+    BlockType(
+        "fw_dialogs_open",
+        "Диалоги ещё открыты?",
+        "check",
+        "«Да», пока до конца рабочего дня больше минут, чем «тишина перед концом дня» в настройках системы. "
+        "«Нет» — новый диалог сегодня уже не открыть.",
+        ports=_YES_NO,
+        stages=(ROUND, STEP),
+    ),
+    BlockType(
+        "fw_postpone",
+        "Отложить до утра",
+        "action",
+        "Раунд переносится на начало следующего рабочего дня. Живые предложения не снимаются: их закроет "
+        "конец дня.",
+        stages=(ROUND, STEP),
+    ),
+    BlockType(
+        "fw_reset_round",
+        "Закрыть прошлый раунд",
+        "action",
+        "Экспедитор снимает запросы прошлого раунда, на которые ТК не ответила отказом: опросы без ответа, "
+        "ответы «Готов», предложения сделки и запросы цены. Снятое предложение сделки — отмена для рейтинга. "
+        "Диалоги с отказом и снятые закрываются. Очередь и встречные раунда обнуляются, номер раунда растёт. "
+        "Ставки, которые ТК уже назвали, экспедитор помнит.",
+        ports=_NEXT,
+        stages=(ROUND,),
+    ),
+    BlockType(
+        "fw_has_targets",
+        "Есть подходящие ТК?",
+        "check",
+        "Экспедитор отбирает ТК раунда: по рейтингу, по кругу, не больше «ТК в раунде» и свободных диалогов. "
+        "В раунд не попадает ТК, которая отказала «не успеть к погрузке», и ТК, чья названная ставка выше "
+        "потолка экспедитора (цена груза минус пол маржи). «Нет» — писать некому.",
+        ports=_YES_NO,
+        stages=(ROUND,),
+    ),
+    BlockType(
+        "fw_price_asked",
+        "Ставки у ТК уже запрашивали?",
+        "check",
+        "«Нет» — это первый раунд по грузу: экспедитор ещё не спрашивал у ТК цену.",
+        ports=_YES_NO,
+        stages=(ROUND,),
+    ),
+    BlockType(
+        "fw_ask_prices",
+        "Запросить ставки у ТК",
+        "answer",
+        "Первый раунд: всем отобранным ТК сразу уходит описание груза и вопрос «какая ставка на перевозку?». "
+        "Своей ставки экспедитор не называет. Груз переходит в «поиск».",
+        stages=(ROUND,),
+        params=(_COLLECT,),
+    ),
+    BlockType(
+        "fw_poll_queue",
+        "Опросить ТК по очереди",
+        "answer",
+        "Отобранные ТК встают в очередь, первой уходит ставка раунда: цена груза × (1 − маржа), но не выше "
+        "самой дешёвой приемлемой встречной. ТК, которая уже называла приемлемую ставку, получает ровно её. "
+        "Живой опрос со ставкой один: следующая ТК получит ставку после отказа, таймаута или снятия. "
+        "Груз переходит в «поиск».",
+        stages=(ROUND,),
+        params=(_COLLECT,),
+    ),
+    BlockType(
+        "fw_plan_round",
+        "Назначить новый раунд",
+        "action",
+        "Экспедитор ставит паузу: новый раунд начнётся через столько рабочих часов. Маржа прежняя.",
+        stages=(ROUND, STEP),
+        params=(
+            ParamSpec(
+                "hours",
+                "Новый раунд через",
+                "integer",
+                None,
+                unit="ч",
+                inherit="next_round_hours",
+                name="новый раунд через",
+            ),
+        ),
+    ),
+    # --- Шаг переговоров ---
+    BlockType(
+        "fw_step",
+        "Шаг переговоров по грузу",
+        "entry",
+        "Вход: на каждом шаге прогона, пока груз свободен и переговоры по нему ведёт этот экспедитор. "
+        "Ответы ТК читаются с состояния предложений.",
+        ports=_NEXT,
+        stages=(STEP,),
+        opens=STEP,
+    ),
+    BlockType(
+        "fw_paused",
+        "Стоит пауза до нового раунда?",
+        "check",
+        "«Да», если экспедитор назначил время нового раунда: после снижения маржи, пустого раунда "
+        "или переноса на утро.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_pause_over",
+        "Пауза вышла?",
+        "check",
+        "«Да», если время нового раунда наступило.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_resume",
+        "Снять паузу",
+        "action",
+        "Ответ на ставку ТК ушёл раньше нового раунда: пауза снята, назначенное снижение маржи отменено.",
+        ports=_NEXT,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_cut_due",
+        "Назначено снижение маржи?",
+        "check",
+        "«Да», если пауза ставилась блоком «Назначить снижение маржи».",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_reduce_margin",
+        "Снизить маржу",
+        "action",
+        "Маржа экспедитора по этому грузу падает на шаг, но не ниже пола маржи компании. "
+        "Ставка следующего раунда вырастет.",
+        ports=_NEXT,
+        stages=(STEP,),
+        params=(
+            ParamSpec(
+                "step",
+                "Шаг снижения",
+                "number",
+                None,
+                unit="п.",
+                inherit="margin_cut_points",
+                name="шаг снижения маржи",
+            ),
+        ),
+    ),
+    BlockType(
+        "fw_has_offers",
+        "В раунде есть запросы или очередь?",
+        "check",
+        "«Да», если хотя бы одна ТК получила запрос в этом раунде или ждёт в очереди. «Нет» — раунд пуст.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_deal_pending",
+        "Предложение сделки ждёт ответа?",
+        "check",
+        "«Да», если экспедитор предложил сделку, а ТК ещё не подтвердила перевозку и не отказала. "
+        "Пока так, новые опросы и ответы на ставки ТК не идут.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_deal_wait_over",
+        "Срок ответа на сделку вышел?",
+        "check",
+        "«Да», если ТК молчит дольше срока, названного в блоке «Предложить сделку». Первое предложение "
+        "не отзывается.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_collecting",
+        "Окно сбора ответов открыто?",
+        "check",
+        "«Да», если есть запрос, на который ТК ещё не ответила, и окно сбора не вышло. Длину окна задаёт "
+        "блок, который отправил запрос.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_drop_silent",
+        "Снять опросы без ответа",
+        "action",
+        "Окно сбора вышло: опросы со ставкой, на которые ТК не ответила, снимаются, диалоги закрываются. "
+        "Рейтинг ТК за это не падает. Таких опросов нет — блок проходится без действия.",
+        ports=_NEXT,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_next_queue",
+        "Следующей ТК ушла ставка?",
+        "check",
+        "Если живого опроса нет и диалоги ещё открыты, экспедитор берёт следующую ТК из очереди раунда и "
+        "шлёт ей ставку. «Да» — ставка ушла. «Нет» — очередь пуста, опрос ещё жив или день кончается.",
+        ports=_YES_NO,
+        stages=(STEP,),
+        params=(_COLLECT,),
+    ),
+    BlockType(
+        "fw_answer_counter",
+        "Ушёл ответ на ставку ТК?",
+        "check",
+        "Экспедитор отвечает ТК, которые назвали свою ставку: в ответе на запрос цены или встречной «Готов от». "
+        "Ставка не выше потолка (цена груза минус пол маржи) принимается ровно ею. Ставка выше потолка — "
+        "экспедитор один раз называет потолок. Ставка выше ставки экспедитора больше чем на процент блока — "
+        "диалог закрывается без ответа; если цена груза дорастёт, ТК получит ровно свою ставку. Ответы идут "
+        "отдельным раундом, по одной ТК. «Да» — ответ ушёл. «Нет» — отвечать некому или живой опрос ещё идёт.",
+        ports=_YES_NO,
+        stages=(STEP,),
+        params=(
+            ParamSpec(
+                "over",
+                "Закрыть диалог, если ставка ТК выше на",
+                "number",
+                ASK_OVER_PCT,
+                unit="%",
+                hint="Сравнение со ставкой, которую экспедитор уже назвал в диалоге, иначе с потолком.",
+                name="разрыв ставки ТК",
+            ),
+            _COLLECT,
+        ),
+    ),
+    BlockType(
+        "fw_has_ready",
+        "Есть ТК с ответом «Готов»?",
+        "check",
+        "«Да», если хотя бы одна ТК раунда ответила «Готов» и сделку ей ещё не предлагали.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_propose_deal",
+        "Предложить сделку",
+        "answer",
+        "Экспедитор предлагает сделку лучшей готовой ТК: раньше подача, выше рейтинг, дешевле ставка. "
+        "Машина ещё не бронируется: ждём «Подтверждаю перевозку». Срок ответа — число блока.",
+        stages=(STEP,),
+        params=(
+            ParamSpec(
+                "wait",
+                "Ждать ответ не дольше",
+                "integer",
+                None,
+                unit="мин",
+                hint="После срока сделка предлагается следующей готовой ТК.",
+                inherit="forwarder_deal_wait_min",
+                name="ожидание ответа на сделку",
+            ),
+        ),
+    ),
+    BlockType(
+        "fw_queue_left",
+        "В очереди раунда ещё есть ТК?",
+        "check",
+        "«Да», если не все ТК раунда получили ставку.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_low_declined",
+        "Отказ «низкая ставка» и маржа выше пола?",
+        "check",
+        "«Да», если в раунде хотя бы одна ТК отказала из-за низкой ставки, а маржу экспедитора ещё есть "
+        "куда снижать.",
+        ports=_YES_NO,
+        stages=(STEP,),
+    ),
+    BlockType(
+        "fw_plan_cut",
+        "Назначить снижение маржи",
+        "action",
+        "Экспедитор ставит паузу: через столько рабочих минут маржа снизится и начнётся новый раунд. "
+        "Если раньше станет приемлемой ставка ТК, ответ уйдёт сразу и пауза снимется.",
+        stages=(STEP,),
+        params=(
+            ParamSpec(
+                "after",
+                "Снизить маржу через",
+                "integer",
+                None,
+                unit="мин",
+                inherit="margin_cut_after_min",
+                name="пауза до снижения маржи",
+            ),
+        ),
+    ),
+    BlockType(
+        "fw_wait_step",
+        "Ждать",
+        "wait",
+        "Экспедитор больше ничего не делает до следующего шага прогона или до ответа ТК.",
+        stages=(STEP, CONFIRM),
+    ),
+    # --- ТК подтвердила перевозку ---
+    BlockType(
+        "fw_confirm",
+        "ТК подтвердила перевозку",
+        "entry",
+        "Вход: в ответ на предложение сделки ТК написала «Подтверждаю перевозку». Подтверждения "
+        "разбираются в порядке прихода.",
+        ports=_NEXT,
+        stages=(CONFIRM,),
+        opens=CONFIRM,
+    ),
+    BlockType(
+        "fw_booked",
+        "Рейс по этой сделке уже забронирован?",
+        "check",
+        "«Да», если машина по этому предложению уже забронирована: ТК закрыла круг и оба рейса "
+        "назначены до разбора подтверждения.",
+        ports=_YES_NO,
+        stages=(CONFIRM,),
+    ),
+    BlockType(
+        "fw_cargo_open",
+        "Груз ещё свободен?",
+        "check",
+        "«Да», если груз в состоянии «новый» или «поиск» и сделки по нему нет. «Нет» — груз уже ушёл "
+        "другой ТК или снят.",
+        ports=_YES_NO,
+        stages=(CONFIRM,),
+    ),
+    BlockType(
+        "fw_book_truck",
+        "Машина забронирована?",
+        "check",
+        "Экспедитор бронирует машину, которую назвала ТК, и заключает сделку. «Да» — бронь есть. "
+        "«Нет» — машина занята, не успевает или ставка больше не проходит: отказ публикует ТК, "
+        "экспедитор идёт к следующей готовой.",
+        ports=_YES_NO,
+        stages=(CONFIRM,),
+    ),
+    BlockType(
+        "fw_scheduled",
+        "Сообщить «Рейс назначен»",
+        "answer",
+        "Экспедитор пишет ТК «Рейс назначен» с номером сделки, диалог закрывается, остальные запросы "
+        "по этому грузу снимаются. Сделки по этому предложению нет — запрос снимается.",
+        stages=(CONFIRM,),
+    ),
+    BlockType(
+        "fw_release",
+        "Снять запрос",
+        "answer",
+        "Экспедитор пишет ТК «Снимаю». Снятое предложение сделки — отмена для рейтинга.",
+        stages=(CONFIRM,),
+    ),
+    # --- ТК спросила «груз ещё в силе?» ---
+    BlockType(
+        "fw_asked",
+        "ТК спросила «груз ещё в силе?»",
+        "entry",
+        "Вход: ТК сама написала экспедитору «Груз ещё в силе? Какая ставка?» — ради круга или "
+        "обратного груза.",
+        ports=_NEXT,
+        stages=(ASKED,),
+        opens=ASKED,
+    ),
+    BlockType(
+        "fw_still_offered",
+        "Груз ещё предлагается?",
+        "check",
+        "«Да», если запрос этот экспедитор отправлял сам, рейс по нему ещё не назначен, груз свободен "
+        "и сделки по нему нет.",
+        ports=_YES_NO,
+        stages=(ASKED,),
+    ),
+    BlockType(
+        "fw_rate_in_play",
+        "Ставка сейчас в торге?",
+        "check",
+        "«Да», если по этому запросу ТК ещё отвечает на ставку экспедитора или уже ответила «Готов»: "
+        "ставка в торге, и ответ её повторит. «Нет» — был только запрос цены, отказ или запрос снят.",
+        ports=_YES_NO,
+        stages=(ASKED,),
+    ),
+    BlockType(
+        "fw_name_rate",
+        "Есть ставка на этот момент?",
+        "check",
+        "Экспедитор считает ставку для этой ТК по нынешней цене груза: приемлемая ставка самой ТК — "
+        "ровно она, иначе ставка раунда. «Да» — ставка есть: она записывается за запросом, снятый запрос "
+        "снова в силе для ТК. «Нет» — экспедитор не ведёт переговоры по грузу или у груза нет цены.",
+        ports=_YES_NO,
+        stages=(ASKED,),
+    ),
+    BlockType(
+        "fw_was_released",
+        "Запрос был снят?",
+        "check",
+        "«Да», если экспедитор уже снял этот запрос: новым раундом или по таймауту окна сбора.",
+        ports=_YES_NO,
+        stages=(ASKED,),
+    ),
+    BlockType(
+        "fw_reply_valid",
+        "Ответить «в силе»",
+        "answer",
+        "«Да, груз в силе, ставка …». Ставки по запросу ещё нет — «ставка ещё не названа». "
+        "Груз уже не предлагается или запрос снят — ответ «уже не предлагаю».",
+        stages=(ASKED,),
+    ),
+    BlockType(
+        "fw_reply_gone",
+        "Ответить «уже не предлагаю»",
+        "answer",
+        "«Нет, груз уже не предлагаю»: груз забран, снят или переговоров по нему нет.",
+        stages=(ASKED,),
+    ),
+)
+BLOCKS: dict[str, BlockType] = {block.key: block for block in BLOCK_LIST}
+register_blocks(BLOCKS)
+ENTRY_TYPES = tuple(block.key for block in BLOCK_LIST if block.opens is not None)
+# Вход, без которого схема не сохраняется. Остальные при отсутствии идут по встроенной цепочке.
+REQUIRED_ENTRY = "fw_step"
+
+
+@dataclass(frozen=True, slots=True)
+class ForwarderAlgorithm(Scheme):
+    """Схема экспедитора: только блоки и связи. Общих параметров у неё нет."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": VERSION,
+            "params": {},
+            "nodes": [node.to_dict() for node in self.nodes],
+            "edges": [edge.to_dict() for edge in self.edges],
+        }
+
+
+def parse_algorithm(payload: Any) -> ForwarderAlgorithm:
+    """Разобрать и проверить схему экспедитора. Ошибка — ``AlgorithmError`` с понятным текстом."""
+    if not isinstance(payload, dict):
+        raise AlgorithmError("Ожидается объект JSON")
+    data = cast(dict[str, Any], payload)
+    unknown = sorted(set(data) - {"version", "params", "nodes", "edges"})
+    if unknown:
+        raise AlgorithmError(f"Неизвестное поле: {unknown[0]}")
+    params = data.get("params", {})
+    if not isinstance(params, dict) or params:
+        raise AlgorithmError("У схемы экспедитора нет общих параметров: числа стоят в блоках")
+    nodes = _parse_nodes(data.get("nodes"), BLOCKS)
+    edges = _parse_edges(data.get("edges", []), {node.node_id: node for node in nodes})
+    algorithm = ForwarderAlgorithm(nodes=nodes, edges=edges)
+    _check_flow(algorithm)
+    return algorithm
+
+
+def _check_flow(algorithm: ForwarderAlgorithm) -> None:
+    entries: dict[str, Node] = {}
+    for node in algorithm.nodes:
+        if node.block.opens is None:
+            continue
+        if node.type in entries:
+            raise AlgorithmError(f"Вход «{node.block.title}» должен быть один")
+        entries[node.type] = node
+    if REQUIRED_ENTRY not in entries:
+        raise AlgorithmError(f"В схеме нет входа «{BLOCKS[REQUIRED_ENTRY].title}»")
+    for entry in entries.values():
+        _walk(algorithm, entry, cast(str, entry.block.opens), STAGE_RU)
+
+
+def upgrade_document(payload: Any) -> Any:
+    """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
+
+    Версия пока одна, дополнять нечего. Документ нынешней версии не меняется: если блока
+    в нём нет, его убрали намеренно.
+    """
+    return payload
+
+
+def _node(node_id: str, block: str, x: int, y: int, *, flip: bool = False, **params: ParamValue) -> dict[str, Any]:
+    payload: dict[str, Any] = {"id": node_id, "type": block, "x": x, "y": y}
+    if flip:
+        payload["flip"] = True
+    if params:
+        payload["params"] = params
+    return payload
+
+
+def default_document() -> dict[str, Any]:
+    """Встроенная схема: тот же порядок шагов, что раньше был зашит в агенте экспедитора.
+
+    Слева — новый груз и раунд, в середине — шаг переговоров, справа от него — пауза до
+    нового раунда, под ней — подтверждение ТК и её вопрос «груз ещё в силе?».
+    """
+    side = 320
+    step, step_b, step_c, step_d = 700, 980, 1260, 1540
+    pause, pause_b, pause_c, pause_d = 1820, 2100, 2380, 2660
+    # Ходы ТК стоят под паузой: схема остаётся в ширину шага переговоров и паузы.
+    answers = 760
+    confirm, asked = pause, pause_c
+    nodes = [
+        # У экспедитора новый груз.
+        _node("cargo", "fw_cargo", 40, 40),
+        _node("cargo_margin", "fw_start_margin", 40, 160),
+        _node("cargo_round", "fw_begin_round", 40, 280),
+        # Экспедитор начинает раунд.
+        _node("round", "fw_round", 40, 480),
+        _node("round_open", "fw_dialogs_open", 40, 600),
+        _node("round_night", "fw_postpone", side, 600),
+        _node("round_reset", "fw_reset_round", 40, 720),
+        _node("round_targets", "fw_has_targets", 40, 840),
+        _node("round_empty", "fw_plan_round", side, 840),
+        # Первый раунд — запрос цены у всех ТК, дальше — своя ставка по очереди.
+        _node("round_asked", "fw_price_asked", 40, 960),
+        _node("round_ask", "fw_ask_prices", side, 960),
+        _node("round_poll", "fw_poll_queue", 40, 1080),
+        # Шаг переговоров по грузу.
+        _node("step", "fw_step", step, 40),
+        _node("step_paused", "fw_paused", step, 160, flip=True),
+        _node("step_live", "fw_has_offers", step, 280),
+        _node("step_idle", "fw_wait_step", step_b, 280),
+        # Предложение сделки ждёт ответа: новые опросы не идут; срок вышел — следующей готовой ТК.
+        _node("step_deal", "fw_deal_pending", step, 400, flip=True),
+        _node("deal_over", "fw_deal_wait_over", step_b, 400, flip=True),
+        _node("deal_wait", "fw_wait_step", step_b, 520),
+        _node("deal_ready", "fw_has_ready", step_c, 400),
+        _node("deal_none", "fw_wait_step", step_d, 400),
+        _node("deal_next", "fw_propose_deal", step_c, 520),
+        _node("step_collect", "fw_collecting", step, 640, flip=True),
+        _node("collect_wait", "fw_wait_step", step_b, 640),
+        _node("step_drop", "fw_drop_silent", step, 760),
+        # Сначала оставшиеся ТК раунда той же ставкой, потом ответы на ставки ТК отдельным раундом.
+        _node("step_next", "fw_next_queue", step, 880, flip=True),
+        _node("next_wait", "fw_wait_step", step_b, 880),
+        _node("step_counter", "fw_answer_counter", step, 1000, flip=True),
+        _node("counter_wait", "fw_wait_step", step_b, 1000),
+        _node("step_ready", "fw_has_ready", step, 1120, flip=True),
+        _node("step_propose", "fw_propose_deal", step_b, 1120),
+        _node("step_queue", "fw_queue_left", step, 1240, flip=True),
+        _node("queue_wait", "fw_wait_step", step_b, 1240),
+        # Раунд исчерпан: после отказа «низкая ставка» — снижение маржи, иначе новый раунд позже.
+        _node("step_low", "fw_low_declined", step, 1360),
+        _node("step_later", "fw_plan_round", step_b, 1360),
+        _node("step_cut", "fw_plan_cut", step, 1480),
+        # Пауза до нового раунда.
+        _node("pause_over", "fw_pause_over", pause, 160, flip=True),
+        # Пауза ещё идёт: встречная ТК, ставшая приемлемой с ростом цены груза, уходит сразу.
+        _node("pause_counter", "fw_answer_counter", pause, 280),
+        _node("pause_wait", "fw_wait_step", pause_b, 280),
+        _node("pause_resume", "fw_resume", pause, 400),
+        _node("pause_resumed", "fw_wait_step", pause, 520),
+        # Пауза вышла: в конце дня раунд не начинается, иначе — снижение маржи и новый раунд.
+        _node("pause_open", "fw_dialogs_open", pause_c, 160),
+        _node("pause_night", "fw_postpone", pause_d, 160),
+        _node("pause_cut", "fw_cut_due", pause_c, 280, flip=True),
+        _node("pause_reduce", "fw_reduce_margin", pause_d, 280),
+        _node("pause_round", "fw_begin_round", pause_c, 400),
+        # ТК подтвердила перевозку.
+        _node("confirm", "fw_confirm", confirm, answers),
+        _node("confirm_booked", "fw_booked", confirm, answers + 120, flip=True),
+        _node("confirm_known", "fw_scheduled", confirm + 280, answers + 120),
+        _node("confirm_open", "fw_cargo_open", confirm, answers + 240),
+        _node("confirm_gone", "fw_release", confirm + 280, answers + 240),
+        _node("confirm_book", "fw_book_truck", confirm, answers + 360),
+        _node("confirm_miss", "fw_wait_step", confirm + 280, answers + 360),
+        _node("confirm_done", "fw_scheduled", confirm, answers + 480),
+        # ТК спросила «груз ещё в силе?».
+        _node("asked", "fw_asked", asked, answers),
+        _node("asked_offered", "fw_still_offered", asked, answers + 120),
+        _node("asked_gone", "fw_reply_gone", asked + 280, answers + 120),
+        _node("asked_play", "fw_rate_in_play", asked, answers + 240, flip=True),
+        _node("asked_repeat", "fw_reply_valid", asked + 280, answers + 240),
+        _node("asked_rate", "fw_name_rate", asked, answers + 360, flip=True),
+        _node("asked_named", "fw_reply_valid", asked + 280, answers + 360),
+        _node("asked_stale", "fw_was_released", asked, answers + 480, flip=True),
+        _node("asked_stale_gone", "fw_reply_gone", asked + 280, answers + 480),
+        _node("asked_valid", "fw_reply_valid", asked, answers + 600),
+    ]
+    links = [
+        ("cargo", "next", "cargo_margin"),
+        ("cargo_margin", "next", "cargo_round"),
+        ("round", "next", "round_open"),
+        ("round_open", "yes", "round_reset"),
+        ("round_open", "no", "round_night"),
+        ("round_reset", "next", "round_targets"),
+        ("round_targets", "yes", "round_asked"),
+        ("round_targets", "no", "round_empty"),
+        ("round_asked", "yes", "round_poll"),
+        ("round_asked", "no", "round_ask"),
+        ("step", "next", "step_paused"),
+        ("step_paused", "yes", "pause_over"),
+        ("step_paused", "no", "step_live"),
+        ("step_live", "yes", "step_deal"),
+        ("step_live", "no", "step_idle"),
+        ("step_deal", "yes", "deal_over"),
+        ("step_deal", "no", "step_collect"),
+        ("deal_over", "yes", "deal_ready"),
+        ("deal_over", "no", "deal_wait"),
+        ("deal_ready", "yes", "deal_next"),
+        ("deal_ready", "no", "deal_none"),
+        ("step_collect", "yes", "collect_wait"),
+        ("step_collect", "no", "step_drop"),
+        ("step_drop", "next", "step_next"),
+        ("step_next", "yes", "next_wait"),
+        ("step_next", "no", "step_counter"),
+        ("step_counter", "yes", "counter_wait"),
+        ("step_counter", "no", "step_ready"),
+        ("step_ready", "yes", "step_propose"),
+        ("step_ready", "no", "step_queue"),
+        ("step_queue", "yes", "queue_wait"),
+        ("step_queue", "no", "step_low"),
+        ("step_low", "yes", "step_cut"),
+        ("step_low", "no", "step_later"),
+        ("pause_over", "yes", "pause_open"),
+        ("pause_over", "no", "pause_counter"),
+        ("pause_counter", "yes", "pause_resume"),
+        ("pause_counter", "no", "pause_wait"),
+        ("pause_resume", "next", "pause_resumed"),
+        ("pause_open", "yes", "pause_cut"),
+        ("pause_open", "no", "pause_night"),
+        ("pause_cut", "yes", "pause_reduce"),
+        ("pause_cut", "no", "pause_round"),
+        ("pause_reduce", "next", "pause_round"),
+        ("confirm", "next", "confirm_booked"),
+        ("confirm_booked", "yes", "confirm_known"),
+        ("confirm_booked", "no", "confirm_open"),
+        ("confirm_open", "yes", "confirm_book"),
+        ("confirm_open", "no", "confirm_gone"),
+        ("confirm_book", "yes", "confirm_done"),
+        ("confirm_book", "no", "confirm_miss"),
+        ("asked", "next", "asked_offered"),
+        ("asked_offered", "yes", "asked_play"),
+        ("asked_offered", "no", "asked_gone"),
+        ("asked_play", "yes", "asked_repeat"),
+        ("asked_play", "no", "asked_rate"),
+        ("asked_rate", "yes", "asked_named"),
+        ("asked_rate", "no", "asked_stale"),
+        ("asked_stale", "yes", "asked_stale_gone"),
+        ("asked_stale", "no", "asked_valid"),
+    ]
+    return {
+        "version": VERSION,
+        "params": {},
+        "nodes": nodes,
+        "edges": [{"from": source, "port": port, "to": target} for source, port, target in links],
+    }
+
+
+DEFAULT_ALGORITHM = parse_algorithm(default_document())
+
+
+def catalog() -> dict[str, Any]:
+    """Палитра для редактора: типы блоков, их выходы и числа, подписи групп и стадий."""
+    return {
+        "blocks": [block.to_dict() for block in BLOCK_LIST],
+        "params": [],
+        "stages": STAGE_RU,
+        "tuning_keys": [],
+        "groups": {key: {"one": one, "many": many} for key, (one, many) in GROUPS.items()},
+        "required_entry": REQUIRED_ENTRY,
+    }

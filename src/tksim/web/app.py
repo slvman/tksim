@@ -89,7 +89,7 @@ def create_app(
             or path.startswith("/settings")
             or path == "/margin"
             or path == "/model"
-            or path == "/algorithm"
+            or path.startswith("/algorithm")
         ):
             response.headers["Cache-Control"] = "no-cache"
         return response
@@ -123,10 +123,18 @@ def create_app(
             raise HTTPException(status_code=404, detail="carrier not found")
         return RedirectResponse(f"/company/{quote(carriers[0])}/algorithm", status_code=307)
 
+    @app.get("/algorithm/forwarder")
+    def forwarder_algorithm_index() -> RedirectResponse:
+        forwarders = session.forwarder_ids()
+        if not forwarders:
+            raise HTTPException(status_code=404, detail="forwarder not found")
+        return RedirectResponse(f"/company/{quote(forwarders[0])}/algorithm", status_code=307)
+
     @app.get("/company/{company_id}/algorithm")
     def algorithm_page(company_id: str) -> FileResponse:
-        if not session.is_carrier(company_id):
-            raise HTTPException(status_code=404, detail="carrier not found")
+        # Редактор один: схему ТК или экспедитора он рисует по ответу API.
+        if not session.has_algorithm(company_id):
+            raise HTTPException(status_code=404, detail="company not found")
         return FileResponse(STATIC / "algorithm.html")
 
     @app.get("/company/{company_id}/settings")
@@ -267,8 +275,9 @@ def create_app(
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
 
     def _carrier(company_id: str) -> None:
-        if not session.is_carrier(company_id):
-            raise HTTPException(status_code=404, detail="carrier not found")
+        """Компания со схемой решений: ТК или экспедитор."""
+        if not session.has_algorithm(company_id):
+            raise HTTPException(status_code=404, detail="company not found")
 
     @app.get("/api/companies/{company_id}/algorithm")
     def read_algorithm(company_id: str) -> dict[str, Any]:
