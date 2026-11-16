@@ -463,6 +463,24 @@ def test_failed_refresh_does_not_hold_pair_and_retries_after_dialog_slot_opens(
     assert sim.deals["C-OWN"].pair_cargo_id == "C-BACK"
 
 
+def test_same_tick_offer_does_not_solo_own_cargo_waiting_for_a_fresh_rate(engine: WorldEngine) -> None:
+    """Дешёвое чужое предложение проходит схему своего груза и не увозит его, пока ждём свежую ставку."""
+    sim = _sim(engine)
+    now = engine.clock.now
+    _offer_to(sim, _back(now), "back", "ТК1", 14_000)
+    sim.carrier._answered[("ТК1", "back")] = (True, 14_000.0)
+    sim.carrier._rate_at[("ТК1", "back")] = now - timedelta(hours=2)
+    sim.add_cargo(_flat(now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",), price_rub=20_000))
+
+    _offer_to(sim, _flat(now, cargo_id="C-CHEAP", price_rub=1), "cheap", "ТК1", 1)
+
+    assert "C-OWN" not in sim.deals
+    assert "C-BACK" not in sim.deals
+    assert sim.carrier._cargo_on_refresh_hold("ТК1", "C-OWN")
+    assert ("ТК1", "back") in sim.carrier._refresh.values()
+    assert [envelope.get("offer_id") for envelope in _envelopes(sim, "round_ask")] == ["back"]
+
+
 def test_feed_and_company_payloads_include_the_pair_link(engine: WorldEngine) -> None:
     sim = _sim(engine)
     now = engine.clock.now

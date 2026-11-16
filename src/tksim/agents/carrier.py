@@ -2451,7 +2451,12 @@ class CarrierAgent:
             break
         # Более ранний свой груз доходит до одиночного рейса раньше следующего
         # кандидата в круг. Общие лоты разыгрываются позже, после заявок всех ТК.
-        if not cargo.shared and cargo.cargo_id not in self.world.deals:
+        # Устаревшая ставка круга уже запрошена заново: этот короткий проход груз не увозит.
+        if (
+            not cargo.shared
+            and cargo.cargo_id not in self.world.deals
+            and not self._cargo_on_refresh_hold(carrier_id, cargo.cargo_id)
+        ):
             plan = self.world._best_plan(carrier_id, cargo, external=False)
             if plan is not None:
                 self.book_plan(
