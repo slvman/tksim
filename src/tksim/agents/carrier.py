@@ -209,6 +209,8 @@ class CarrierAgent:
         self._return_asked: set[tuple[str, str, str]] = set()
         # Вопрос об обратном грузе → диалог, который ТК открыла этим вопросом. Сделки нет — ТК его закроет.
         self._return_dialogs: dict[str, str] = {}
+        # (ТК, груз рейса): вопрос не ушёл из-за занятого лимита диалогов — поиск повторится в следующий ход.
+        self._return_retry: set[tuple[str, str]] = set()
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -752,6 +754,9 @@ class CarrierAgent:
                 # Рейс за это время взят в круг: второе плечо уже есть.
                 continue
             sent += self._ask_return_cargo(carrier_id, cargo, plan)
+            if (carrier_id, cargo_id) in self._return_retry:
+                # Слот диалога занят временно: рейс остаётся в очереди поиска.
+                self._return_due.append((carrier_id, cargo_id))
         return sent > 0
 
     def _ask_return_cargo(self, carrier_id: str, cargo: Cargo, plan: TripPlan) -> int:
@@ -792,12 +797,17 @@ class CarrierAgent:
                 continue
             found.append(((partner.created_at, cargo_id), offer))
         found.sort(key=lambda item: item[0])
+        # Лимит вопросов — на рейс, а не на один проход: повтор после занятого лимита диалогов его не обнуляет.
+        asked = sum(1 for key in self._return_asked if key[:2] == (carrier_id, cargo.cargo_id))
+        self._return_retry.discard((carrier_id, cargo.cargo_id))
         sent = 0
         for (_created, cargo_id), offer in found:
-            if sent >= RETURN_ASK_LIMIT:
+            if asked + sent >= RETURN_ASK_LIMIT:
                 break
             round_id = f"return:{carrier_id}:{cargo.cargo_id}:{cargo_id}"
             if not self._send_return_ask(carrier_id, cargo, offer, round_id):
+                # Диалог не открылся: занят лимит. Груз подходит, поэтому поиск повторится.
+                self._return_retry.add((carrier_id, cargo.cargo_id))
                 continue
             self._return_asked.add((carrier_id, cargo.cargo_id, cargo_id))
             self._pending[round_id] = _RoundInquiry(

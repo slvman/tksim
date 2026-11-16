@@ -825,3 +825,19 @@ def test_surcharge_paid_at_booking_survives_a_later_change_of_the_share(engine: 
     assert sim.carrier._exit_surcharge("ТК1", trip) == 0
     assert sim.carrier._exit_allowance("ТК1", trip, home) == KAZAN_LOSS
     assert sim.carrier._min_rate("ТК1", home) == 10_240 - KAZAN_LOSS
+
+
+def test_search_blocked_by_the_dialog_limit_is_repeated(engine: WorldEngine) -> None:
+    """Лимит диалогов занят: вопрос не ушёл, но рейс остаётся в очереди поиска и спросит, когда слот освободится."""
+    sim = _world(engine)
+    trip, _plan = _booked_to_kazan(sim)
+    _remember(sim, _from_kazan(engine.clock.now, "C-NEAR"))
+    sim.carrier._return_due.append(("ТК1", trip.cargo_id))
+    limit = sim.bus.dialog_limit
+    sim.bus.dialog_limit = 0
+    assert not sim.carrier._seek_return_cargo("ТК1")
+    assert _seeks(sim) == [] and sim.carrier._return_due == [("ТК1", trip.cargo_id)]
+    sim.bus.dialog_limit = limit
+    assert sim.carrier._seek_return_cargo("ТК1")
+    assert [ask["cargo_id"] for ask in _seeks(sim)] == ["C-NEAR"]
+    assert sim.carrier._return_due == [] and sim.carrier._return_retry == set()
