@@ -15,8 +15,10 @@ from tksim.web.snapshot import _active_segments, build_snapshot
 # Полный список за длинный прогон — тысячи DOM-узлов, страница рисует только заголовки.
 COMPANY_OFFERS_LIMIT = 200
 _TERMINAL_CARGO = frozenset({"delivered", "expired"})
-# Актуальное предложение: переговоры по нему ещё идут — нет ни сделки, ни отказа, ни снятия.
+# Живой торг. Сделка и отказ сюда не входят.
 _OPEN_OFFER = frozenset({"sent", "quoted"}) | LIVE_STATES
+# Снятый запрос экспедитор ещё не закрыл ответом «уже не предлагаю»: ТК на него рассчитывает.
+_LISTED_OFFER = _OPEN_OFFER | frozenset({"released"})
 
 
 def build_company(sim: WorldSim, company_id: str) -> dict[str, Any] | None:
@@ -245,19 +247,54 @@ def _offer_updated(sim: WorldSim, offer: Offer, cargo: Cargo) -> str:
     return moment.isoformat()
 
 
-def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
-    """Актуальные предложения компании с параметрами груза: свежая актуализация сверху.
+def _forwarder_withdrew(sim: WorldSim) -> set[str]:
+    """Офферы, по которым последний ответ на «ещё в силе?» — «уже не предлагаю».
 
-    Закрытые (сделка, отказ, снятие) страница не показывает: сделка видна в «Рейсах и сделках».
+    Пока такого ответа нет, снятие запроса, конец дня и закрытый груз для ТК груз не снимают.
     """
+    latest: dict[str, tuple[str, int, bool]] = {}
+    for message in sim.bus.messages.values():
+        envelope = message.envelope
+        if not envelope or envelope.get("type") != "round_answer":
+            continue
+        offer_id = envelope.get("offer_id")
+        if not isinstance(offer_id, str) or not offer_id:
+            continue
+        moment = "" if message.sim_at is None else message.sim_at.isoformat()
+        stamp = (moment, message.seq, bool(envelope.get("valid")))
+        previous = latest.get(offer_id)
+        if previous is None or stamp[:2] >= previous[:2]:
+            latest[offer_id] = stamp
+    return {offer_id for offer_id, stamp in latest.items() if not stamp[2]}
+
+
+def _listed_label(offer: Offer) -> str:
+    """В списке снятый запрос не называется «снято»: груз для ТК ещё в силе."""
+    if offer.state != "released":
+        return label(offer.state)
+    if offer.counter_rate_rub is not None:
+        return label("quoted")
+    if offer.ask_price:
+        return "запрос цены"
+    return label("sent")
+
+
+def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
+    """Предложения, на которые компания ещё может рассчитывать: свежая актуализация сверху.
+
+    Груз уходит из списка только после ответа экспедитора «уже не предлагаю» на вопрос
+    «ещё в силе?». До этого снятый запрос остаётся: по нему строят круг или прямой рейс.
+    Отказ и подтверждённая сделка в список не идут — сделка видна в «Рейсах и сделках».
+    """
+    withdrawn = _forwarder_withdrew(sim)
     rows = []
     for offer in sim.offers.values():
         if company_id not in {offer.forwarder_id, offer.carrier_id}:
             continue
-        if offer.state not in _OPEN_OFFER:
+        if offer.state not in _LISTED_OFFER or offer.offer_id in withdrawn:
             continue
         cargo = sim.cargos.get(offer.cargo_id)
-        if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in sim.deals:
+        if cargo is None:
             continue
         rows.append(
             {
@@ -266,7 +303,7 @@ def _company_offers(sim: WorldSim, company_id: str) -> list[dict[str, Any]]:
                 "forwarder_id": offer.forwarder_id,
                 "carrier_id": offer.carrier_id,
                 "state": offer.state,
-                "state_label": label(offer.state),
+                "state_label": _listed_label(offer),
                 "rate_rub": offer.rate_rub,
                 "counter_rate_rub": offer.counter_rate_rub,
                 "ask_price": offer.ask_price,

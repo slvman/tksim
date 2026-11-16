@@ -692,7 +692,7 @@ def _open_cargo(session, cargo_id: str):
 
 
 def test_company_api_shows_only_live_offers_and_caps_them(tmp_path):
-    """Страница показывает актуальные предложения с параметрами груза; отказы и снятые в список не идут."""
+    """Список держит запрос, пока экспедитор не ответил «уже не предлагаю». Отказ и сделка не входят."""
     from tksim.sim.runner import Offer
     from tksim.web.company import COMPANY_OFFERS_LIMIT
 
@@ -714,20 +714,63 @@ def test_company_api_shows_only_live_offers_and_caps_them(tmp_path):
             )
             session.sim.offers[offer.offer_id] = offer
         assert client.get("/api/companies/ТК2").json()["offers"] == []
-        for state in ("confirmed", "released"):
-            session.sim.offers["O-C-OVERFLOW-0000"].state = state
-            assert client.get("/api/companies/ТК2").json()["offers"] == []
+        session.sim.offers["O-C-OVERFLOW-0000"].state = "confirmed"
+        assert client.get("/api/companies/ТК2").json()["offers"] == []
+        # Снятие запроса груз не снимает: ТК ещё может строить по нему рейс.
+        held = session.sim.offers["O-C-OVERFLOW-0001"]
+        held.state = "released"
+        held.ask_price = True
+        held.rate_rub = 0.0
+        held.counter_rate_rub = 57_000
+        listed = client.get("/api/companies/ТК2").json()["offers"]
+        assert [row["id"] for row in listed] == ["O-C-OVERFLOW-0001"]
+        assert listed[0]["state_label"] == "ставка ТК"
+        # Груз закрыт в мире, но экспедитор «уже не предлагаю» не говорил.
+        cargo.state = "expired"
+        assert [row["id"] for row in client.get("/api/companies/ТК2").json()["offers"]] == ["O-C-OVERFLOW-0001"]
+        conversation = session.sim.bus.start(
+            forwarder_id="Эксп1",
+            carrier_id="ТК2",
+            cargo_id=cargo.cargo_id,
+            title="C-OPEN",
+        )
+        assert conversation is not None
+        session.sim._post_message(
+            conversation_id=conversation.conversation_id,
+            sender="Эксп1",
+            recipient="ТК2",
+            text="Нет, груз C-OPEN уже не предлагаю.",
+            envelope={
+                "type": "round_answer",
+                "offer_id": held.offer_id,
+                "cargo_id": cargo.cargo_id,
+                "valid": False,
+            },
+        )
+        assert client.get("/api/companies/ТК2").json()["offers"] == []
+        session.sim._post_message(
+            conversation_id=conversation.conversation_id,
+            sender="Эксп1",
+            recipient="ТК2",
+            text="Да, груз C-OPEN в силе, ставка 50 000 ₽.",
+            envelope={
+                "type": "round_answer",
+                "offer_id": held.offer_id,
+                "cargo_id": cargo.cargo_id,
+                "valid": True,
+                "rate_rub": 50_000,
+            },
+        )
+        assert [row["id"] for row in client.get("/api/companies/ТК2").json()["offers"]] == ["O-C-OVERFLOW-0001"]
+        cargo.state = "searching"
         session.sim.offers["O-C-OVERFLOW-0003"].state = "ready"
         live = client.get("/api/companies/ТК2").json()["offers"]
-        assert [row["id"] for row in live] == ["O-C-OVERFLOW-0003"]
+        assert [row["id"] for row in live] == ["O-C-OVERFLOW-0003", "O-C-OVERFLOW-0001"]
         row = live[0]
         assert (row["origin"], row["dest"], row["weight_t"], row["volume_m3"]) == ("msk", "kzn", 20.0, 82)
         assert row["rate_rub"] == 100_000.0 and row["forwarder_id"] == "Эксп1"
         assert row["updated_at"] == cargo.created_at.isoformat()
-        # Груз закрыт — предложение по нему уже не актуально.
-        cargo.state = "expired"
-        assert client.get("/api/companies/ТК2").json()["offers"] == []
-        cargo.state = "searching"
+        held.state = "declined"
         for offer in session.sim.offers.values():
             offer.state = "sent"
         capped = client.get("/api/companies/ТК2").json()
