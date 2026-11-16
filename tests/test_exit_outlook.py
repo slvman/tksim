@@ -2,7 +2,8 @@
 
 Прежде чем согласиться на прямой рейс, ТК смотрит, по какой ставке и с каким доходом машина
 уедет из города выгрузки. Ставки оттуда ниже себестоимости — ТК сразу ищет обратный груз:
-как только рейс назначен, пишет экспедиторам запомненных грузов, и те заново спрашивают ставку.
+как только рейс назначен, пишет экспедиторам запомненных грузов из этого города. Экспедитор
+называет ставку на этот момент, и если она подходит, ТК сама предлагает сделку.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from tksim.rates.snapshot import SnapshotRateProvider
 from tksim.scenario import Scenario, load_scenario
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
-from tksim.sim.types import Offer
+from tksim.sim.types import Offer, _money
 from tksim.web.feed import _cargo_messages
 from tksim.world.engine import WorldEngine
 
@@ -44,11 +45,12 @@ SNAPSHOT = Path(__file__).parents[1] / "data" / "average_prices_2026-11-01.json"
 # Москва → Казань и обратно стоит ТК по 10 000 ₽. Порожние 830 км — ещё 8 000 ₽.
 # Из Москвы за грузом Казань → Москва ТК1 готова от 18 720 ₽: подача из дома, маржа 4 п.
 FAR_QUOTE = 18_720
-# Рейс в Казань берётся прямой ставкой: выезд из дома, маржа 12 п.
-OUT_QUOTE = 11_200
-# После взятого рейса обратный груз — второе плечо круга: себестоимость 10 000 ₽ и прибавка
-# 20 % к 1 200 ₽ прибыли первого плеча.
-ROUND_QUOTE = 10_240
+# Свой груз ТК1 Москва → Казань за 12 000 ₽: прибыль 2 000 ₽, прибавка второго плеча — от 400 ₽.
+OWN_PRICE = 12_000
+# Цена обратного груза у заказчика. Ставка раунда экспедитора — цена × (1 − 15 %) = 10 500 ₽:
+# ниже порога одного рейса (10 700 ₽), но круг со взятым рейсом держит.
+BACK_PRICE = 12_353
+BACK_RATE = 10_500
 
 
 def _provider(scenario: Scenario, *, below: tuple[str, ...] = ("kzn",)) -> FixtureRateProvider:
@@ -65,8 +67,9 @@ def _provider(scenario: Scenario, *, below: tuple[str, ...] = ("kzn",)) -> Fixtu
                     "from_city_id": origin.city_id,
                     "to_city_id": dest.city_id,
                     "average_rub_per_km": per_km,
-                    "upper_rub_per_km": per_km + 1,
-                    "bottom_rub_per_km": per_km - 1,
+                    # Разброс у всех направлений один: маржа экспедитора стартует ровно с 15 %.
+                    "upper_rub_per_km": 30,
+                    "bottom_rub_per_km": 5,
                     "average_rub": rubles(per_km * km),
                     "distance_km": km,
                 }
@@ -373,74 +376,74 @@ def _world(engine: WorldEngine, document: dict[str, Any] | None = None, *, below
     return sim
 
 
-def _far_return_cargo(sim: WorldSim) -> None:
+def _far_return_cargo(sim: WorldSim, price: float = BACK_PRICE) -> None:
     """Груз Эксп1 Казань → Москва. Из Москвы ТК1 называет 18 720 ₽ — выше потолка: диалог закрыт без ставки."""
-    sim.add_cargo(_back(sim.engine.clock.now, price_rub=13_000))
+    sim.add_cargo(_back(sim.engine.clock.now, price_rub=price))
     sim._settle()
-    assert _dialog(sim, "C-BACK") == [
-        ("ask_price", _dialog(sim, "C-BACK")[0][1]),
-        ("quote", f"Готов от {FAR_QUOTE:,} ₽.".replace(",", "\u00a0")),
-    ]
-    assert not sim.bus.find("Эксп1", "ТК1", "C-BACK").open  # type: ignore[union-attr]
+    assert [kind for kind, _text in _dialog(sim, "C-BACK")] == ["ask_price", "quote"]
+    assert _dialog(sim, "C-BACK")[1][1] == f"Готов от {_money(FAR_QUOTE)} ₽."
+    conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
+    assert conversation is not None and not conversation.open
     assert sim.deals == {}
 
 
-def _take_trip_to_kazan(sim: WorldSim) -> None:
-    """Эксп1 предлагает Москва → Казань, ТК1 берёт рейс прямой ставкой 11 200 ₽."""
-    sim.add_cargo(_flat(sim.engine.clock.now, price_rub=14_000))
-    sim.run_until(sim.engine.clock.now + timedelta(minutes=30))
-    assert "C-EXT" in sim.deals and sim.deals["C-EXT"].carrier_rate_rub == OUT_QUOTE
+def _own_cargo(sim: WorldSim):
+    """Свой груз ТК1 Москва → Казань: цена проходит порог машины, рейс берётся одним."""
+    cargo = _flat(
+        sim.engine.clock.now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",), price_rub=OWN_PRICE
+    )
+    sim.add_cargo(cargo)
+    return cargo
 
 
 def test_trip_into_a_losing_city_finds_the_return_cargo_at_once(engine: WorldEngine) -> None:
     """Ставки из Казани ниже себестоимости: рейс назначен — ТК сразу пишет экспедитору обратного груза."""
     sim = _world(engine)
     _far_return_cargo(sim)
-    _take_trip_to_kazan(sim)
+    _own_cargo(sim)
+    sim._settle()
     outlook = sim._exit_outlook("ТК1", "kzn")
     assert outlook is not None and outlook.below_cost
     asks = _seeks(sim)
     assert len(asks) == 1
     ask = asks[0]
-    assert ask["cargo_id"] == "C-BACK" and ask["with_cargo_id"] == "C-EXT" and ask["exit_city"] == "kzn"
+    assert ask["cargo_id"] == "C-BACK" and ask["with_cargo_id"] == "C-OWN" and ask["exit_city"] == "kzn"
     assert (ask["exit_rate_rub"], ask["exit_cost_rub"], ask["exit_profit_rub"]) == (
         outlook.rate_rub,
         outlook.cost_rub,
         outlook.profit_rub,
     )
-    # Экспедитор отвечает и заново спрашивает ставку: ТК называет её уже с учётом взятого рейса.
-    lines = _dialog(sim, "C-BACK")
-    start = lines.index(
-        ("round_ask", "Ищу обратный груз после выгрузки в Казани. Груз C-BACK ещё в силе? Какая ставка?")
-    )
-    assert lines[start + 1] == ("round_answer", "Да, груз C-BACK в силе, ставка ещё не названа.")
-    assert lines[start + 2][0] == "ask_price" and lines[start + 2][1].endswith("какая ставка на перевозку?")
-    assert lines[start + 3] == ("quote", f"Готов от {ROUND_QUOTE:,} ₽.".replace(",", "\u00a0"))
-    # Новая ставка укладывается в потолок экспедитора: обычный торг доводит обратный груз до сделки.
-    sim.run_until(sim.engine.clock.now + timedelta(minutes=60))
-    assert set(sim.deals) == {"C-EXT", "C-BACK"}
-    there, back = sim.deals["C-EXT"], sim.deals["C-BACK"]
-    assert there.truck_id == back.truck_id and back.carrier_rate_rub == ROUND_QUOTE
-    assert there.pair_cargo_id == "C-BACK" and back.pair_cargo_id == "C-EXT"
-    assert sim.plans["C-EXT"].unload_end <= sim.plans["C-BACK"].load_start
+    # Экспедитор называет ставку на этот момент. Она держит круг со взятым рейсом: сделку предлагает ТК.
+    assert _dialog(sim, "C-BACK")[2:] == [
+        ("round_ask", "Ищу обратный груз после выгрузки в Казани. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(BACK_RATE)} ₽."),
+        ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(BACK_RATE)} ₽."),
+        ("deal_confirm", "Подтверждаю перевозку."),
+        ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),
+    ]
+    there, back = sim.deals["C-OWN"], sim.deals["C-BACK"]
+    assert there.kind == "own_fleet" and back.kind == "carriage" and back.carrier_rate_rub == BACK_RATE
+    assert there.truck_id == back.truck_id
+    assert there.pair_cargo_id == "C-BACK" and back.pair_cargo_id == "C-OWN"
+    assert sim.plans["C-OWN"].unload_end <= sim.plans["C-BACK"].load_start
     assert sim.plans["C-BACK"].deadhead_km == 0
+    conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
+    assert conversation is not None and not conversation.open
     # Рейс круга сам обратного груза не ищет.
-    assert len(_seeks(sim)) == 1
-    # В журнале карточки груза вопрос ТК виден своей строкой, а новый запрос цены склеен с новой ставкой.
+    assert len(_seeks(sim)) == 1 and sim.carrier._return_due == [] and sim.carrier._pending == {}
+    # В журнале карточки груза вопрос ТК и ответ экспедитора видны своими строками.
     titles = [row["card_title"] for row in _cargo_messages(sim, "C-BACK")]
     assert "ТК1 → Эксп1: Ищу обратный груз. Ещё в силе? Какая ставка?" in titles
-    assert titles.count("Эксп1 → ТК1: В силе, ставка ещё не названа.") == 2
-    quote = f"Эксп1 → ТК1: запрос цены — готов от {ROUND_QUOTE:,} (".replace(",", "\u00a0")
-    assert any(title.startswith(quote) and title.endswith("+ круг") for title in titles)
-    assert not any(row["detail"]["kind"] == "quote" for row in _cargo_messages(sim, "C-BACK"))
+    assert f"Эксп1 → ТК1: В силе, ставка {_money(BACK_RATE)} ₽." in titles
 
 
 def test_trip_into_a_city_that_pays_is_taken_without_the_search(engine: WorldEngine) -> None:
     """Ставки из города выгрузки не ниже себестоимости: обратный груз не ищется."""
     sim = _world(engine, below=())
     _far_return_cargo(sim)
-    _take_trip_to_kazan(sim)
-    assert _seeks(sim) == [] and set(sim.deals) == {"C-EXT"}
+    _own_cargo(sim)
+    sim._settle()
+    assert _seeks(sim) == [] and set(sim.deals) == {"C-OWN"}
     assert sim.carrier._return_wanted == set()
 
 
@@ -448,27 +451,49 @@ def test_scheme_without_the_exit_check_takes_the_trip_without_the_search(engine:
     """Проверку выезда сняли со схемы: ТК берёт рейс и обратный груз не ищет."""
     sim = _world(engine, _without_exit(default_document()))
     _far_return_cargo(sim)
-    _take_trip_to_kazan(sim)
-    assert _seeks(sim) == [] and set(sim.deals) == {"C-EXT"}
+    _own_cargo(sim)
+    sim._settle()
+    assert _seeks(sim) == [] and set(sim.deals) == {"C-OWN"}
 
 
-def test_own_cargo_into_a_losing_city_starts_the_same_search(engine: WorldEngine) -> None:
-    """Свой груз ТК в город, откуда ставки ниже себестоимости: машина назначена — ТК ищет обратный груз."""
+def test_forwarder_trip_into_a_losing_city_starts_the_same_search(engine: WorldEngine) -> None:
+    """Груз экспедитора в город, откуда ставки ниже себестоимости: проверка стоит перед «Подтвердить рейс»."""
+    sim = _world(engine)
+    # Ставка обратного груза 9 350 ₽ ниже его себестоимости: круг при запросе ставки не собрался.
+    _far_return_cargo(sim, price=11_000)
+    sim.add_cargo(_flat(engine.clock.now, price_rub=14_000))
+    sim.run_until(engine.clock.now + timedelta(minutes=30))
+    assert set(sim.deals) == {"C-EXT"} and sim.deals["C-EXT"].pair_cargo_id is None
+    asks = _seeks(sim)
+    assert len(asks) == 1 and asks[0]["cargo_id"] == "C-BACK" and asks[0]["with_cargo_id"] == "C-EXT"
+    # Ставка по-прежнему ниже себестоимости обратного плеча: сделки нет, правила круга не меняются.
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽.")
+    assert sim.carrier._pending == {}
+
+
+def test_round_found_while_quoting_needs_no_search(engine: WorldEngine) -> None:
+    """Обратный груз нашёлся ещё при расчёте ставки: рейс берётся кругом и проверку выезда не проходит."""
     sim = _world(engine)
     _far_return_cargo(sim)
-    sim.add_cargo(_flat(engine.clock.now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",), price_rub=12_000))
-    sim._settle()
-    assert sim.deals["C-OWN"].kind == "own_fleet"
-    asks = _seeks(sim)
-    assert len(asks) == 1 and asks[0]["cargo_id"] == "C-BACK" and asks[0]["with_cargo_id"] == "C-OWN"
-    assert ("quote", f"Готов от {ROUND_QUOTE + 160:,} ₽.".replace(",", "\u00a0")) in _dialog(sim, "C-BACK")
+    sim.add_cargo(_flat(engine.clock.now, price_rub=14_000))
+    sim.run_until(engine.clock.now + timedelta(minutes=30))
+    assert set(sim.deals) == {"C-EXT", "C-BACK"}
+    assert sim.deals["C-EXT"].pair_cargo_id == "C-BACK" and sim.deals["C-EXT"].truck_id == sim.deals["C-BACK"].truck_id
+    assert _seeks(sim) == [] and sim.carrier._return_wanted == set()
 
 
 def test_lot_won_by_another_carrier_starts_no_search(engine: WorldEngine) -> None:
     """Вопросы уходят только когда рейс назначен: проигравшая общий лот ТК обратный груз не ищет."""
     sim = _world(engine)
     _far_return_cargo(sim)
-    lot = _flat(engine.clock.now, cargo_id="C-LOT", owner_company_id=None, visibility=("ТК1", "ТК2"), shared=True, price_rub=40_000)
+    lot = _flat(
+        engine.clock.now,
+        cargo_id="C-LOT",
+        owner_company_id=None,
+        visibility=("ТК1", "ТК2"),
+        shared=True,
+        price_rub=40_000,
+    )
     sim.add_cargo(lot)
     sim.carrier._want_return("ТК2", lot)
     sim._settle()
@@ -480,8 +505,7 @@ def test_lot_won_by_another_carrier_starts_no_search(engine: WorldEngine) -> Non
 
 def _booked_to_kazan(sim: WorldSim):
     """Свой рейс ТК1 Москва → Казань уже назначен, без решения искать обратный груз."""
-    cargo = _flat(sim.engine.clock.now, cargo_id="C-OWN", owner_company_id="ТК1", visibility=("ТК1",), price_rub=12_000)
-    sim.add_cargo(cargo)
+    cargo = _own_cargo(sim)
     plan = sim._best_plan("ТК1", cargo, external=False)
     assert plan is not None
     assert sim.carrier.book_plan(plan, kind="own_fleet", customer="ТК1", rate=None, offer_id=None, negotiate=False) is None
@@ -508,24 +532,27 @@ def _remember(sim: WorldSim, cargo, *, state: str = "quoted", reason: str | None
     return offer
 
 
+def _from_kazan(now, cargo_id: str, **fields: Any):
+    return _flat(now, cargo_id=cargo_id, origin="kzn", origin_city_id=80, dest="msk", dest_city_id=3611, **fields)
+
+
 def test_search_asks_only_about_cargo_the_truck_can_take_next(engine: WorldEngine) -> None:
     sim = _world(engine)
     trip, plan = _booked_to_kazan(sim)
     now = engine.clock.now
-    kazan = dict(origin="kzn", origin_city_id=80)
-    _remember(sim, _flat(now, cargo_id="C-NEAR", dest="msk", dest_city_id=3611, **kazan))
+    _remember(sim, _from_kazan(now, "C-NEAR"))
     # Живой опрос уже идёт: груз в торге.
-    _remember(sim, _flat(now, cargo_id="C-LIVE", dest="msk", dest_city_id=3611, **kazan), state="sent")
-    # Отказ «не успеть к погрузке»: экспедитор эту ТК по грузу не опрашивает.
-    _remember(sim, _flat(now, cargo_id="C-LATE", dest="msk", dest_city_id=3611, **kazan), state="declined", reason="late")
+    _remember(sim, _from_kazan(now, "C-LIVE"), state="sent")
     # Груз уже забрали.
-    gone = _flat(now, cargo_id="C-GONE", dest="msk", dest_city_id=3611, **kazan)
+    gone = _from_kazan(now, "C-GONE")
     _remember(sim, gone)
     gone.state = "assigned"
     # Общий лот на доске ТК1: его она берёт сама, без вопроса экспедитору.
-    _remember(sim, _flat(now, cargo_id="C-SEEN", dest="msk", dest_city_id=3611, shared=True, visibility=("ТК1", "Эксп1"), **kazan))
+    _remember(sim, _from_kazan(now, "C-SEEN", shared=True, visibility=("ТК1", "Эксп1")))
     assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 1
     assert [ask["cargo_id"] for ask in _seeks(sim)] == ["C-NEAR"]
+    # Вопрос ждёт ответа и разбирается схемой от входа «Экспедитор ответил на вопрос ТК».
+    assert [item.memory_cargo_id for item in sim.carrier._pending.values()] == ["C-NEAR"]
     # Второй раз о том же грузе после того же рейса ТК не спрашивает.
     assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 0
     assert len(_seeks(sim)) == 1
@@ -539,17 +566,7 @@ def test_search_asks_about_cargo_from_the_unloading_city_oldest_first(engine: Wo
     # Груз из Самары (362 км от Казани) машину из Казани не вывозит: о нём ТК не спрашивает.
     _remember(sim, _flat(now, cargo_id="C-SAM", origin="sam", origin_city_id=220, dest="msk", dest_city_id=3611))
     for index, minutes in enumerate((5, 30, 10, 20)):
-        _remember(
-            sim,
-            _flat(
-                now - timedelta(minutes=minutes),
-                cargo_id=f"C-K{index}",
-                origin="kzn",
-                origin_city_id=80,
-                dest="msk",
-                dest_city_id=3611,
-            ),
-        )
+        _remember(sim, _from_kazan(now - timedelta(minutes=minutes), f"C-K{index}"))
     assert RETURN_ASK_LIMIT == 3
     assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == RETURN_ASK_LIMIT
     assert [ask["cargo_id"] for ask in _seeks(sim)] == ["C-K1", "C-K3", "C-K2"]
@@ -557,8 +574,27 @@ def test_search_asks_about_cargo_from_the_unloading_city_oldest_first(engine: Wo
     assert plan_trip(engine, truck, sim.cargos["C-K1"]).deadhead_km == 0  # type: ignore[union-attr]
 
 
-def test_forwarder_closes_the_dialog_when_the_cargo_is_gone(engine: WorldEngine) -> None:
-    """Груз уже забрали: «уже не предлагаю», ставку заново не спрашивают, диалог слот не занимает."""
+def _answer(sim: WorldSim) -> None:
+    sim._forwarder_inbox("Эксп1")
+    sim.carrier._read_inbox("ТК1")
+
+
+def test_rate_below_the_round_rules_leaves_the_return_cargo(engine: WorldEngine) -> None:
+    """Экспедитор назвал ставку ниже себестоимости обратного плеча: сделки нет, диалог слот не занимает."""
+    sim = _world(engine)
+    _far_return_cargo(sim, price=11_000)
+    trip, plan = _booked_to_kazan(sim)
+    assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 1
+    conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
+    assert conversation is not None and conversation.open
+    _answer(sim)
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽.")
+    assert set(sim.deals) == {"C-OWN"} and not conversation.open
+    assert sim.carrier._pending == {} and sim.carrier._return_dialogs == {}
+
+
+def test_return_cargo_that_is_gone_closes_the_dialog(engine: WorldEngine) -> None:
+    """Груз уже забрали: «уже не предлагаю», сделки нет, диалог, открытый вопросом ТК, закрыт."""
     sim = _world(engine)
     _far_return_cargo(sim)
     trip, plan = _booked_to_kazan(sim)
@@ -566,45 +602,19 @@ def test_forwarder_closes_the_dialog_when_the_cargo_is_gone(engine: WorldEngine)
     conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
     assert conversation is not None and conversation.open
     sim.cargos["C-BACK"].state = "expired"
-    sim._forwarder_inbox("Эксп1")
+    _answer(sim)
     assert _dialog(sim, "C-BACK")[-1] == ("round_answer", "Нет, груз C-BACK уже не предлагаю.")
-    assert not conversation.open
-    assert len(_envelopes(sim, "ask_price")) == 1
+    assert set(sim.deals) == {"C-OWN"} and not conversation.open
 
 
-def test_withdrawn_request_still_gets_a_fresh_price_request(engine: WorldEngine) -> None:
-    """Прежний запрос цены экспедитор уже снял, но груз ищет машину: ТК получает новый запрос цены."""
-    sim = _world(engine)
+def test_answer_chain_of_the_scheme_decides_whether_the_return_cargo_is_taken(engine: WorldEngine) -> None:
+    """Сделку по обратному грузу предлагает блок «Предложить сделку одним рейсом»: без него её нет."""
+    document = default_document()
+    _relink(document, "answer_pair", "no", "answer_done")
+    sim = _world(engine, document)
     _far_return_cargo(sim)
-    old = sim.offers[sim.negotiations["C-BACK"].offered["ТК1"]]
-    old.state = "released"
-    trip, plan = _booked_to_kazan(sim)
-    assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 1
-    sim._forwarder_inbox("Эксп1")
-    lines = _dialog(sim, "C-BACK")
-    assert lines[-2] == ("round_answer", "Да, груз C-BACK в силе, ставка ещё не названа.")
-    assert lines[-1][0] == "ask_price"
-    fresh = sim.negotiations["C-BACK"].offered["ТК1"]
-    assert fresh != old.offer_id
-    # Обычный вопрос «ещё в силе?» по снятому запросу остаётся без новой цены: «уже не предлагаю».
-    sim.carrier._read_inbox("ТК1")
-    quoted = sim.offers[fresh]
-    assert quoted.state == "quoted" and quoted.counter_rate_rub == ROUND_QUOTE + 160
-
-
-def test_new_round_waits_for_the_fresh_rate_of_the_searching_carrier(engine: WorldEngine) -> None:
-    """Срок нового раунда уже подошёл, но ТК только что спросили заново: раунд идёт уже по её новой ставке."""
-    sim = _world(engine)
-    _far_return_cargo(sim)
-    trip, plan = _booked_to_kazan(sim)
-    negotiation = sim.negotiations["C-BACK"]
-    negotiation.next_round_at = engine.clock.now
-    assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 1
-    sim.forwarder._forwarders()
-    # Новый запрос цены ушёл, а ставка раунда его не обгоняет.
-    assert [kind for kind, _text in _dialog(sim, "C-BACK")][-2:] == ["round_answer", "ask_price"]
-    sim.carrier._carriers()
-    sim.forwarder._forwarders()
-    lines = _dialog(sim, "C-BACK")
-    assert [kind for kind, _text in lines][-3:] == ["ask_price", "quote", "offer"]
-    assert lines[-1][1] == f"Моя ставка {ROUND_QUOTE + 160:,} ₽.".replace(",", "\u00a0")
+    _own_cargo(sim)
+    sim._settle()
+    assert len(_seeks(sim)) == 1
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(BACK_RATE)} ₽.")
+    assert set(sim.deals) == {"C-OWN"}

@@ -63,12 +63,21 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
         forwarder = set(client.get("/api/companies/Эксп1/settings").json()) - META
         assert _keys(page) == carrier
         carrier_only = set(re.findall(r'data-key="([^"]+)"[^>]*data-carrier', page))
-        assert carrier_only == carrier - forwarder == {
-            "cost_rub_per_km",
-            "empty_cost_rub_per_km",
-            "second_leg_profit_lift_pct",
-            "fleet_size",
-        }
+        assert (
+            carrier_only
+            == carrier - forwarder
+            == {
+                "cost_rub_per_km",
+                "empty_cost_rub_per_km",
+                "second_leg_profit_lift_pct",
+                "fleet_size",
+                "home_direction_margin",
+                "idle_margin_discount",
+                "chain_surcharge",
+                "round_trip_margin_pct",
+                "concession_step",
+            }
+        )
         assert page.index("/static/settings-kit.js") < page.index("/static/company-settings.js")
         # Разделы одной стороны сделки помечены: у другой роли их скрывают в JS.
         assert 'id="sec-fleet" data-for="carrier"' in page
@@ -107,7 +116,9 @@ def test_system_defaults_stay_at_scenario_after_save(tmp_path: Path) -> None:
 def test_company_defaults_stay_at_scenario_after_save(tmp_path: Path) -> None:
     with TestClient(_app(tmp_path)) as client:
         defaults = client.get("/api/companies/ТК2/settings/defaults").json()
-        body = {key: value for key, value in client.get("/api/companies/ТК2/settings").json().items() if key not in META}
+        body = {
+            key: value for key, value in client.get("/api/companies/ТК2/settings").json().items() if key not in META
+        }
         assert defaults == body
         body["cost_rub_per_km"] = 90
         body["margin_pct"] = 18
@@ -127,7 +138,9 @@ def test_defaults_survive_restart_with_overlay_files(tmp_path: Path) -> None:
         body = client.get("/api/settings").json()
         body["cargo"]["expire_days"] = 5
         assert client.post("/api/settings", json=body).status_code == 200
-        company = {key: value for key, value in client.get("/api/companies/ТК1/settings").json().items() if key not in META}
+        company = {
+            key: value for key, value in client.get("/api/companies/ТК1/settings").json().items() if key not in META
+        }
         company["fleet_size"] = 6
         assert client.post("/api/companies/ТК1/settings", json=company).status_code == 200
     # Новый процесс: свежая база, те же файлы оверлеев.

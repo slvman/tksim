@@ -59,6 +59,7 @@ class RememberedOffer:
     """Груз, который экспедитор уже показывал этой ТК, и ставка, если она названа.
 
     Запрос цены пишет те же поля, но ``rate_rub`` пустой: ставки экспедитора ещё нет.
+    Она появляется, когда экспедитор называет её в ответе на вопрос «ещё в силе? какая ставка?».
     """
 
     cargo_id: str
@@ -115,6 +116,8 @@ class _RoundInquiry:
     memory_forwarder_id: str
     truck_id: str
     memory_first: bool
+    # Поиск обратного груза: рейс ``new_cargo_id`` уже назначен, запомненный груз встаёт следом за ним.
+    seek_return: bool = False
 
 
 @dataclass(slots=True)
@@ -203,6 +206,8 @@ class CarrierAgent:
         self._return_due: list[tuple[str, str]] = []
         # (ТК, груз рейса, запомненный груз): об этом грузе после этого рейса уже спрашивали.
         self._return_asked: set[tuple[str, str, str]] = set()
+        # Вопрос об обратном грузе → диалог, который ТК открыла этим вопросом. Сделки нет — ТК его закроет.
+        self._return_dialogs: dict[str, str] = {}
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -718,13 +723,16 @@ class CarrierAgent:
         Обратный груз грузится там же, где машина выгружается: порожнего пробега к нему нет.
         Груз из другого города машину из этого города не вывозит, а подгон к нему ставку только
         поднимает. Свой груз и общий лот на доске ТК берёт сама. Груз, по которому у ТК идёт
-        живой опрос, уже в торге. После отказа «не успеть к погрузке» экспедитор эту ТК по грузу
-        не опрашивает. Сначала груз, который ждёт дольше: его цена по лестнице выше.
+        живой опрос, уже в торге; груз, о котором она уже спросила и ждёт ответ, второй раз
+        не спрашивается. Сначала груз, который ждёт дольше: его цена по лестнице выше.
+        Ответ экспедитора разбирает схема от входа «Экспедитор ответил на вопрос ТК».
         Возвращает число отправленных вопросов.
         """
         truck = self.world.engine.trucks.get(plan.truck_id)
-        if truck is None:
+        deal = self.world.deals.get(cargo.cargo_id)
+        if truck is None or deal is None:
             return 0
+        polled = {poll.partner_cargo_id for poll in self._rate_polls.values() if poll.carrier_id == carrier_id}
         found: list[tuple[tuple[datetime, str], Offer]] = []
         for cargo_id, remembered in self.memory.get(carrier_id, {}).items():
             if cargo_id == cargo.cargo_id or (carrier_id, cargo.cargo_id, cargo_id) in self._return_asked:
@@ -737,7 +745,7 @@ class CarrierAgent:
             offer = self.world.offers.get(remembered.offer_id)
             if offer is None or offer.state in {"sent"} | LIVE_STATES:
                 continue
-            if offer.state == "declined" and offer.reason == "late":
+            if cargo_id in polled or self._remembered_ask_open(carrier_id, cargo_id):
                 continue
             follow = plan_trip(self.world.engine, truck, partner)
             if follow is None or follow.origin_city != plan.dest_city or follow.depart_at < plan.unload_end:
@@ -748,28 +756,45 @@ class CarrierAgent:
         for (_created, cargo_id), offer in found:
             if sent >= RETURN_ASK_LIMIT:
                 break
-            if self._send_return_ask(carrier_id, cargo, offer):
-                self._return_asked.add((carrier_id, cargo.cargo_id, cargo_id))
-                sent += 1
+            round_id = f"return:{carrier_id}:{cargo.cargo_id}:{cargo_id}"
+            if not self._send_return_ask(carrier_id, cargo, offer, round_id):
+                continue
+            self._return_asked.add((carrier_id, cargo.cargo_id, cargo_id))
+            self._pending[round_id] = _RoundInquiry(
+                round_id=round_id,
+                carrier_id=carrier_id,
+                new_cargo_id=cargo.cargo_id,
+                new_rate=float(deal.carrier_rate_rub or 0),
+                kind=deal.kind,
+                customer=deal.customer_id,
+                offer_id=None,
+                memory_cargo_id=cargo_id,
+                memory_offer_id=offer.offer_id,
+                memory_forwarder_id=offer.forwarder_id,
+                truck_id=plan.truck_id,
+                memory_first=False,
+                seek_return=True,
+            )
+            sent += 1
         return sent
 
-    def _send_return_ask(self, carrier_id: str, cargo: Cargo, offer: Offer) -> bool:
+    def _send_return_ask(self, carrier_id: str, cargo: Cargo, offer: Offer, round_id: str) -> bool:
         """«Ищу обратный груз после выгрузки в … Груз ещё в силе? Какая ставка?» — в диалог запомненного груза."""
         reopened = not self.world._conversation_open(offer.conversation_id)
         conversation_id = self._reopen(offer)
         if conversation_id is None:
             return False
+        if reopened:
+            self._return_dialogs[round_id] = conversation_id
         envelope: dict[str, Any] = {
             "run": self.world.engine.run_id,
             "type": "round_ask",
-            "round_id": f"return:{carrier_id}:{cargo.cargo_id}:{offer.cargo_id}",
+            "round_id": round_id,
             "offer_id": offer.offer_id,
             "cargo_id": offer.cargo_id,
             "with_cargo_id": cargo.cargo_id,
             "seek": "return",
             "exit_city": cargo.dest,
-            # Диалог открыла ТК своим вопросом: если продолжать нечем, экспедитор его закроет.
-            "reopened": reopened,
         }
         outlook = self.world._exit_outlook(carrier_id, cargo.dest)
         if outlook is not None:
@@ -1367,7 +1392,8 @@ class CarrierAgent:
         Запрос цены без ставки по грузу, которого ТК прямо не видит, тоже виден.
         Числом он не оценивается: ноль вместо ставки не подставляется. Если плечо
         с уже названной ставкой круг дешевле прямой не держит, по такому запросу
-        один раз уходит тот же вопрос.
+        один раз уходит тот же вопрос. Экспедитор называет в ответе свою ставку,
+        и дальше плечо считается как названное.
         """
         if any(item.priced_offer_id == offer.offer_id for item in self._rate_polls.values()):
             return True
@@ -1940,10 +1966,35 @@ class CarrierAgent:
             cargo_id=offer.cargo_id,
             forwarder_id=offer.forwarder_id,
             offer_id=offer.offer_id,
-            rate_rub=None if offer.ask_price else float(offer.rate_rub),
+            rate_rub=self._named_by_forwarder(offer),
             conversation_id=offer.conversation_id,
             epoch=epoch,
         )
+
+    @staticmethod
+    def _named_by_forwarder(offer: Offer) -> float | None:
+        """Ставка экспедитора по запросу. У запроса цены её нет, пока экспедитор не назвал её в ответе."""
+        if offer.ask_price and not offer.rate_rub:
+            return None
+        return float(offer.rate_rub)
+
+    def _note_named_rate(self, carrier_id: str, offer_id: str) -> None:
+        """Экспедитор назвал в ответе ставку, которой в памяти нет: плечо запоминается с ней.
+
+        Это запрос цены или снятый запрос, по которому названа ставка на этот момент.
+        Память пишется заново, как при новом предложении: свой груз и общий лот, которые
+        это плечо уже просмотрели, увидят его снова. Память уже про другой запрос этого
+        груза или сумма в ней та же — ничего не меняется.
+        """
+        offer = self.world.offers.get(offer_id)
+        if offer is None or offer.carrier_id != carrier_id or self._named_by_forwarder(offer) is None:
+            return
+        remembered = self.memory.get(carrier_id, {}).get(offer.cargo_id)
+        if remembered is None or remembered.offer_id != offer_id:
+            return
+        if remembered.rate_rub == self._named_by_forwarder(offer):
+            return
+        self._remember(offer)
 
     def _pair_waiting(self, carrier_id: str, cargo_id: str) -> bool:
         return any(item.carrier_id == carrier_id and item.new_cargo_id == cargo_id for item in self._pending.values())
@@ -2607,7 +2658,20 @@ class CarrierAgent:
         self._walk_initiative(flow, algorithm, node)
         if flow.status != "closed":
             self._give_up(inquiry)
+        if inquiry.seek_return:
+            self._close_return_dialog(inquiry)
         return True
+
+    def _close_return_dialog(self, inquiry: _RoundInquiry) -> None:
+        """Обратный груз не взят: диалог, который ТК открыла своим вопросом, слот не занимает."""
+        conversation_id = self._return_dialogs.pop(inquiry.round_id, None)
+        if conversation_id is None or inquiry.memory_cargo_id in self.world.deals:
+            return
+        offer = self.world.offers.get(inquiry.memory_offer_id)
+        if offer is not None and offer.state in {"sent"} | LIVE_STATES:
+            return
+        if self.world._conversation_open(conversation_id):
+            self.world.bus.close(conversation_id)
 
     def _finish_rate_poll(self, poll: _RatePoll, envelope: dict[str, Any]) -> bool:
         """Ответ на опрос ставки. В ``_rate_answers``, не в ``_answered``: сделок этот опрос не открывает.
@@ -2619,6 +2683,8 @@ class CarrierAgent:
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
+            # Экспедитор мог назвать ставку этим ответом: по запросу цены или по снятому запросу.
+            self._note_named_rate(poll.carrier_id, poll.partner_offer_id)
         elif envelope.get("valid"):
             # Груз в силе, ставки в ответе нет. Ноль сюда не пишется и сделку не открывает.
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, None)
@@ -2655,9 +2721,10 @@ class CarrierAgent:
 
     def _usable_rate(self, offer_id: str, rate: float) -> float | None:
         offer = self.world.offers.get(offer_id)
-        if offer is None or offer.ask_price or offer.state in {"released", "confirmed"}:
+        if offer is None or offer.state in {"released", "confirmed"}:
             return None
-        if float(offer.rate_rub) != rate:
+        # Запрос цены держит ставку, только если экспедитор назвал её в ответе на вопрос ТК.
+        if self._named_by_forwarder(offer) != rate:
             return None
         cargo = self.world.cargos.get(offer.cargo_id)
         if cargo is None or cargo.state not in {"new", "searching"} or cargo.cargo_id in self.world.deals:
@@ -2668,8 +2735,11 @@ class CarrierAgent:
         """Закрыть пару по ответу. Сначала машина из вопроса, затем другая машина этой ТК.
 
         ``closed`` — обе сделки есть. ``voiced`` — реплики уже ушли, бронь не встала.
-        ``miss`` — плана пары нет.
+        ``miss`` — плана пары нет. Груз, которому искали пару, уже в сделке (так всегда
+        у обратного груза: рейс назначен до вопроса) — закрывать вдвоём нечего, тоже ``miss``.
         """
+        if inquiry.new_cargo_id in self.world.deals:
+            return "miss"
         status = self._close_memory_pair(inquiry, memory_rate)
         if status != "miss":
             return status

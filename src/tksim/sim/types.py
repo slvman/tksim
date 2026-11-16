@@ -112,8 +112,6 @@ class Negotiation:
     # Откуда ставка в очереди: margin | counter | ceiling — для разбивки в карточке.
     pending_basis: dict[str, str] = field(default_factory=dict)
     awaiting_counter: set[str] = field(default_factory=set)
-    # ТК, которая ищет обратный груз, заново спросили ставку в этот момент: её ответ ждут до нового раунда.
-    reask_at: datetime | None = None
 
 
 @dataclass

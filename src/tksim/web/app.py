@@ -77,9 +77,7 @@ def create_app(
     app.state.session = session
 
     @app.middleware("http")
-    async def revalidate_pages(
-        request: Request, call_next: Callable[[Request], Awaitable[Any]]
-    ) -> Any:
+    async def revalidate_pages(request: Request, call_next: Callable[[Request], Awaitable[Any]]) -> Any:
         response = await call_next(request)
         path = request.url.path
         # HTML и статика без долгого heuristic-cache: иначе после выкладки остаётся старый company.js
@@ -242,6 +240,19 @@ def create_app(
             raise HTTPException(status_code=422, detail="Не удалось прочитать JSON") from exc
         try:
             return await asyncio.to_thread(session.update_company, company_id, payload)
+        except ModelBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="company not found") from exc
+        except SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/companies/{company_id}/settings/copy")
+    async def copy_company_settings(company_id: str, request: Request) -> dict[str, Any]:
+        payload = await _json(request)
+        source = payload.get("source") if isinstance(payload, dict) else None
+        try:
+            return await asyncio.to_thread(session.copy_company_settings, company_id, source)
         except ModelBusy as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
