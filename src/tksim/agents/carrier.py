@@ -17,6 +17,7 @@ from tksim.agents.rules import (
     carrier_margin,
     collection_minutes,
     direction_margin,
+    exit_surcharge_rub,
     leg_covers_cost,
     minimum_combined_rate,
     minimum_rate,
@@ -49,6 +50,9 @@ from tksim.world.engine import Binding, TruckRuntime
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
+
+# Сколько экспедиторов ТК спрашивает об обратном грузе на один назначенный рейс.
+RETURN_ASK_LIMIT = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +117,8 @@ class _RoundInquiry:
     memory_forwarder_id: str
     truck_id: str
     memory_first: bool
+    # Поиск обратного груза: рейс ``new_cargo_id`` уже назначен, запомненный груз встаёт следом за ним.
+    seek_return: bool = False
 
 
 @dataclass(slots=True)
@@ -195,6 +201,16 @@ class CarrierAgent:
         self._pair_context: dict[str, tuple[object, ...]] = {}
         # Один проход «круг этого тика» на предложение: схема читает его и до опроса, и в цепочке.
         self._same_tick_cache: dict[str, _RoundInquiry | None] = {}
+        # (ТК, груз): схема решила искать обратный груз. Вопросы уходят, когда рейс назначен.
+        self._return_wanted: set[tuple[str, str]] = set()
+        # (ТК, груз): рейс назначен, вопросы об обратном грузе уйдут в ближайший ход этой ТК.
+        self._return_due: list[tuple[str, str]] = []
+        # (ТК, груз рейса, запомненный груз): об этом грузе после этого рейса уже спрашивали.
+        self._return_asked: set[tuple[str, str, str]] = set()
+        # Вопрос об обратном грузе → диалог, который ТК открыла этим вопросом. Сделки нет — ТК его закроет.
+        self._return_dialogs: dict[str, str] = {}
+        # (ТК, груз рейса): вопрос не ушёл из-за занятого лимита диалогов — поиск повторится в следующий ход.
+        self._return_retry: set[tuple[str, str]] = set()
 
     def _own_and_shared(self) -> bool:
         changed = False
@@ -275,27 +291,37 @@ class CarrierAgent:
         if price is not None and not self._rate_plans(carrier_id, cargo, price, [plan], negotiate=negotiate):
             return "low_rate"
         partner_id = self.dependent_pair_cargo(carrier_id, cargo, price, plan, negotiate=negotiate)
+        # Прямой рейс прошёл порог вместе с надбавкой за выезд: эта сумма в ставке есть.
+        # У рейса в круге и у груза без цены её нет.
+        exit_rub = self._exit_surcharge(carrier_id, cargo) if price is not None and partner_id is None else 0
         booking = Booking(plan, kind, customer, rate, offer_id, partner_id)
         if partner_id is None or partner_id in self.world.deals:
-            return self.world._try_commit(
+            reason = self.world._try_commit(
                 plan, kind=kind, customer=customer, rate=rate,
                 offer_id=offer_id, pair_cargo_id=partner_id,
             )
+            if reason is None:
+                self._trip_booked(carrier_id, cargo, plan, round_trip=partner_id is not None, exit_rub=exit_rub)
+            return reason
         partner = self.world.cargos[partner_id]
         if partner.shared or partner.owner_company_id != carrier_id:
             return "low_rate"
         second = self._second_plan(truck, plan, partner)
         if second is None:
             return "late"
-        return self.world._try_commit_many([
+        reason = self.world._try_commit_many([
             booking, Booking(second, "own_fleet", carrier_id, None, None, cargo.cargo_id),
         ])
+        if reason is None:
+            self._trip_booked(carrier_id, cargo, plan, round_trip=True)
+        return reason
 
     def _carriers(self) -> bool:
         changed = False
         for company in self.world._carriers_companies():
             changed |= self._read_inbox(company.company_id)
             changed |= self._resolve_stalls(company.company_id)
+            changed |= self._seek_return_cargo(company.company_id)
         return changed
 
     def _read_inbox(self, carrier_id: str) -> bool:
@@ -510,6 +536,9 @@ class CarrierAgent:
                 if parked is not None:
                     return parked
                 node = algorithm.follow(node, "next")
+            elif node.type == "seek_return":
+                self._want_return(flow.offer.carrier_id, flow.cargo)
+                node = algorithm.follow(node, "next")
             else:
                 return self._finish(flow, algorithm, node)
         # Оборванная цепочка: молчать нельзя, экспедитор ждёт ответа.
@@ -550,6 +579,8 @@ class CarrierAgent:
         if kind == "same_tick_round":
             flow.same_tick = self._same_tick_inquiry(offer)
             return flow.same_tick is not None
+        if kind == "exit_pays":
+            return self._exit_pays(carrier_id, flow.cargo)
         if kind == "covers_margin":
             plan = self._flow_candidate(flow)
             if plan is None:
@@ -559,7 +590,8 @@ class CarrierAgent:
                 return False
             margin = self._negotiated_margin(carrier_id, flow.cargo, self.world.engine.trucks[plan.truck_id])
             extra = node.param("extra")
-            return passes_margin(offer.rate_rub, cost, margin + float(cast(float, extra)))
+            surcharge = self._exit_surcharge(carrier_id, flow.cargo)
+            return passes_margin(offer.rate_rub - surcharge, cost, margin + float(cast(float, extra)))
         if kind == "passes_threshold":
             return self._flow_candidate(flow) is not None
         if kind == "round_named":
@@ -636,6 +668,203 @@ class CarrierAgent:
                 self._confirm_carriage(offer, plan)
             return True
         raise ValueError(f"unknown outcome block: {kind}")
+
+    def _exit_pays(self, carrier_id: str, cargo: Cargo) -> bool:
+        """Из города выгрузки машина уедет не в убыток: средние ставки ATI оттуда не ниже себестоимости.
+
+        Оценить нечем (средних из города нет) — «да»: сказать, что ставки ниже себестоимости, нельзя.
+        """
+        outlook = self.world._exit_outlook(carrier_id, cargo.dest)
+        return outlook is None or not outlook.below_cost
+
+    def _exit_surcharge(self, carrier_id: str, cargo: Cargo) -> int:
+        """Надбавка за выезд к порогу и ставке прямого рейса: доля убытка выезда из города выгрузки.
+
+        Доля — число схемы ``exit_loss_share_pct``. Ноль или выезд окупается — надбавки нет.
+        """
+        share = self.world._company(carrier_id).flow.params.exit_loss_share_pct
+        if share <= 0:
+            return 0
+        return exit_surcharge_rub(self.world._exit_outlook(carrier_id, cargo.dest), share)
+
+    def _exit_allowance(self, carrier_id: str, booked: Cargo, following: Cargo) -> int:
+        """На сколько следующий рейс за уже взятым может быть ниже своей себестоимости.
+
+        Это надбавка за выезд, заложенная во взятый рейс: она оплачивает выезд из его города
+        выгрузки. Сумма записана в сделке при бронировании: если число схемы потом сменили,
+        допуск остаётся тем, что реально вошло в ставку рейса, — не появляется задним числом
+        и не пропадает. Тратится только на рейс, который ведёт в город, откуда выезд окупается:
+        из одного убыточного города в другой машина за эти деньги не едет.
+        """
+        deal = self.world.deals.get(booked.cargo_id)
+        if deal is None or deal.carrier_id != carrier_id or deal.exit_rub <= 0:
+            return 0
+        if not self._exit_pays(carrier_id, following):
+            return 0
+        return deal.exit_rub
+
+    def _want_return(self, carrier_id: str, cargo: Cargo) -> None:
+        """Блок «Искать обратный груз»: ТК решила искать. Вопросы уходят, когда рейс назначен.
+
+        До брони рейса ещё нет: общий лот может достаться другой ТК, экспедитор может снять груз.
+        И ставку на обратный груз ТК назовёт уже с учётом взятого рейса.
+        """
+        self._return_wanted.add((carrier_id, cargo.cargo_id))
+
+    def _trip_booked(
+        self, carrier_id: str, cargo: Cargo, plan: TripPlan, *, round_trip: bool, exit_rub: int = 0
+    ) -> None:
+        """Рейс назначен. Схема решила искать обратный груз и рейс не в круге — вопросы экспедиторам.
+
+        Сами вопросы уходят в ближайший ход этой ТК: бронь ставит и экспедитор, разбирая
+        подтверждение, а письмо, отправленное посреди его хода, он в этом проходе уже не прочтёт.
+        ``exit_rub`` — надбавка за выезд, заложенная в ставку этого рейса: она записывается в сделку.
+        """
+        deal = self.world.deals.get(cargo.cargo_id)
+        if deal is not None and deal.carrier_id == carrier_id:
+            deal.exit_rub = exit_rub
+        key = (carrier_id, cargo.cargo_id)
+        wanted = key in self._return_wanted
+        # Груз, который уже забрали или сняли, обратного груза не ждёт.
+        self._return_wanted = {
+            item
+            for item in self._return_wanted
+            if item != key and self._cargo_free(self.world.cargos.get(item[1]), self.world.deals)
+        }
+        if wanted and not round_trip and key not in self._return_due:
+            self._return_due.append(key)
+
+    def _seek_return_cargo(self, carrier_id: str) -> bool:
+        """Ход ТК: по назначенным рейсам, где схема решила искать обратный груз, уходят вопросы.
+
+        Пока новые диалоги не открываются (конец дня), поиск ждёт следующего хода.
+        """
+        mine = [key for key in self._return_due if key[0] == carrier_id]
+        if not mine or not self.world._dialogs_allowed():
+            return False
+        self._return_due = [key for key in self._return_due if key[0] != carrier_id]
+        sent = 0
+        for _carrier, cargo_id in mine:
+            cargo = self.world.cargos.get(cargo_id)
+            deal = self.world.deals.get(cargo_id)
+            plan = self.world.plans.get(cargo_id)
+            if cargo is None or deal is None or plan is None:
+                continue
+            if deal.carrier_id != carrier_id or deal.pair_cargo_id is not None:
+                # Рейс за это время взят в круг: второе плечо уже есть.
+                continue
+            sent += self._ask_return_cargo(carrier_id, cargo, plan)
+            if (carrier_id, cargo_id) in self._return_retry:
+                # Слот диалога занят временно: рейс остаётся в очереди поиска.
+                self._return_due.append((carrier_id, cargo_id))
+        return sent > 0
+
+    def _ask_return_cargo(self, carrier_id: str, cargo: Cargo, plan: TripPlan) -> int:
+        """Спросить экспедиторов запомненных грузов из города выгрузки, которые машина успевает взять следом.
+
+        Обратный груз грузится там же, где машина выгружается: порожнего пробега к нему нет.
+        Груз из другого города машину из этого города не вывозит, а подгон к нему ставку только
+        поднимает. Свой груз и общий лот на доске ТК берёт сама. Груз, по которому у ТК идёт
+        живой опрос, уже в торге; груз, о котором она уже спросила и ждёт ответ, второй раз
+        не спрашивается. Сначала груз, который ждёт дольше: его цена по лестнице выше.
+        Ответ экспедитора разбирает схема от входа «Экспедитор ответил на вопрос ТК».
+        Возвращает число отправленных вопросов.
+        """
+        truck = self.world.engine.trucks.get(plan.truck_id)
+        deal = self.world.deals.get(cargo.cargo_id)
+        if truck is None or deal is None:
+            return 0
+        polled = {poll.partner_cargo_id for poll in self._rate_polls.values() if poll.carrier_id == carrier_id}
+        found: list[tuple[tuple[datetime, str], Offer]] = []
+        for cargo_id, remembered in self.memory.get(carrier_id, {}).items():
+            if cargo_id == cargo.cargo_id or (carrier_id, cargo.cargo_id, cargo_id) in self._return_asked:
+                continue
+            partner = self.world.cargos.get(cargo_id)
+            if not self._cargo_free(partner, self.world.deals) or self._seen_directly(carrier_id, partner):
+                continue
+            if partner.origin != cargo.dest:
+                continue
+            if not self._exit_pays(carrier_id, partner):
+                # Из одного убыточного города в другой: машина зависнет уже там.
+                continue
+            offer = self.world.offers.get(remembered.offer_id)
+            if offer is None or offer.state in {"sent"} | LIVE_STATES:
+                continue
+            if cargo_id in polled or self._remembered_ask_open(carrier_id, cargo_id):
+                continue
+            follow = plan_trip(self.world.engine, truck, partner)
+            if follow is None or follow.origin_city != plan.dest_city or follow.depart_at < plan.unload_end:
+                continue
+            found.append(((partner.created_at, cargo_id), offer))
+        found.sort(key=lambda item: item[0])
+        # Лимит вопросов — на рейс, а не на один проход: повтор после занятого лимита диалогов его не обнуляет.
+        asked = sum(1 for key in self._return_asked if key[:2] == (carrier_id, cargo.cargo_id))
+        self._return_retry.discard((carrier_id, cargo.cargo_id))
+        sent = 0
+        for (_created, cargo_id), offer in found:
+            if asked + sent >= RETURN_ASK_LIMIT:
+                break
+            round_id = f"return:{carrier_id}:{cargo.cargo_id}:{cargo_id}"
+            if not self._send_return_ask(carrier_id, cargo, offer, round_id):
+                # Диалог не открылся: занят лимит. Груз подходит, поэтому поиск повторится.
+                self._return_retry.add((carrier_id, cargo.cargo_id))
+                continue
+            self._return_asked.add((carrier_id, cargo.cargo_id, cargo_id))
+            self._pending[round_id] = _RoundInquiry(
+                round_id=round_id,
+                carrier_id=carrier_id,
+                new_cargo_id=cargo.cargo_id,
+                new_rate=float(deal.carrier_rate_rub or 0),
+                kind=deal.kind,
+                customer=deal.customer_id,
+                offer_id=None,
+                memory_cargo_id=cargo_id,
+                memory_offer_id=offer.offer_id,
+                memory_forwarder_id=offer.forwarder_id,
+                truck_id=plan.truck_id,
+                memory_first=False,
+                seek_return=True,
+            )
+            sent += 1
+        return sent
+
+    def _send_return_ask(self, carrier_id: str, cargo: Cargo, offer: Offer, round_id: str) -> bool:
+        """«Ищу обратный груз после выгрузки в … Груз ещё в силе? Какая ставка?» — в диалог запомненного груза."""
+        reopened = not self.world._conversation_open(offer.conversation_id)
+        conversation_id = self._reopen(offer)
+        if conversation_id is None:
+            return False
+        if reopened:
+            self._return_dialogs[round_id] = conversation_id
+        envelope: dict[str, Any] = {
+            "run": self.world.engine.run_id,
+            "type": "round_ask",
+            "round_id": round_id,
+            "offer_id": offer.offer_id,
+            "cargo_id": offer.cargo_id,
+            "with_cargo_id": cargo.cargo_id,
+            "seek": "return",
+            "exit_city": cargo.dest,
+        }
+        outlook = self.world._exit_outlook(carrier_id, cargo.dest)
+        if outlook is not None:
+            envelope["exit_rate_rub"] = outlook.rate_rub
+            envelope["exit_cost_rub"] = outlook.cost_rub
+            envelope["exit_profit_rub"] = outlook.profit_rub
+        try:
+            city = self.world.engine.scenario.city(cargo.dest)
+            place = f"в {city.name_in}" if city.name_in else f"({city.name})"
+        except KeyError:
+            place = f"({cargo.dest})"
+        text = f"Ищу обратный груз после выгрузки {place}. Груз {offer.cargo_id} ещё в силе? Какая ставка?"
+        self.world._post_message(
+            conversation_id=conversation_id,
+            sender=carrier_id,
+            recipient=offer.forwarder_id,
+            text=render(text, envelope),
+            envelope=envelope,
+        )
+        return True
 
     @staticmethod
     def _names_counter(algorithm: Algorithm, decline: Node, reason: str) -> bool:
@@ -872,6 +1101,8 @@ class CarrierAgent:
         """
         trucks = self.world.engine.trucks
         accepted: list[TripPlan] = []
+        # Прямой рейс в город, откуда выезд ниже себестоимости, несёт надбавку за выезд. Круг — нет.
+        surcharge = self._exit_surcharge(carrier_id, cargo)
         for plan in plans:
             cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
             if cost is None:
@@ -881,7 +1112,7 @@ class CarrierAgent:
             margin = self._truck_margin(carrier_id, cargo, truck)
             if negotiate:
                 margin -= self.world._company(carrier_id).tuning.concession_step
-            if passes_margin(rate, cost, margin):
+            if passes_margin(rate - surcharge, cost, margin):
                 accepted.append(plan)
                 continue
             if self._round_pair(carrier_id, cargo, rate, truck, plan):
@@ -912,7 +1143,11 @@ class CarrierAgent:
             "margin_rub",
             "via_round",
         )
-        return {key: detail[key] for key in keys}
+        public = {key: detail[key] for key in keys}
+        if detail.get("exit_rub"):
+            # Надбавка за выезд есть только у прямой ставки в город, откуда выезд ниже себестоимости.
+            public["exit_rub"] = detail["exit_rub"]
+        return public
 
     def _named_rate_detail(self, carrier_id: str, cargo: Cargo) -> dict[str, Any] | None:
         """Ставка 1 — прямая перевозка ближайшей машиной. Ставка 2 — круг.
@@ -942,7 +1177,8 @@ class CarrierAgent:
             return None
         truck = self.world.engine.trucks[plan.truck_id]
         margin = self._negotiated_margin(carrier_id, cargo, truck)
-        rate = minimum_rate(trip, margin)
+        surcharge = self._exit_surcharge(carrier_id, cargo)
+        rate = minimum_rate(trip, margin) + surcharge
         return {
             "rate_rub": int(rate),
             "min_rate_rub": int(rate),
@@ -951,7 +1187,9 @@ class CarrierAgent:
             "empty_km": int(plan.deadhead_km),
             "empty_cost_rub": int(empty),
             "margin_pct": float(margin),
-            "margin_rub": int(rate) - int(trip),
+            # Маржа машины отдельно от надбавки за выезд: в строке журнала это два слагаемых.
+            "margin_rub": int(rate) - int(trip) - surcharge,
+            "exit_rub": surcharge,
             "via_round": False,
             "direct_rate": int(rate),
             "partner_cargo_id": None,
@@ -1110,16 +1348,23 @@ class CarrierAgent:
             if partner_cost is None or offer_cost is None or stored.loaded_km <= 0:
                 continue
             partner_rate = float(deal.carrier_rate_rub)
-            rate2 = minimum_second_leg_rate(
-                partner_rate,
-                float(offer_cost),
-                float(partner_cost),
-                threshold_pct=threshold,
-                lift_pct=lift,
+            # Надбавка за выезд из взятого рейса считается деньгами этого плеча: на неё оно
+            # может быть ниже своей себестоимости. Сумма двух ставок и порог круга те же.
+            allowance = self._exit_allowance(carrier_id, partner, cargo)
+            rate2 = max(
+                0,
+                minimum_second_leg_rate(
+                    partner_rate - allowance,
+                    float(offer_cost),
+                    float(partner_cost),
+                    threshold_pct=threshold,
+                    lift_pct=lift,
+                )
+                - allowance,
             )
             if not round_pair_allowed(
-                partner_rate,
-                float(rate2),
+                partner_rate - allowance,
+                float(rate2) + allowance,
                 float(partner_cost),
                 float(offer_cost),
                 threshold_pct=threshold,
@@ -1165,6 +1410,7 @@ class CarrierAgent:
             "empty_cost_rub": 0 if empty is None else int(empty),
             "margin_pct": float(margin),
             "margin_rub": rate2 - offer_cost,
+            "exit_rub": 0,
             "via_round": True,
             "direct_rate": direct_rate,
             "partner_cargo_id": body["partner_cargo_id"],
@@ -1583,15 +1829,23 @@ class CarrierAgent:
         booked: bool,
         threshold: float,
         lift: float,
+        allowance: float = 0.0,
     ) -> bool:
         """Порядок — ход машины. Уже взятый рейс исходящий, новый груз — обратный.
 
         Свободная машина сначала везёт новый груз: он может быть ниже себестоимости.
-        Обратное плечо поднимает прибыль круга на ``lift`` процентов.
+        Обратное плечо поднимает прибыль круга на ``lift`` процентов. ``allowance`` — надбавка
+        за выезд, заложенная во взятый рейс: она считается деньгами обратного плеча, и на неё
+        оно может быть ниже своей себестоимости. Сумма ставок и порог круга от этого не меняются.
         """
         if booked:
             return round_pair_allowed(
-                partner_rate, new_rate, partner_cost, new_cost, threshold_pct=threshold, lift_pct=lift
+                partner_rate - allowance,
+                new_rate + allowance,
+                partner_cost,
+                new_cost,
+                threshold_pct=threshold,
+                lift_pct=lift,
             )
         return round_pair_allowed(
             new_rate, partner_rate, new_cost, partner_cost, threshold_pct=threshold, lift_pct=lift
@@ -1641,8 +1895,16 @@ class CarrierAgent:
             return False
         threshold, lift = self._pair_limits(carrier_id)
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
+            allowance = self._exit_allowance(carrier_id, partner, cargo) if booked else 0
             if not self._travel_pair_allowed(
-                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold, lift=lift
+                rate,
+                cost,
+                partner_rate,
+                partner_cost,
+                booked=booked,
+                threshold=threshold,
+                lift=lift,
+                allowance=allowance,
             ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
@@ -1670,12 +1932,20 @@ class CarrierAgent:
             if negotiate
             else self._truck_margin(carrier_id, cargo, truck)
         )
-        if passes_margin(rate, cost, margin):
+        if passes_margin(rate - self._exit_surcharge(carrier_id, cargo), cost, margin):
             return None
         threshold, lift = self._pair_limits(carrier_id)
         for partner_rate, partner_cost, partner, booked in self._partner_quotes(carrier_id, cargo, plan):
+            allowance = self._exit_allowance(carrier_id, partner, cargo) if booked else 0
             if not self._travel_pair_allowed(
-                rate, cost, partner_rate, partner_cost, booked=booked, threshold=threshold, lift=lift
+                rate,
+                cost,
+                partner_rate,
+                partner_cost,
+                booked=booked,
+                threshold=threshold,
+                lift=lift,
+                allowance=allowance,
             ):
                 continue
             if booked or self._fits_after(truck, plan, partner):
@@ -1933,6 +2203,10 @@ class CarrierAgent:
                     flow.carrier_id, except_cargo=None if flow.cargo is None else flow.cargo.cargo_id
                 )
                 node = algorithm.follow(node, "next")
+            elif kind == "seek_return":
+                if flow.cargo is not None:
+                    self._want_return(flow.carrier_id, flow.cargo)
+                node = algorithm.follow(node, "next")
             else:
                 if kind == "own_trip":
                     flow.carry = True
@@ -1953,6 +2227,8 @@ class CarrierAgent:
             done = step(carrier_id, cargo, rate, kind="own_fleet", customer=carrier_id, offer_id=None)
             flow.changed |= done
             return done
+        if kind == "exit_pays":
+            return self._exit_pays(carrier_id, cast(Cargo, flow.cargo))
         inquiry = cast(_RoundInquiry, flow.inquiry)
         if kind == "leg_valid":
             return flow.valid
@@ -2078,6 +2354,13 @@ class CarrierAgent:
                 if inquiry is not None:
                     return inquiry if inquiry.memory_offer_id == offer.offer_id else None
                 node = algorithm.follow(node, "no")
+                continue
+            if kind == "exit_pays":
+                node = algorithm.follow(node, "yes" if self._exit_pays(carrier_id, cargo) else "no")
+                continue
+            if kind == "seek_return":
+                self._want_return(carrier_id, cargo)
+                node = algorithm.follow(node, "next")
                 continue
             if kind != "own_trip":
                 return None
@@ -2466,7 +2749,20 @@ class CarrierAgent:
         self._walk_initiative(flow, algorithm, node)
         if flow.status != "closed":
             self._give_up(inquiry)
+        if inquiry.seek_return:
+            self._close_return_dialog(inquiry)
         return True
+
+    def _close_return_dialog(self, inquiry: _RoundInquiry) -> None:
+        """Обратный груз не взят: диалог, который ТК открыла своим вопросом, слот не занимает."""
+        conversation_id = self._return_dialogs.pop(inquiry.round_id, None)
+        if conversation_id is None or inquiry.memory_cargo_id in self.world.deals:
+            return
+        offer = self.world.offers.get(inquiry.memory_offer_id)
+        if offer is not None and offer.state in {"sent"} | LIVE_STATES:
+            return
+        if self.world._conversation_open(conversation_id):
+            self.world.bus.close(conversation_id)
 
     def _finish_rate_poll(self, poll: _RatePoll, envelope: dict[str, Any]) -> bool:
         """Ответ на опрос ставки. В ``_rate_answers``, не в ``_answered``: сделок этот опрос не открывает.
@@ -2530,8 +2826,11 @@ class CarrierAgent:
         """Закрыть пару по ответу. Сначала машина из вопроса, затем другая машина этой ТК.
 
         ``closed`` — обе сделки есть. ``voiced`` — реплики уже ушли, бронь не встала.
-        ``miss`` — плана пары нет.
+        ``miss`` — плана пары нет. Груз, которому искали пару, уже в сделке (так всегда
+        у обратного груза: рейс назначен до вопроса) — закрывать вдвоём нечего, тоже ``miss``.
         """
+        if inquiry.new_cargo_id in self.world.deals:
+            return "miss"
         status = self._close_memory_pair(inquiry, memory_rate)
         if status != "miss":
             return status
@@ -2934,6 +3233,7 @@ class CarrierAgent:
                 booked=booked,
                 threshold=threshold,
                 lift=lift,
+                allowance=self._exit_allowance(other.carrier_id, partner, other_cargo) if booked else 0,
             ):
                 continue
             best = max(best, other.rate_rub + partner_rate - other_cost - partner_cost)

@@ -143,7 +143,12 @@ def test_cargo_card_exposes_breakdown_in_round_messages(tmp_path) -> None:
         title, detail = quotes[0]
         assert "рейс" in title
         assert "база" not in title and "₽" not in title
-        assert detail["rate_rub"] == detail["loaded_cost_rub"] + detail["empty_cost_rub"] + detail["margin_rub"]
+        # Прямая ставка в город, откуда выезд ниже себестоимости, несёт ещё надбавку за выезд.
+        exit_rub = detail.get("exit_rub", 0)
+        assert detail["rate_rub"] == (
+            detail["loaded_cost_rub"] + detail["empty_cost_rub"] + detail["margin_rub"] + exit_rub
+        )
+        assert ("выезд" in title) == (exit_rub > 0)
         if detail["empty_km"]:
             assert "порож." in title
             assert detail["empty_cost_rub"] > 0
