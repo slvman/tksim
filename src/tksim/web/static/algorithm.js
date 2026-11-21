@@ -987,7 +987,8 @@
         const edge = findEdge(node.id, port.key);
         const target = edge && nodeById(edge.to);
         const row = el("li");
-        row.append(el("b", "", port.key === "next" ? "далее" : port.label));
+        const portClass = port.key === "yes" ? "is-yes" : port.key === "no" ? "is-no" : "";
+        row.append(el("b", portClass, port.key === "next" ? "далее" : port.label));
         const unlinked = type.open ? "пусто — диалог закрыт" : "не подключён";
         const where = el("span", target || type.open ? "" : "is-free", target ? label(target) : unlinked);
         row.append(where);
