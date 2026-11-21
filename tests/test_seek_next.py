@@ -372,3 +372,73 @@ def test_truck_with_a_full_schedule_does_not_search(engine: WorldEngine) -> None
     assert not sim.carrier._awaits_work(truck, 3600)
     # Свободная машина ищет всегда.
     assert sim.carrier._awaits_work(engine.trucks["ТК1-2"], 0)
+
+
+def test_cargo_any_forwarder_rate_suits_is_still_asked(engine: WorldEngine) -> None:
+    """Поправка на ценность города покрыла себестоимость с маржой: машине подходит любая ставка.
+
+    Казань — тупик, доля учёта 1000 %: порог рейса Казань → Москва для машины в Казани ниже нуля.
+    Такой груз не выпадает из поиска: ТК спрашивает ставку экспедитора и берёт груз по ней.
+    """
+    sim = _world(engine, share=1_000, below=("kzn",))
+    _quoted_from_afar(sim)
+    _move(sim, "ТК1-1", "kzn")
+    truck = engine.trucks["ТК1-1"]
+    cargo = sim.cargos["C-BACK"]
+    assert sim.carrier._shift("ТК1", "kzn", "msk") > sim._trip_cost(cargo, "ТК1", 0) * 2
+    assert sim.carrier._decide("ТК1", cargo, 1)[0] is None
+    sim._settle()
+    asks = _next_asks(sim)
+    assert len(asks) == 1 and "rate_rub" not in asks[0]
+    assert _dialog(sim, "C-BACK")[2:] == [
+        ("round_ask", "Ищу груз для машины. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(10_500)} ₽."),
+        ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(10_500)} ₽."),
+        ("deal_confirm", "Подтверждаю перевозку."),
+        ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),
+    ]
+    assert sim.deals["C-BACK"].truck_id == truck.truck_id and sim.deals["C-BACK"].carrier_rate_rub == 10_500
+    # Своей ставки у такого вопроса нет: называть ниже нуля нечего.
+    assert _named(sim) == []
+
+
+def test_cargo_asked_without_an_own_rate_is_not_asked_again(engine: WorldEngine) -> None:
+    """Любая ставка подходит, но сделки не вышло: второй раз о том же грузе ТК не пишет."""
+    sim = _world(engine, share=1_000, below=("kzn",))
+    _quoted_from_afar(sim)
+    _move(sim, "ТК1-1", "kzn")
+    # Экспедитор на вопрос не ответит: диалоги экспедитора в этом проходе не читаются.
+    assert sim.carrier._seek_next("ТК1")
+    assert len(_next_asks(sim)) == 1 and sim.carrier._named[("ТК1", "C-BACK")] == 0
+    sim.carrier._pending.clear()
+    sim.carrier._next_search.clear()
+    assert not sim.carrier._seek_next("ТК1")
+    assert len(_next_asks(sim)) == 1
+
+
+def test_next_search_is_an_event_of_the_run(engine: WorldEngine) -> None:
+    """Пауза между поисками вышла — прогон просыпается сам, даже если других событий нет."""
+    document = default_document()
+    next(node for node in document["nodes"] if node["type"] == "seek_next")["params"] = {"pause": 5, "step": 0}
+    sim = _world(engine, document)
+    _quoted_from_afar(sim, price=11_000)
+    _move(sim, "ТК1-1", "kzn")
+    start = engine.clock.now
+    sim._settle()
+    # Первый поиск: вопрос и своя ставка, выше потолка экспедитора. Сделки нет.
+    assert len(_next_asks(sim)) == 2 and sim.deals == {}
+    assert sim.carrier._next_search["ТК1-1"] == start + timedelta(minutes=5)
+    # Грузов, цен и переговоров в эти минуты нет: следующий поиск — единственное событие.
+    sim._dirty = False
+    assert sim._next_time() == start + timedelta(minutes=5)
+    sim.run_until(start + timedelta(minutes=6))
+    asks = [
+        message
+        for message in sorted(sim.bus.messages.values(), key=lambda item: item.seq)
+        if (message.envelope or {}).get("seek") == "next"
+    ]
+    # Через пять минут ТК спросила снова: простой чуть снизил её ставку, порог повтора здесь ноль.
+    assert len(asks) == 4
+    assert [message.sim_at for message in asks[2:]] == [start + timedelta(minutes=5)] * 2
+    assert _named(sim)[1] < _named(sim)[0]
+    assert sim.carrier._next_search["ТК1-1"] == start + timedelta(minutes=10)

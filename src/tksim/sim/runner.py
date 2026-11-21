@@ -301,6 +301,8 @@ class WorldSim:
                 offer = self.offers.get(key)
                 if offer is not None:
                     self._resolve_stalls(offer.carrier_id)
+            # "seek" — срок следующего поиска продолжения для машины. Отдельного хода нет:
+            # событие будит прогон, и ТК ищет в своём обычном ходе сразу за ним.
 
     def _deadline(self, sim_minutes: int, real_floor_seconds: int) -> int:
         return deadline_seconds(

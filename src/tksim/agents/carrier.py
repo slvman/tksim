@@ -932,7 +932,10 @@ class CarrierAgent:
             due = self._next_search.get(truck.truck_id)
             if due is not None and now < due:
                 continue
-            self._next_search[truck.truck_id] = self.world._later(now, pause)
+            due = self.world._later(now, pause)
+            self._next_search[truck.truck_id] = due
+            # Срок следующего поиска — событие прогона: иначе в тихие часы поиск ждал бы чужого события.
+            self.world._schedule(due, "seek", truck.truck_id)
             sent += self._ask_next(carrier_id, truck, limit=limit, over_pct=over, step_pct=step)
         return sent > 0
 
@@ -991,12 +994,15 @@ class CarrierAgent:
             if cost is None:
                 continue
             margin = self._negotiated_margin(carrier_id, partner, truck)
-            rate = minimum_rate(cost, margin) - self._leg_shift(carrier_id, plan)
-            if rate <= 0 or rate > average * (1 + over_pct / 100):
+            # Поправка на ценность города может покрыть себестоимость с маржой целиком: тогда машине
+            # подходит любая ставка экспедитора. Такой груз спрашивается, своя ставка у вопроса — ноль.
+            rate = max(0, minimum_rate(cost, margin) - self._leg_shift(carrier_id, plan))
+            if rate > average * (1 + over_pct / 100):
                 continue
             named = self._named.get((carrier_id, cargo_id))
-            if named is not None and rate > named * (1 - step_pct / 100):
+            if named is not None and (named <= 0 or rate > named * (1 - step_pct / 100)):
                 # С этой или почти такой же ставкой экспедитор уже знаком: новый вопрос ничего не меняет.
+                # Ноль — о грузе уже спрашивали без своей ставки: ниже называть нечего.
                 continue
             better = self._leads_out(carrier_id, start, partner.dest) and start != partner.dest
             found.append(((not better, rate / average, partner.created_at, cargo_id), offer, rate))
@@ -1013,6 +1019,9 @@ class CarrierAgent:
             if not self._send_next_ask(carrier_id, offer, round_id, start, after=last):
                 # Диалог не открылся: занят лимит. Следующий поиск — после паузы.
                 break
+            if rate <= 0:
+                # Своей ставки нет: машине подходит любая. Вопрос повторять незачем.
+                self._named[(carrier_id, offer.cargo_id)] = 0
             self._pending[round_id] = _RoundInquiry(
                 round_id=round_id,
                 carrier_id=carrier_id,
