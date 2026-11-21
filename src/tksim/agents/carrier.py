@@ -227,6 +227,8 @@ class CarrierAgent:
         self._named: dict[tuple[str, str], int] = {}
         # Машина → когда ТК снова ищет ей продолжение, если та всё ещё без следующего рейса.
         self._next_search: dict[str, datetime] = {}
+        # Машина в рейсе → момент, на который уже запланировано начало её поиска.
+        self._search_opens: dict[str, datetime] = {}
         # Машина → (число законченных рейсов, грузы незаконченных): сменилось — поиск сразу.
         self._search_seen: dict[str, tuple[object, ...]] = {}
         self._next_seq = 0
@@ -921,7 +923,16 @@ class CarrierAgent:
         promised = self._promised_trucks(carrier_id)
         sent = 0
         for truck in self.world._company_trucks(carrier_id):
-            if truck.truck_id in promised or not self._awaits_work(truck, ahead):
+            if truck.truck_id in promised:
+                continue
+            if not self._awaits_work(truck, ahead):
+                # До конца последнего рейса ещё далеко. Момент, с которого машине пора искать
+                # следующий, — событие прогона: иначе в тихие часы поиск начался бы только
+                # с её освобождением.
+                opens = self._search_opens_at(truck, ahead)
+                if opens is not None and self._search_opens.get(truck.truck_id) != opens:
+                    self._search_opens[truck.truck_id] = opens
+                    self.world._schedule(opens, "seek", truck.truck_id)
                 continue
             live = sorted(binding.cargo_id for binding in truck.bindings if binding.end > now)
             seen = (len(truck.bindings) - len(live), *live)
@@ -954,6 +965,18 @@ class CarrierAgent:
             return False
         last = max(live, key=lambda binding: binding.end)
         return self.world._elapsed(now, last.end) <= ahead_seconds
+
+    def _search_opens_at(self, truck: TruckRuntime, ahead_seconds: float) -> datetime | None:
+        """Когда машине в рейсе пора искать следующий: за ``ahead_seconds`` рабочего времени до конца
+        её последнего назначенного рейса. None — ещё один рейс ей пока не назначить, она свободна
+        или этот момент уже наступил."""
+        now = self.world.engine.clock.now
+        live = [binding for binding in truck.bindings if binding.end > now]
+        if not live or len(live) >= self.world._company(truck.company_id).policy.max_open_trips:
+            return None
+        last = max(live, key=lambda binding: binding.end)
+        opens = self.world._earlier(last.end, ahead_seconds)
+        return opens if opens > now else None
 
     def _ask_next(
         self, carrier_id: str, truck: TruckRuntime, *, limit: int, over_pct: float, step_pct: float
