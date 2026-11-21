@@ -262,6 +262,32 @@ class ForwarderAgent:
         """ТК ещё отвечает на ставку или уже ответила «Готов»: ставка в торге, ответ её повторяет."""
         return not (offer.state in {"released", "declined", "quoted"} or (offer.ask_price and not offer.rate_rub))
 
+    def _note_rate(self, flow: _Step) -> None:
+        """ТК назвала в вопросе свою ставку: теперь это её последняя ставка в переговорах по грузу.
+
+        Так ТК ищет продолжение для машины без следующего рейса. Ставка заменяет названную раньше
+        и работает как любая встречная: не выше потолка — в ответе экспедитор называет ровно её и
+        шлёт по ней ставку в раунде; выше потолка — ждёт роста цены груза, а в раунд со ставкой
+        ТК не входит. Ставки в вопросе нет, переговоров по грузу этот экспедитор не ведёт или
+        ставка сейчас в торге — ничего не меняется.
+        """
+        offer = cast(Offer, flow.offer)
+        raw = (flow.envelope or {}).get("rate_rub")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+            return
+        negotiation = flow.negotiation
+        if negotiation is None or negotiation.forwarder_id != flow.forwarder_id or self._rate_in_play(offer):
+            return
+        rate = int(raw)
+        negotiation.counters[offer.carrier_id] = rate
+        offer.counter_rate_rub = rate
+        # Запрос этого раунда той же ТК ждёт ответа на ставку: его встречная та же, иначе
+        # следующий подсчёт встречных вернул бы прежнее число.
+        current = self.world.offers.get(negotiation.offered.get(offer.carrier_id) or "")
+        if current is not None and current is not offer and self._awaits_rate_answer(current):
+            current.counter_rate_rub = rate
+        self.world._offer_epoch += 1
+
     def _name_rate(self, flow: _Step) -> bool:
         """Ставка на этот момент записывается за запросом; снятый запрос снова в силе для ТК."""
         offer = cast(Offer, flow.offer)
@@ -491,6 +517,9 @@ class ForwarderAgent:
                     desired=self._number(flow, node, "desired"),
                     lift_max=self._number(flow, node, "lift"),
                 )
+            return
+        if kind == "fw_note_rate":
+            self._note_rate(flow)
             return
         cargo, negotiation = self._talks(flow)
         if kind == "fw_reset_round":

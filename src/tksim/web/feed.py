@@ -304,8 +304,14 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
         elif kind == "round_ask":
             short = "Ещё в силе? Какая ставка?"
             if envelope.get("seek") == "return":
-                # ТК едет в город, откуда средние ставки ATI ниже себестоимости, и ищет обратный груз.
+                # ТК едет в город с ценностью ниже нуля и ищет обратный груз.
                 short = f"Ищу обратный груз. {short}"
+            elif envelope.get("seek") == "next" and envelope.get("rate_rub"):
+                # Ставка экспедитора порог машины не прошла: ТК называет свою.
+                short = f"Готов везти за {_money(float(envelope['rate_rub']))} ₽. Ещё в силе?"
+            elif envelope.get("seek") == "next":
+                # Машина остаётся без рейса: ТК сама ищет ей следующий груз.
+                short = f"Ищу груз для машины. {short}"
         elif kind == "round_answer":
             rate = envelope.get("rate_rub")
             if not envelope.get("valid"):

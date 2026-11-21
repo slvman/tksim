@@ -754,10 +754,12 @@ def test_old_scheme_gets_the_price_request_chain_once() -> None:
     old["version"] = 1
     old["nodes"].append({"id": "ask", "type": "has_trucks", "x": 900, "y": 900})
     upgraded = upgrade_document(old)
-    # Десять блоков запроса ставки и семнадцать — диалога, который начинает ТК:
+    # Десять блоков запроса ставки и восемнадцать — диалога, который начинает ТК:
     # перед «Везти своей машиной» стоят выезд и поиск обратного груза,
-    # перед сделкой одним рейсом — свежесть опроса и повторный запрос ставки.
-    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 17 == len(upgraded["nodes"])
+    # перед сделкой одним рейсом — свежесть опроса и повторный запрос ставки,
+    # за ней — «Назвать свою ставку».
+    # Ещё два — вход «Машина остаётся без рейса» и «Искать продолжение».
+    assert upgraded["version"] == VERSION and len(old["nodes"]) + 10 + 18 + 2 == len(upgraded["nodes"])
     algorithm = parse_algorithm(upgraded)
     entry = algorithm.entry("price_request")
     # Занятый id не перетирается, цепочка встаёт слева от блоков схемы.
@@ -800,7 +802,7 @@ def test_wait_for_leg_without_a_question_names_the_rate(engine: WorldEngine) -> 
 
 def _without_initiative(document: dict[str, Any]) -> dict[str, Any]:
     """Схема, какой её сохраняли до цепочек диалога от ТК."""
-    gone = {node["id"] for node in document["nodes"] if node["id"].startswith(("own", "answer"))}
+    gone = {node["id"] for node in document["nodes"] if node["id"].startswith(("own", "answer", "idle"))}
     document["nodes"] = [node for node in document["nodes"] if node["id"] not in gone]
     document["edges"] = [edge for edge in document["edges"] if edge["from"] not in gone]
     return document
@@ -1033,7 +1035,8 @@ def test_version_five_at_the_node_cap_still_opens() -> None:
     document = {"version": 5, "nodes": nodes, "edges": edges}
     parse_algorithm(document)
     upgraded = upgrade_document(document)
-    assert len(upgraded["nodes"]) == MAX_NODES + 8
+    # Ещё два блока — вход «Машина остаётся без рейса» и «Искать продолжение».
+    assert len(upgraded["nodes"]) == MAX_NODES + 8 + 2
     parse_algorithm(upgraded)
 
 
@@ -1071,7 +1074,7 @@ def test_version_six_at_the_node_cap_with_many_leg_closes_still_opens() -> None:
     document = {"version": 6, "nodes": nodes, "edges": edges}
     parse_algorithm(document)
     upgraded = upgrade_document(document)
-    assert len(upgraded["nodes"]) == MAX_NODES + 9
+    assert len(upgraded["nodes"]) == MAX_NODES + 9 + 2
     parse_algorithm(upgraded)
 
 

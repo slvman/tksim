@@ -458,7 +458,8 @@ def test_version_seven_at_the_node_cap_still_opens() -> None:
     document = {"version": 7, "nodes": nodes, "edges": edges}
     parse_algorithm(dict(document, version=VERSION))
     upgraded = upgrade_document(document)
-    assert len(upgraded["nodes"]) == MAX_NODES + 18
+    # Восемнадцать блоков выезда и два — поиска продолжения для машины без рейса.
+    assert len(upgraded["nodes"]) == MAX_NODES + 18 + 2
     parse_algorithm(upgraded)
 
 

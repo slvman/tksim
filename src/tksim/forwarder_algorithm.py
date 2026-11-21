@@ -46,7 +46,10 @@ from tksim.algorithm import (
 
 # 1 — первая схема экспедитора. Новый шаг решения — блок в ``BLOCK_LIST`` и узлы в
 # ``default_document()``, VERSION + 1 и дополнение сохранённых файлов в ``upgrade_document()``.
-VERSION = 1
+# 2 — после «Груз ещё предлагается?» в цепочке вопроса ТК стоит «Запомнить ставку ТК»: ТК может
+#     назвать в вопросе свою ставку, и она становится её встречной в этих переговорах.
+#     Файл версии 1 получает блок при чтении.
+VERSION = 2
 
 CARGO = "cargo"
 ROUND = "round"
@@ -515,7 +518,8 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "ТК спросила «груз ещё в силе?»",
         "entry",
         "Вход: ТК сама написала экспедитору «Груз ещё в силе? Какая ставка?» — ради круга или "
-        "обратного груза.",
+        "обратного груза — либо «Готов везти груз … за X ₽. Груз ещё в силе?» — в поиске продолжения "
+        "для машины без следующего рейса.",
         ports=_NEXT,
         stages=(ASKED,),
         opens=ASKED,
@@ -527,6 +531,19 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "«Да», если запрос этот экспедитор отправлял сам, рейс по нему ещё не назначен, груз свободен "
         "и сделки по нему нет.",
         ports=_YES_NO,
+        stages=(ASKED,),
+    ),
+    BlockType(
+        "fw_note_rate",
+        "Запомнить ставку ТК",
+        "action",
+        "ТК может назвать в вопросе свою ставку: «Готов везти груз … за X ₽. Груз ещё в силе?» — так она "
+        "ищет продолжение для машины без следующего рейса. Экспедитор запоминает X как последнюю ставку "
+        "этой ТК в переговорах по грузу, вместо названной раньше. Дальше она работает как любая встречная: "
+        "не выше потолка — экспедитор называет в ответе ровно её и шлёт по ней ставку в раунде; выше "
+        "потолка — ждёт роста цены груза, а ТК в раунд со ставкой не входит. Ставки в вопросе нет или "
+        "переговоров по грузу экспедитор не ведёт — блок ничего не меняет.",
+        ports=_NEXT,
         stages=(ASKED,),
     ),
     BlockType(
@@ -627,10 +644,56 @@ def _check_flow(algorithm: ForwarderAlgorithm) -> None:
 def upgrade_document(payload: Any) -> Any:
     """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
 
-    Версия пока одна, дополнять нечего. Документ нынешней версии не меняется: если блока
-    в нём нет, его убрали намеренно.
+    Версия 1 — после каждого «Груз ещё предлагается?» по выходу «да» встаёт «Запомнить ставку ТК»,
+    за ним — прежнее продолжение. Документ нынешней версии не меняется: если блока в нём нет,
+    его убрали намеренно.
     """
-    return payload
+    if not isinstance(payload, dict):
+        return payload
+    data = cast(dict[str, Any], payload)
+    version = data.get("version", 1)
+    nodes = data.get("nodes")
+    edges = data.get("edges", [])
+    if isinstance(version, bool) or not isinstance(version, int) or version >= VERSION:
+        return payload
+    if not isinstance(nodes, list) or not all(isinstance(item, dict) for item in nodes):
+        return payload
+    if not isinstance(edges, list) or not all(isinstance(item, dict) for item in edges):
+        return payload
+    all_nodes = [dict(item) for item in nodes]
+    all_edges = [dict(item) for item in edges]
+    if version < 2:
+        _splice_note_rate(all_nodes, all_edges)
+    return {**data, "version": VERSION, "nodes": all_nodes, "edges": all_edges}
+
+
+def _splice_note_rate(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> None:
+    """За «да» у «Груз ещё предлагается?» — «Запомнить ставку ТК», дальше прежняя связь."""
+    kinds = {str(item.get("id")): item.get("type") for item in nodes}
+    taken = set(kinds)
+    spots = {(item.get("x"), item.get("y")) for item in nodes}
+    for check in [item for item in nodes if item.get("type") == "fw_still_offered"]:
+        for edge in edges:
+            if edge.get("from") != check.get("id") or edge.get("port") != "yes":
+                continue
+            target = str(edge.get("to"))
+            if kinds.get(target) == "fw_note_rate":
+                continue
+            node_id = f"{str(check.get('id'))[:30]}_note"
+            index = 2
+            while node_id in taken:
+                node_id = f"{str(check.get('id'))[:30]}_note{index}"
+                index += 1
+            taken.add(node_id)
+            x = float(check.get("x") or 0) - 280
+            y = float(check.get("y") or 0) + 120
+            while (x, y) in spots:
+                x -= 280
+            spots.add((x, y))
+            nodes.append({"id": node_id, "type": "fw_note_rate", "x": x, "y": y})
+            kinds[node_id] = "fw_note_rate"
+            edges.append({"from": node_id, "port": "next", "to": target})
+            edge["to"] = node_id
 
 
 def _node(node_id: str, block: str, x: int, y: int, *, flip: bool = False, **params: ParamValue) -> dict[str, Any]:
@@ -724,13 +787,15 @@ def default_document() -> dict[str, Any]:
         _node("asked", "fw_asked", asked, answers),
         _node("asked_offered", "fw_still_offered", asked, answers + 120),
         _node("asked_gone", "fw_reply_gone", asked + 280, answers + 120),
-        _node("asked_play", "fw_rate_in_play", asked, answers + 240, flip=True),
-        _node("asked_repeat", "fw_reply_valid", asked + 280, answers + 240),
-        _node("asked_rate", "fw_name_rate", asked, answers + 360, flip=True),
-        _node("asked_named", "fw_reply_valid", asked + 280, answers + 360),
-        _node("asked_stale", "fw_was_released", asked, answers + 480, flip=True),
-        _node("asked_stale_gone", "fw_reply_gone", asked + 280, answers + 480),
-        _node("asked_valid", "fw_reply_valid", asked, answers + 600),
+        # ТК назвала в вопросе свою ставку — она становится её встречной в этих переговорах.
+        _node("asked_note", "fw_note_rate", asked, answers + 240),
+        _node("asked_play", "fw_rate_in_play", asked, answers + 360, flip=True),
+        _node("asked_repeat", "fw_reply_valid", asked + 280, answers + 360),
+        _node("asked_rate", "fw_name_rate", asked, answers + 480, flip=True),
+        _node("asked_named", "fw_reply_valid", asked + 280, answers + 480),
+        _node("asked_stale", "fw_was_released", asked, answers + 600, flip=True),
+        _node("asked_stale_gone", "fw_reply_gone", asked + 280, answers + 600),
+        _node("asked_valid", "fw_reply_valid", asked, answers + 720),
     ]
     links = [
         ("cargo", "next", "cargo_margin"),
@@ -785,7 +850,8 @@ def default_document() -> dict[str, Any]:
         ("confirm_book", "yes", "confirm_done"),
         ("confirm_book", "no", "confirm_miss"),
         ("asked", "next", "asked_offered"),
-        ("asked_offered", "yes", "asked_play"),
+        ("asked_offered", "yes", "asked_note"),
+        ("asked_note", "next", "asked_play"),
         ("asked_offered", "no", "asked_gone"),
         ("asked_play", "yes", "asked_repeat"),
         ("asked_play", "no", "asked_rate"),

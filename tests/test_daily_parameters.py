@@ -68,7 +68,7 @@ SECRET = "СЕКРЕТ-ТК2-ЖУРНАЛ-77"
 OWN_TEXT = "своя ставка 1000"
 
 
-# Числа встроенной схемы: тринадцать параметров ТК и четыре числа блоков.
+# Числа встроенной схемы: тринадцать параметров ТК и девять чисел блоков.
 SCHEME_KEYS = [
     "home_direction_margin",
     "out_direction_margin",
@@ -87,6 +87,11 @@ SCHEME_KEYS = [
     "wait__min",
     "wait__max",
     "stall__limit",
+    "idle_seek__limit",
+    "idle_seek__pause",
+    "idle_seek__ahead",
+    "idle_seek__over",
+    "idle_seek__step",
 ]
 
 
@@ -429,6 +434,11 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
             "«Ожидание»: окно от, мин",
             "«Ожидание»: окно до, мин",
             "«Ожидание»: пауза не дольше, мин",
+            "«Искать продолжение»: вопросов за поиск, шт.",
+            "«Искать продолжение»: пауза между поисками, мин",
+            "«Искать продолжение»: начинать до конца рейса, ч",
+            "«Искать продолжение»: ставка не дороже средней ATI на, %",
+            "«Искать продолжение»: повторять при снижении ставки на, %",
         ]
         home = next(change for change in row["changes"] if change["key"] == "home_direction_margin")
         assert home["before"] == 4

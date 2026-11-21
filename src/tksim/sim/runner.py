@@ -1124,7 +1124,23 @@ class WorldSim:
         if cached is not None:
             return cached
         scenario = self.engine.scenario
+        lanes = {
+            (origin, dest): PositionLane(
+                weight=float(weight),
+                rate=average,
+                loaded_cost=float(rubles(per_km * scenario.lane(origin, dest).km)),
+                empty_cost=float(rubles(empty_per_km * scenario.lane(origin, dest).km)),
+            )
+            for (origin, dest), (weight, average) in self._lanes().items()
+        }
+        values = position_values([city.sim_code for city in scenario.cities], lanes)
+        self._position_cache[key] = values
+        return values
+
+    def _lanes(self) -> dict[tuple[str, str], tuple[int, float | None]]:
+        """Направления между городами сценария: (вес потока грузов, средняя ATI или None). За прогон не меняются."""
         if self._position_lanes is None:
+            scenario = self.engine.scenario
             found: dict[tuple[str, str], tuple[int, float | None]] = {}
             for origin in scenario.cities:
                 for dest in scenario.cities:
@@ -1141,18 +1157,12 @@ class WorldSim:
                         None if average is None else float(average),
                     )
             self._position_lanes = found
-        lanes = {
-            (origin, dest): PositionLane(
-                weight=float(weight),
-                rate=average,
-                loaded_cost=float(rubles(per_km * scenario.lane(origin, dest).km)),
-                empty_cost=float(rubles(empty_per_km * scenario.lane(origin, dest).km)),
-            )
-            for (origin, dest), (weight, average) in self._position_lanes.items()
-        }
-        values = position_values([city.sim_code for city in scenario.cities], lanes)
-        self._position_cache[key] = values
-        return values
+        return self._position_lanes
+
+    def _lane_average(self, origin: str, dest: str) -> float | None:
+        """Средняя ставка ATI по направлению между городами сценария. None — средней нет."""
+        lane = self._lanes().get((origin, dest))
+        return None if lane is None else lane[1]
 
     def _position_value(self, carrier_id: str, city: str) -> int | None:
         """Ценность города для этой ТК в рублях. None — оценить нечем."""
