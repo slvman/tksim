@@ -442,3 +442,41 @@ def test_next_search_is_an_event_of_the_run(engine: WorldEngine) -> None:
     assert [message.sim_at for message in asks[2:]] == [start + timedelta(minutes=5)] * 2
     assert _named(sim)[1] < _named(sim)[0]
     assert sim.carrier._next_search["ТК1-1"] == start + timedelta(minutes=10)
+
+
+def test_start_of_the_search_window_is_an_event_of_the_run(engine: WorldEngine) -> None:
+    """Все машины в рейсе, других событий нет: прогон сам просыпается за час до конца рейса и ищет."""
+    document = default_document()
+    next(node for node in document["nodes"] if node["type"] == "seek_next")["params"] = {"ahead": 1}
+    sim = _world(engine, document)
+    _quoted_from_afar(sim)
+    now = engine.clock.now
+    done = now + timedelta(hours=5)
+    for truck in sim._company_trucks("ТК1"):
+        dest = "kzn" if truck.truck_id == "ТК1-1" else "msk"
+        truck.bindings.append(Binding(f"C-{truck.truck_id}", "msk", dest, now, done))
+        truck.cargo_id = f"C-{truck.truck_id}"
+        truck.state = "in_transit"
+        truck.parked = False
+    sim._settle()
+    assert _next_asks(sim) == []
+    # Начало окна поиска запланировано: за час рабочего времени до конца рейса.
+    opens = done - timedelta(hours=1)
+    assert sim.carrier._search_opens["ТК1-1"] == opens
+    planned = sorted(key for when, _seq, kind, key in sim._agenda if kind == "seek" and when == opens)
+    assert planned == [f"ТК1-{index}" for index in range(1, 6)]
+    # Ни одно другое событие прогона на этот момент не приходится.
+    sim.run_until(opens - timedelta(minutes=1))
+    assert _next_asks(sim) == []
+    sim._dirty = False
+    assert sim._next_time() == opens
+    sim.run_until(opens + timedelta(minutes=1))
+    first = next(
+        message
+        for message in sorted(sim.bus.messages.values(), key=lambda item: item.seq)
+        if (message.envelope or {}).get("seek") == "next"
+    )
+    assert first.sim_at == opens and first.envelope["with_cargo_id"] == "C-ТК1-1"
+    assert first.envelope["from_city"] == "kzn" and first.envelope["cargo_id"] == "C-BACK"
+    # Сделка есть ещё до конца рейса: груз встанет сразу за ним.
+    assert sim.deals["C-BACK"].truck_id == "ТК1-1"
