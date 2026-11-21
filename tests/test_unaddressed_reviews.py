@@ -83,7 +83,9 @@ def test_rival_profit_ignores_a_partner_that_cannot_be_loaded_in_time(engine):
     plan = plan_trip(engine, engine.trucks["ТК1-1"], cargo)
     assert plan is not None
     assert not sim.carrier._fits_after(engine.trucks["ТК1-1"], plan, partner)
-    assert sim.carrier._rival_profit(offer, "ТК1-1") == 2_000
+    # Выгода диалога — на машино-день: 2 000 ₽ одного рейса на его длительность, без пары.
+    days = (plan.unload_end - engine.clock.now).total_seconds() / 86400
+    assert sim.carrier._rival_profit(offer, "ТК1-1") == pytest.approx(2_000 / days)
 
 
 def test_two_candidates_compare_the_same_booked_round_profit(engine):

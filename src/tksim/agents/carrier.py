@@ -6,19 +6,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from tksim.agents.rules import (
     SECOND_LEG_PROFIT_LIFT_PCT,
+    RouteScore,
     away_tail,
     carrier_margin,
     collection_minutes,
     direction_margin,
     leg_covers_cost,
     minimum_combined_rate,
+    minimum_day_rate,
     minimum_rate,
     minimum_second_leg_rate,
     passes_margin,
@@ -632,7 +634,12 @@ class CarrierAgent:
         plans = self._flow_deal_plans(flow)
         for plan in plans:
             trip = self.world._trip_cost(flow.cargo, offer.carrier_id, plan.deadhead_km)
-            profit = offer.rate_rub - (0.0 if trip is None else trip)
+            # Выгода диалога — результат рейса на машино-день: длинный рейс должен дать больше короткого.
+            profit = self._route_score(
+                offer.carrier_id,
+                [(plan, offer.rate_rub, 0.0 if trip is None else float(trip))],
+                since=self._free_at(self.world.engine.trucks[plan.truck_id]),
+            ).day_rub
             if self._rival(offer, plan.truck_id, profit, patient=flow.patient) is None:
                 flow.plan = plan
                 return False
@@ -730,6 +737,49 @@ class CarrierAgent:
             self._shift(carrier_id, self._free_city(truck), dest) for truck in self.world._company_trucks(carrier_id)
         ]
         return max(shifts, default=0)
+
+    def _day_min(self, carrier_id: str) -> float:
+        """Норма круга на машино-день, ₽: число схемы ``route_day_min``. Не больше нуля — нормы нет."""
+        return float(self.world._company(carrier_id).flow.params.route_day_min)
+
+    def _free_at(self, truck: TruckRuntime) -> datetime:
+        """Когда машина свободна под следующий рейс: сейчас или в конце её последнего незаконченного рейса."""
+        now = self.world.engine.clock.now
+        ends = [binding.end for binding in truck.bindings if binding.end > now]
+        return max(ends) if ends else now
+
+    def _route_score(
+        self,
+        carrier_id: str,
+        legs: Sequence[tuple[TripPlan, float, float]],
+        *,
+        since: datetime,
+    ) -> RouteScore:
+        """Оценка маршрута целиком: плечи по порядку хода — (план, ставка, себестоимость с подгоном).
+
+        Деньги — ставки минус себестоимость всех плеч и подгонов. Поправка — сумма поправок плеч
+        на ценность города: доля разницы «город, где маршрут кончается − город, где машина стоит».
+        Машино-дни — от ``since``, когда машина свободна под первое плечо, до конца выгрузки
+        последнего.
+        """
+        last = legs[-1][0]
+        return RouteScore(
+            money_rub=sum(rate - cost for _plan, rate, cost in legs),
+            position_rub=float(sum(self._leg_shift(carrier_id, plan) for plan, _rate, _cost in legs)),
+            days=max(0.0, (last.unload_end - since).total_seconds() / 86400),
+            empty_km=sum(plan.deadhead_km for plan, _rate, _cost in legs),
+            loaded_km=sum(plan.loaded_km for plan, _rate, _cost in legs),
+        )
+
+    def _with_day_floor(
+        self, carrier_id: str, rate: int, cost: float, other_result: float, days: float, shift: int
+    ) -> int:
+        """Ставка плеча круга не ниже той, с которой весь маршрут даёт норму на машино-день.
+
+        ``other_result`` — результат другого плеча: его ставка с поправкой минус его себестоимость.
+        ``shift`` — поправка этого плеча: в норму она входит, в названную ставку — нет.
+        """
+        return max(rate, minimum_day_rate(cost, other_result, days, self._day_min(carrier_id)) - shift)
 
     def _leads_out(self, carrier_id: str, city: str, dest: str) -> bool:
         """Рейс из ``city`` в ``dest`` выводит машину в город лучше: ценность ``dest`` выше.
@@ -965,11 +1015,14 @@ class CarrierAgent:
         именно этой машины: себестоимость с её подгоном, её маржа и поправка на ценность города.
         Спрашивается груз, по которому эта ставка не выше средней ATI больше чем на ``over_pct``
         процентов и ниже той, что ТК по этому грузу уже называла, не меньше чем на ``step_pct``
-        процентов. Сначала грузы в город лучше
-        того, где машина окажется, затем — где ставка ТК ниже относительно средней ATI, затем
-        груз, который ждёт дольше. Возвращает число отправленных вопросов.
+        процентов. Сначала грузы, рейс по которым по средней ATI даёт больше на машино-день —
+        с подгоном, длительностью и поправкой на ценность города, так что город лучше нынешнего
+        поднимает груз в очереди, но не обязателен; при близком результате — меньше доля порожнего,
+        затем ниже ставка ТК относительно средней ATI, затем груз, который ждёт дольше.
+        Возвращает число отправленных вопросов.
         """
         start = self._free_city(truck)
+        free_at = self._free_at(truck)
         polled = {poll.partner_cargo_id for poll in self._rate_polls.values() if poll.carrier_id == carrier_id}
         found: list[tuple[tuple[object, ...], Offer, int]] = []
         for cargo_id, remembered in self.memory.get(carrier_id, {}).items():
@@ -998,8 +1051,10 @@ class CarrierAgent:
             if named is not None and rate > named * (1 - step_pct / 100):
                 # С этой или почти такой же ставкой экспедитор уже знаком: новый вопрос ничего не меняет.
                 continue
-            better = self._leads_out(carrier_id, start, partner.dest) and start != partner.dest
-            found.append(((not better, rate / average, partner.created_at, cargo_id), offer, rate))
+            # Ожидаемый результат рейса по средней ATI на машино-день: деньги, поправка на ценность
+            # города и время с подгоном. Город лучше нынешнего поднимает оценку, но не обязателен.
+            expected = self._route_score(carrier_id, [(plan, average, float(cost))], since=free_at)
+            found.append(((*expected.rank(), rate / average, partner.created_at, cargo_id), offer, rate))
         found.sort(key=lambda item: item[0])
         now = self.world.engine.clock.now
         live = [binding for binding in truck.bindings if binding.end > now]
@@ -1396,6 +1451,9 @@ class CarrierAgent:
             "via_round",
         )
         public = {key: detail[key] for key in keys}
+        for key in ("route_day_rub", "route_days", "route_empty_pct"):
+            if key in detail:
+                public[key] = detail[key]
         if detail.get("position_rub"):
             # Поправка за положение машины — оценка, не деньги: плюс — рейс ведёт в город лучше.
             # «Оценка» — сумма, по которой принято решение: ставка плюс поправка.
@@ -1456,7 +1514,7 @@ class CarrierAgent:
         }
 
     def _best_round_choice(self, carrier_id: str, cargo: Cargo, direct_rate: int | None) -> dict[str, Any] | None:
-        """Плечо с наибольшей прибылью на км и ставка на этот груз, чтобы круг прошёл порог.
+        """Плечо, с которым маршрут целиком даёт больше на машино-день, и ставка на этот груз, чтобы круг прошёл.
 
         Если груз встаёт вторым, ставка поднимает прибыль круга не меньше чем на прибавку ТК.
         """
@@ -1503,7 +1561,14 @@ class CarrierAgent:
         partner_rate: float,
         partner_offer_id: str | None,
     ) -> list[tuple[tuple[object, ...], dict[str, Any]]]:
-        """Оба порядка на свободных машинах. Ключ: выше прибыль/км, затем ниже ставка."""
+        """Оба порядка на свободных машинах. Ключ — оценка маршрута целиком, затем ниже ставка.
+
+        Маршруты сравниваются при одной и той же ставке на этот груз — его гружёной себестоимости:
+        больше результат на машино-день (деньги обоих плеч минус оба порожних подгона, плюс поправка
+        на ценность конечного города), при близком результате — меньше доля порожнего пробега.
+        Ставка — наименьшая, с которой маршрут проходит правила круга и норму на машино-день.
+        """
+        reference = float(self.world._cost(cargo, carrier_id) or 0)
         threshold, lift = self._pair_limits(carrier_id)
         found: list[tuple[tuple[object, ...], dict[str, Any]]] = []
         now = self.world.engine.clock.now
@@ -1523,6 +1588,8 @@ class CarrierAgent:
                 second_cost = self.world._trip_cost(second_cargo, carrier_id, second.deadhead_km)
                 if first_cost is None or second_cost is None:
                     continue
+                # Машино-дни маршрута: машина свободна сейчас, маршрут кончается выгрузкой второго плеча.
+                days = max(0.0, (second.unload_end - now).total_seconds() / 86400)
                 # Ставка каждого плеча входит в правила круга вместе с поправкой на ценность города.
                 # Названная ставка — наименьшая по правилам минус поправка этого плеча, не ниже нуля.
                 if partner_first:
@@ -1540,6 +1607,9 @@ class CarrierAgent:
                             lift_pct=lift,
                         )
                         - offer_shift,
+                    )
+                    rate2 = self._with_day_floor(
+                        carrier_id, rate2, offer_cost, felt_partner - partner_cost, days, offer_shift
                     )
                     if not round_pair_allowed(
                         felt_partner,
@@ -1562,6 +1632,9 @@ class CarrierAgent:
                         minimum_combined_rate(felt_partner, offer_cost, partner_cost, threshold_pct=threshold)
                         - offer_shift,
                     )
+                    rate2 = self._with_day_floor(
+                        carrier_id, rate2, offer_cost, felt_partner - partner_cost, days, offer_shift
+                    )
                     if not round_pair_allowed(
                         float(rate2) + offer_shift,
                         felt_partner,
@@ -1573,7 +1646,13 @@ class CarrierAgent:
                         continue
                 if partner_plan.loaded_km <= 0:
                     continue
-                profit_per_km = (felt_partner - partner_cost) / partner_plan.loaded_km
+                rates = (partner_rate, float(rate2)) if partner_first else (float(rate2), partner_rate)
+                score = self._route_score(
+                    carrier_id,
+                    [(first, rates[0], float(first_cost)), (second, rates[1], float(second_cost))],
+                    since=now,
+                )
+                compared = replace(score, money_rub=score.money_rub - float(rate2) + reference)
                 body = {
                     "rate2": int(rate2),
                     "offer_plan": offer_plan,
@@ -1583,14 +1662,22 @@ class CarrierAgent:
                     "partner_first": partner_first,
                     "partner_plan": partner_plan,
                     "partner_rate": partner_rate,
+                    "route": score,
                 }
-                found.append(((-profit_per_km, int(rate2), truck.truck_id, partner.cargo_id, partner_first), body))
+                found.append(
+                    ((*compared.rank(), int(rate2), truck.truck_id, partner.cargo_id, partner_first), body)
+                )
         return found
 
     def _booked_round_options(
         self, carrier_id: str, cargo: Cargo
     ) -> list[tuple[tuple[object, ...], dict[str, Any]]]:
-        """Уже взятый рейс — исходящее плечо. Новый груз за ним поднимает прибыль круга на прибавку ТК."""
+        """Уже взятый рейс — исходящее плечо. Новый груз за ним поднимает прибыль круга на прибавку ТК.
+
+        Ключ тот же, что у свободных машин: оценка маршрута при ставке на этот груз, равной его
+        гружёной себестоимости, затем ниже ставка.
+        """
+        reference = float(self.world._cost(cargo, carrier_id) or 0)
         threshold, lift = self._pair_limits(carrier_id)
         now = self.world.engine.clock.now
         found: list[tuple[tuple[object, ...], dict[str, Any]]] = []
@@ -1633,6 +1720,11 @@ class CarrierAgent:
                 )
                 - offer_shift,
             )
+            # Маршрут — взятый рейс и новое плечо: от выезда на взятый рейс до конца выгрузки нового.
+            days = max(0.0, (offer_plan.unload_end - stored.depart_at).total_seconds() / 86400)
+            rate2 = self._with_day_floor(
+                carrier_id, rate2, float(offer_cost), felt_partner - float(partner_cost), days, offer_shift
+            )
             if not round_pair_allowed(
                 felt_partner,
                 float(rate2) + offer_shift,
@@ -1642,7 +1734,12 @@ class CarrierAgent:
                 lift_pct=lift,
             ):
                 continue
-            profit_per_km = (felt_partner - float(partner_cost)) / stored.loaded_km
+            score = self._route_score(
+                carrier_id,
+                [(stored, partner_rate, float(partner_cost)), (offer_plan, float(rate2), float(offer_cost))],
+                since=stored.depart_at,
+            )
+            compared = replace(score, money_rub=score.money_rub - float(rate2) + reference)
             body = {
                 "rate2": int(rate2),
                 "offer_plan": offer_plan,
@@ -1652,9 +1749,10 @@ class CarrierAgent:
                 "partner_first": True,
                 "partner_plan": stored,
                 "partner_rate": partner_rate,
+                "route": score,
             }
             found.append(
-                ((-profit_per_km, int(rate2), truck.truck_id, partner.cargo_id, True), body)
+                ((*compared.rank(), int(rate2), truck.truck_id, partner.cargo_id, True), body)
             )
         return found
 
@@ -1672,6 +1770,7 @@ class CarrierAgent:
         margin = self._negotiated_margin(carrier_id, cargo, truck)
         rate2 = int(body["rate2"])
         offer_cost = int(body["offer_cost"])
+        route: RouteScore = body["route"]
         return {
             "rate_rub": rate2,
             "min_rate_rub": rate2,
@@ -1683,6 +1782,10 @@ class CarrierAgent:
             "margin_rub": rate2 - offer_cost,
             # У плеча круга поправка за положение тоже показывается отдельно от денег плеча.
             "position_rub": self._leg_shift(carrier_id, offer_plan),
+            # Оценка всего маршрута при этой ставке: по ней круг принят.
+            "route_day_rub": int(round(route.day_rub)),
+            "route_days": round(route.days, 1),
+            "route_empty_pct": round(100 * route.empty_share),
             "via_round": True,
             "direct_rate": direct_rate,
             "partner_cargo_id": body["partner_cargo_id"],
@@ -1852,7 +1955,9 @@ class CarrierAgent:
                 # Ноль вместо ставки не пишется.
                 if record is None and self._pair_reaches(carrier_id, cargo, partner_cargo):
                     found[cargo_id] = _RateLeg(
-                        key=(1, cargo_id),
+                        # Оценки маршрута ещё нет: плечо стоит после всех, у которых круг в плюсе.
+                        # Поля ключа — тех же типов, что у плеча со ставкой.
+                        key=(1, 0, 0, "", cargo_id, False),
                         known=False,
                         beats_direct=False,
                         partner_cargo_id=cargo_id,
@@ -1984,7 +2089,18 @@ class CarrierAgent:
                     offer_plan, partner_plan = first, second
                 if not ok:
                     continue
+                rates = (partner_rate, offer.rate_rub) if partner_first else (offer.rate_rub, partner_rate)
+                score = self._route_score(
+                    offer.carrier_id,
+                    [(first, rates[0], float(first_cost)), (second, rates[1], float(second_cost))],
+                    since=now,
+                )
+                if not score.clears(self._day_min(offer.carrier_id)):
+                    # Правила круга выполнены, но маршрут не даёт нормы на машино-день.
+                    continue
+                # Лучший маршрут — больше на машино-день, при близком результате — меньше порожнего.
                 key = (
+                    *score.rank(),
                     first.deadhead_km,
                     second.deadhead_km,
                     idle_since(self.world.engine, truck),
@@ -2200,8 +2316,26 @@ class CarrierAgent:
         cost = self.world._trip_cost(cargo, carrier_id, plan.deadhead_km)
         if cost is None:
             return False
+        return any(True for _pair in self._passing_pairs(carrier_id, cargo, rate, truck, plan, float(cost)))
+
+    def _passing_pairs(
+        self,
+        carrier_id: str,
+        cargo: Cargo,
+        rate: float,
+        truck: TruckRuntime,
+        plan: TripPlan,
+        cost: float,
+    ) -> Iterator[tuple[Cargo, RouteScore]]:
+        """Пары этого рейса с другим рейсом той же машины, которые ТК берёт: (партнёр, оценка маршрута).
+
+        Пара проходит правила круга (ставки плеч — с поправкой на ценность города), второе плечо
+        успевает к погрузке, и весь маршрут даёт не меньше нормы на машино-день. Маршрут со взятым
+        рейсом считается от выезда на него, маршрут свободной машины — от момента, когда она свободна.
+        """
         threshold, lift = self._pair_limits(carrier_id)
         new_shift = self._leg_shift(carrier_id, plan)
+        floor = self._day_min(carrier_id)
         for partner_rate, partner_cost, partner, booked, partner_shift in self._partner_quotes(carrier_id, cargo, plan):
             if not self._travel_pair_allowed(
                 rate,
@@ -2215,9 +2349,19 @@ class CarrierAgent:
                 partner_shift=partner_shift,
             ):
                 continue
-            if booked or self._fits_after(truck, plan, partner):
-                return True
-        return False
+            if booked:
+                stored = self.world.plans.get(partner.cargo_id)
+                legs = [(plan, rate, cost)] if stored is None else [(stored, partner_rate, partner_cost), (plan, rate, cost)]
+                since = plan.depart_at if stored is None else stored.depart_at
+            else:
+                second = self._second_plan(truck, plan, partner)
+                if second is None:
+                    continue
+                legs = [(plan, rate, cost), (second, partner_rate, partner_cost)]
+                since = self._free_at(truck)
+            score = self._route_score(carrier_id, legs, since=since)
+            if score.clears(floor):
+                yield partner, score
 
     def dependent_pair_cargo(
         self,
@@ -2242,23 +2386,8 @@ class CarrierAgent:
         )
         if passes_margin(rate + self._leg_shift(carrier_id, plan), cost, margin):
             return None
-        threshold, lift = self._pair_limits(carrier_id)
-        new_shift = self._leg_shift(carrier_id, plan)
-        for partner_rate, partner_cost, partner, booked, partner_shift in self._partner_quotes(carrier_id, cargo, plan):
-            if not self._travel_pair_allowed(
-                rate,
-                cost,
-                partner_rate,
-                partner_cost,
-                booked=booked,
-                threshold=threshold,
-                lift=lift,
-                new_shift=new_shift,
-                partner_shift=partner_shift,
-            ):
-                continue
-            if booked or self._fits_after(truck, plan, partner):
-                return partner.cargo_id
+        for partner, _score in self._passing_pairs(carrier_id, cargo, rate, truck, plan, float(cost)):
+            return partner.cargo_id
         return None
 
     def _partner_quotes(
@@ -2964,8 +3093,10 @@ class CarrierAgent:
                     )
                     if planned is None:
                         continue
-                    first, second = planned
+                    first, second, score = planned
+                    # Лучший маршрут — больше на машино-день, при близком результате — меньше порожнего.
                     key = (
+                        *score.rank(),
                         first.deadhead_km,
                         second.deadhead_km,
                         idle_since(self.world.engine, truck),
@@ -3057,7 +3188,9 @@ class CarrierAgent:
         *,
         truck_id: str,
         memory_first: bool,
-    ) -> tuple[TripPlan, TripPlan] | None:
+    ) -> tuple[TripPlan, TripPlan, RouteScore] | None:
+        """План пары на этой машине и оценка маршрута целиком. None — пара не проходит правила круга,
+        норму на машино-день или не успевает."""
         truck = self.world.engine.trucks.get(truck_id)
         if truck is None or truck.company_id != carrier_id:
             return None
@@ -3085,7 +3218,15 @@ class CarrierAgent:
             lift_pct=lift,
         ):
             return None
-        return first, second
+        score = self._route_score(
+            carrier_id,
+            [(first, first_rate, float(first_cost)), (second, second_rate, float(second_cost))],
+            since=self._free_at(truck),
+        )
+        if not score.clears(self._day_min(carrier_id)):
+            # Маршрут не даёт нормы на машино-день: пара не берётся.
+            return None
+        return first, second, score
 
     def _blocks_pair(self, carrier_id: str, plan: TripPlan, leg_ids: set[str]) -> bool:
         """Как удержание под свой груз, но плечи самой пары машину не удерживают."""
@@ -3319,11 +3460,12 @@ class CarrierAgent:
                 )
                 if planned is None:
                     continue
-                first, second = planned
+                first, second, score = planned
                 alt = replace(inquiry, truck_id=truck.truck_id, memory_first=memory_first)
                 found.append(
                     (
                         (
+                            *score.rank(),
                             first.deadhead_km,
                             second.deadhead_km,
                             idle_since(self.world.engine, truck),
@@ -3522,7 +3664,7 @@ class CarrierAgent:
         )
         if planned is None:
             return "miss"
-        first, second = planned
+        first, second, _score = planned
         order = (
             (memory_cargo, first, new_cargo, second)
             if inquiry.memory_first
@@ -3732,7 +3874,11 @@ class CarrierAgent:
         return None
 
     def _rival_profit(self, other: Offer, truck_id: str) -> float | None:
-        """Выгода соперника: максимум из соло и прибыли пары «в круг», если она проходит порог."""
+        """Выгода диалога на машино-день: лучшее из одного рейса и пары «в круг», если пара берётся.
+
+        Сравниваются маршруты целиком: деньги, поправка на ценность города и длительность.
+        Длинный рейс или круг выигрывает у короткого, только если даёт больше на машино-день.
+        """
         other_cargo = self.world.cargos.get(other.cargo_id)
         if other_cargo is None or other_cargo.state not in {"new", "searching"}:
             return None
@@ -3747,29 +3893,13 @@ class CarrierAgent:
             return None
         # Выгода считается вместе с поправкой на ценность города: рейс в тупик не выигрывает
         # у рейса в хороший город только потому, что рублей в нём больше.
-        other_shift = self._leg_shift(other.carrier_id, other_plan)
-        best = other.rate_rub + other_shift - other_cost
-        threshold, lift = self._pair_limits(other.carrier_id)
-        for partner_rate, partner_cost, partner, booked, partner_shift in self._partner_quotes(
-            other.carrier_id, other_cargo, other_plan
+        best = self._route_score(
+            other.carrier_id, [(other_plan, other.rate_rub, float(other_cost))], since=self._free_at(truck)
+        ).day_rub
+        for _partner, score in self._passing_pairs(
+            other.carrier_id, other_cargo, other.rate_rub, truck, other_plan, float(other_cost)
         ):
-            if not booked and not self._fits_after(truck, other_plan, partner):
-                continue
-            if not self._travel_pair_allowed(
-                other.rate_rub,
-                other_cost,
-                partner_rate,
-                partner_cost,
-                booked=booked,
-                threshold=threshold,
-                lift=lift,
-                new_shift=other_shift,
-                partner_shift=partner_shift,
-            ):
-                continue
-            best = max(
-                best, other.rate_rub + other_shift + partner_rate + partner_shift - other_cost - partner_cost
-            )
+            best = max(best, score.day_rub)
         return best
 
     def _resolve_stalls(self, carrier_id: str) -> bool:

@@ -418,6 +418,9 @@ _RATE_DETAIL_KEYS = (
     "margin_rub",
     "position_rub",
     "decision_rub",
+    "route_day_rub",
+    "route_days",
+    "route_empty_pct",
     "rate_basis",
     "via_round",
     "truck_id",
@@ -491,6 +494,15 @@ def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
             sign = "+" if position > 0 else "−"
             decision = int(envelope.get("decision_rub", int(envelope.get("rate_rub") or 0) + position))
             note += f"; положение {sign}{_money(abs(position))}, оценка {_money(decision)}"
+        if envelope.get("via_round") and "route_day_rub" in envelope:
+            # Оценка круга целиком при этой ставке: оба плеча, оба подгона, время и конечный город.
+            day = int(envelope["route_day_rub"])
+            lead = "−" if day < 0 else ""
+            days = f"{float(envelope.get('route_days') or 0):g}".replace(".", ",")
+            note += (
+                f"; маршрут {days} сут., {lead}{_money(abs(day))} на машино-день, "
+                f"порожний {int(envelope.get('route_empty_pct') or 0)}%"
+            )
         return note
     if kind == "offer" and "margin_rub" in envelope:
         return _journal_margin(envelope)

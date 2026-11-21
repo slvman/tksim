@@ -237,6 +237,15 @@
                   <span class="unit-input"><input id="tune-round-trip-margin-pct" name="tune-round-trip-margin-pct" type="number" step="any" data-key="round_trip_margin_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-route-day-min">Норма круга на машино-день</label>
+                  <p class="field-hint">Пара рейсов одной машины берётся, только если весь маршрут даёт не меньше этой суммы на машино-день. Результат маршрута — ставки двух рейсов минус себестоимость обоих гружёных плеч и обоих порожних подгонов, плюс поправка на ценность города: конечный город против того, где машина стоит. Машино-дни — от момента, когда машина свободна под первое плечо, до конца выгрузки второго. Так время входит в выбор: длинный круг с половиной пробега порожняком должен зарабатывать больше короткого. Ставка круга, которую ТК называет, не ниже той, с которой норма выполняется. 0 — нормы нет.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-route-day-min" name="tune-route-day-min" type="number" min="0" step="any" data-key="route_day_min" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
+                </div>
+              </div>
             </div>
           </section>
 

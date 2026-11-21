@@ -387,7 +387,13 @@ def test_carrier_compares_both_rounds_before_waiting_for_a_rival(engine: WorldEn
     cheap_solo = 71_100 - cheap_cost
     pair = 100_000 + 68_000 - first_cost - rival_cost
     assert rival_solo < cheap_solo < pair
-    assert sim.carrier._rival_profit(cheap, truck.truck_id) > pair
+    # Выгода диалога — результат маршрута на машино-день. У обоих кандидатов это круг со взятым
+    # плечом: круг с C-SOLO даёт больше и одиночного рейса с ним, и круга с C-ROUND.
+    cheap_day = sim.carrier._rival_profit(cheap, truck.truck_id)
+    rival_day = sim.carrier._rival_profit(rival, truck.truck_id)
+    assert cheap_day is not None and rival_day is not None and cheap_day > rival_day
+    solo_days = (cheap_plan.unload_end - plan.unload_end).total_seconds() / 86400
+    assert cheap_day > cheap_solo / solo_days
     neg = _negotiation(sim, solo_better, "Эксп2", {"ТК1": "solo"})
     assert sim._advance_negotiation("Эксп2", solo_better, neg)
     assert cheap.state == "proposed"

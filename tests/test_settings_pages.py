@@ -76,6 +76,7 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
                 "idle_margin_discount",
                 "chain_surcharge",
                 "round_trip_margin_pct",
+                "route_day_min",
                 "concession_step",
                 # Остальные «Параметры ТК» схемы: на странице компании те же числа.
                 "out_direction_margin",
