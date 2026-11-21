@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from tksim.algorithm import PARAM_SPECS
+from tksim.algorithm import PARAM_SPECS, POSITION_SHARE_DEFAULT
 from tksim.forwarder_algorithm import default_document
 from tksim.ledger import daily_fixed_rub
 from tksim.scenario import (
@@ -426,7 +426,7 @@ def test_legacy_overlay_keeps_threshold_already_on_the_company(tmp_path: Path) -
 
 
 def test_other_carrier_params_live_on_the_company_page_and_in_the_scheme(tmp_path: Path) -> None:
-    """Надбавка за выезд и остальные «Параметры ТК» правятся на странице компании: те же числа схемы."""
+    """Учёт ценности города и остальные «Параметры ТК» правятся на странице компании: те же числа схемы."""
     with TestClient(_app(tmp_path)) as client:
         page = client.get("/company/ТК1/settings").text
         for key in SCHEME_FIELDS:
@@ -436,57 +436,57 @@ def test_other_carrier_params_live_on_the_company_page_and_in_the_scheme(tmp_pat
         scheme = client.get("/api/companies/ТК1/algorithm").json()["algorithm"]
         carrier = client.get("/api/companies/ТК1/settings").json()
         assert {key: carrier[key] for key in SCHEME_FIELDS} == {key: scheme["params"][key] for key in SCHEME_FIELDS}
-        assert carrier["exit_loss_share_pct"] == 50
+        assert carrier["position_value_share_pct"] == POSITION_SHARE_DEFAULT
         assert carrier["hold_for_own_cargo"] is True
         assert not set(SCHEME_FIELDS) & set(client.get("/api/companies/Эксп1/settings").json())
 
         body = _body(client, "ТК1")
-        body["exit_loss_share_pct"] = 20
+        body["position_value_share_pct"] = 20
         body["hold_for_own_cargo"] = False
         body["margin_max"] = 25
         saved = client.post("/api/companies/ТК1/settings", json=body)
         assert saved.status_code == 200
-        assert saved.json()["exit_loss_share_pct"] == 20
+        assert saved.json()["position_value_share_pct"] == 20
         params = client.app.state.session.sim._company("ТК1").flow.params
-        assert params.exit_loss_share_pct == 20
+        assert params.position_value_share_pct == 20
         assert params.hold_for_own_cargo is False
         assert params.margin_max == 25
         updated = client.get("/api/companies/ТК1/algorithm").json()["algorithm"]
         assert updated["nodes"] == scheme["nodes"]
         assert updated["edges"] == scheme["edges"]
-        assert updated["params"]["exit_loss_share_pct"] == 20
+        assert updated["params"]["position_value_share_pct"] == 20
         assert updated["params"]["hold_for_own_cargo"] is False
-        assert client.app.state.session.sim._company("ТК2").flow.params.exit_loss_share_pct == 50
-        assert client.get("/api/companies/ТК1/settings/defaults").json()["exit_loss_share_pct"] == 50
+        assert client.app.state.session.sim._company("ТК2").flow.params.position_value_share_pct == POSITION_SHARE_DEFAULT
+        assert client.get("/api/companies/ТК1/settings/defaults").json()["position_value_share_pct"] == POSITION_SHARE_DEFAULT
 
-        negative = dict(body, exit_loss_share_pct=-1)
+        negative = dict(body, position_value_share_pct=-1)
         refused = client.post("/api/companies/ТК1/settings", json=negative)
         assert refused.status_code == 422
-        assert "Надбавка за выезд" in refused.json()["detail"]
+        assert "Учёт ценности города" in refused.json()["detail"]
         crossed = dict(body, margin_min=40)
         assert client.post("/api/companies/ТК1/settings", json=crossed).status_code == 422
         missing = dict(body)
-        missing.pop("exit_loss_share_pct")
+        missing.pop("position_value_share_pct")
         assert client.post("/api/companies/ТК1/settings", json=missing).status_code == 422
-        assert _body(client, "ТК1")["exit_loss_share_pct"] == 20
+        assert _body(client, "ТК1")["position_value_share_pct"] == 20
 
         # Правка в схеме видна на странице компании: число одно.
-        updated["params"]["exit_loss_share_pct"] = 70
+        updated["params"]["position_value_share_pct"] = 70
         assert client.post("/api/companies/ТК1/algorithm", json=updated).status_code == 200
-        assert _body(client, "ТК1")["exit_loss_share_pct"] == 70
+        assert _body(client, "ТК1")["position_value_share_pct"] == 70
 
     with TestClient(_app(tmp_path, "again.sqlite")) as client:
         body = _body(client, "ТК1")
-        assert body["exit_loss_share_pct"] == 70
+        assert body["position_value_share_pct"] == 70
         assert body["hold_for_own_cargo"] is False
         assert body["margin_max"] == 25
-        assert _body(client, "ТК2")["exit_loss_share_pct"] == 50
+        assert _body(client, "ТК2")["position_value_share_pct"] == POSITION_SHARE_DEFAULT
 
 
 def test_legacy_overlay_keeps_other_carrier_params(tmp_path: Path) -> None:
     scenario = load_scenario()
     company = scenario.find_company("ТК1")
-    flow = replace(company.flow, params=replace(company.flow.params, exit_loss_share_pct=30.0))
+    flow = replace(company.flow, params=replace(company.flow.params, position_value_share_pct=30.0))
     scenario = with_company_algorithm(scenario, "ТК1", flow)
     body = patch_from_company(scenario, "ТК1").to_dict()
     for key in SCHEME_FIELDS:
@@ -494,7 +494,7 @@ def test_legacy_overlay_keeps_other_carrier_params(tmp_path: Path) -> None:
     path = tmp_path / "companies.json"
     path.write_text(json.dumps({"ТК1": body}), encoding="utf-8")
     restored = load_company_overlay(scenario, path).find_company("ТК1")
-    assert restored.flow.params.exit_loss_share_pct == 30
+    assert restored.flow.params.position_value_share_pct == 30
     assert restored.flow.nodes == company.flow.nodes
 
 

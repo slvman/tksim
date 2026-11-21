@@ -350,6 +350,8 @@ def _merge_replies(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     Ответ — следующее сообщение того же диалога от ТК. Строка стоит на месте запроса, в ``detail`` — текст
     и вид ответа. Запрос цены без ответа: «ждёт ответа», а если диалог ушёл дальше — «без ответа».
+    Вопрос ТК «ещё в силе? какая ставка?» по этому же грузу и ответ экспедитора на него диалог
+    дальше не уводят: ТК спрашивает плечо для круга другого груза, а ставка на запрос придёт следом.
     """
     merged: list[dict[str, Any]] = []
     asks: dict[str, dict[str, Any]] = {}
@@ -361,6 +363,10 @@ def _merge_replies(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             asked = ask["detail"]
             if detail["kind"] in REPLIES[asked["kind"]] and detail["sender"] == asked["recipient"]:
                 _attach_reply(ask, row)
+                continue
+            if asked["kind"] == "ask_price" and detail["kind"] in {"round_ask", "round_answer"}:
+                asks[conversation] = ask
+                merged.append(row)
                 continue
             if asked["kind"] == "ask_price":
                 ask["card_title"] = f"{asked['sender']} → {asked['recipient']}: запрос цены — без ответа"
@@ -404,7 +410,8 @@ _RATE_DETAIL_KEYS = (
     "empty_cost_rub",
     "margin_pct",
     "margin_rub",
-    "exit_rub",
+    "position_rub",
+    "decision_rub",
     "rate_basis",
     "via_round",
     "truck_id",
@@ -455,7 +462,8 @@ def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
     """Разбивка строки журнала без знака ₽: рейс и порожний у ТК, маржа у обеих сторон.
 
     Порожние километры — в скобках после рублей. «база» здесь «рейс». Цена груза и
-    основание ставки (потолок, ставка ТК, своя маржа) в строку не входят.
+    основание ставки (потолок, ставка ТК, своя маржа) в строку не входят. После денег, через
+    точку с запятой, — поправка за положение машины и оценка, по которой принято решение.
     Прямой рейс: процент — маржа машины, от которой названа ставка. Круг: процент —
     прибыль этого плеча к его себестоимости, не маржа машины и не порог пары.
     """
@@ -466,13 +474,18 @@ def _rate_breakdown_note(envelope: dict[str, Any]) -> str | None:
         if empty_km > 0:
             bits.append(f"порож. {_money(envelope.get('empty_cost_rub') or 0)} ({empty_km} км)")
         bits.append(_journal_margin(envelope))
-        exit_rub = int(envelope.get("exit_rub") or 0)
-        if exit_rub > 0:
-            # Надбавка за выезд: рейс ведёт в город, откуда средние ставки ATI ниже себестоимости.
-            bits.append(f"выезд {_money(exit_rub)}")
         if envelope.get("via_round"):
             bits.append("круг")
-        return " + ".join(bits)
+        note = " + ".join(bits)
+        position = int(envelope.get("position_rub") or 0)
+        if position:
+            # Поправка за положение машины — оценка, а не деньги: в сумму рейса, порожнего и
+            # маржи она не входит и стоит отдельно. «Оценка» — ставка плюс поправка: по ней
+            # ТК приняла решение.
+            sign = "+" if position > 0 else "−"
+            decision = int(envelope.get("decision_rub", int(envelope.get("rate_rub") or 0) + position))
+            note += f"; положение {sign}{_money(abs(position))}, оценка {_money(decision)}"
+        return note
     if kind == "offer" and "margin_rub" in envelope:
         return _journal_margin(envelope)
     return None

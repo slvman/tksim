@@ -90,8 +90,8 @@ def test_prompt_lists_every_number_and_the_scheme(scenario: Scenario, tmp_path: 
         prompt = build_prompt(sim, engine.clock.now)
         head = prompt.split("Данные ТК1:\n", 1)[0]
         assert "Верни JSON ровно с этими числами (17) и строкой reasoning" in head
-        assert "- exit_loss_share_pct — надбавка за выезд из города выгрузки, %." in head
-        assert "к порогу и ставке добавляется exit_loss_share_pct процентов убытка выезда" in head
+        assert "- position_value_share_pct — учёт ценности города выгрузки, %." in head
+        assert "position_value_share_pct процентов разницы «ценность города выгрузки − ценность города, " in head
         for key in SCHEME_KEYS:
             assert f"- {key} — " in head, key
         assert "- wait__max — «Ожидание»: окно до, мин. Целое число не меньше 0. Сейчас 20." in head

@@ -148,9 +148,13 @@ function summarizeThreshold() {
 }
 
 function summarizeExit() {
-  const share = numberAt(form, "exit_loss_share_pct");
+  const share = numberAt(form, "position_value_share_pct");
   setSum("#sum-exit", [
-    share == null ? null : share > 0 ? ["в ставку рейса — ", `${number(share)} %`, " убытка выезда"] : "надбавки нет",
+    share == null
+      ? null
+      : share > 0
+        ? ["в ставку плеча — ", `${number(share)} %`, " разницы ценности городов"]
+        : "поправки нет",
   ]);
 }
 

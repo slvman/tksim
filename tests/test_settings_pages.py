@@ -85,7 +85,7 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
                 "chain_surcharge_cap",
                 "margin_min",
                 "margin_max",
-                "exit_loss_share_pct",
+                "position_value_share_pct",
                 "hold_for_own_cargo",
             }
         )

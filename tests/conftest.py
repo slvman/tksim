@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import signal
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from tksim.algorithm import default_document
 from tksim.scenario import Scenario, load_scenario
 from tksim.world.engine import WorldEngine
 
@@ -21,6 +23,20 @@ def isolated_user_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     monkeypatch.setattr("tksim.web.session.system_settings_path", lambda: tmp_path / "system_settings.json")
     monkeypatch.setattr("tksim.web.session.default_company_settings_path", lambda: tmp_path / "company_settings.json")
     monkeypatch.setattr("tksim.web.session.default_algorithm_path", lambda: tmp_path / "carrier_algorithms.json")
+
+
+@pytest.fixture
+def position_value_off(isolated_user_settings: None, tmp_path: Path) -> Path:
+    """Тест прежней механики: в схеме ТК «по умолчанию» учёт ценности города выключен явно.
+
+    Новое правило проверяют свои тесты (``test_exit_outlook.py``). Здесь оно меняло бы ход недели,
+    на котором тест смотрит совсем другое: строки журнала, порядок реплик.
+    """
+    document = default_document()
+    document["params"]["position_value_share_pct"] = 0.0
+    path = tmp_path / "carrier_algorithms.json"
+    path.write_text(json.dumps({"default": document, "companies": {}}, ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 @pytest.hookimpl(hookwrapper=True)

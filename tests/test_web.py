@@ -476,6 +476,9 @@ def test_cargo_card_journal_has_every_event(tmp_path):
                 continue
             kinds = {row["detail"]["kind"] for row in rows if row["type"] == "message"}
             classic = {"offer", "ready", "propose_deal", "deal_confirm", "scheduled"}
+            # Сделку одним рейсом может предложить и сама ТК — после своего вопроса
+            # «ещё в силе? какая ставка?»: «Готов» тогда тоже не говорится.
+            asked = {"round_answer", "propose_deal", "deal_confirm", "scheduled"}
             # «Готов» есть у обычного закрытия. Круг по памяти его не говорит,
             # но предложение сделки и подтверждение перед «Рейс назначен» обязательны.
             # Ставку плеча экспедитор называет опросом или ответом на вопрос ТК «ещё в силе? какая ставка?».
@@ -483,7 +486,7 @@ def test_cargo_card_journal_has_every_event(tmp_path):
                 assert {"propose_deal", "deal_confirm", "scheduled"} <= kinds
                 assert kinds & {"offer", "round_answer"}
             else:
-                assert classic <= kinds
+                assert classic <= kinds or asked <= kinds
             deal = ids.index(next(row["id"] for row in rows if row["type"] == "deal"))
             assert deal > ids.index(next(row["id"] for row in rows if row["detail"].get("kind") == "scheduled"))
             trips += any(row["type"] == "truck" and row["detail"]["state"] == "in_transit" for row in rows)

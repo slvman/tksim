@@ -2,6 +2,7 @@
 
 import re
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.sim.runner import _money, _when
@@ -23,6 +24,7 @@ def _dialog_offers(sim, conversation_id: str) -> list:
     ]
 
 
+@pytest.mark.usefixtures("position_value_off")
 def test_offer_row_names_round_rate_and_first_send(tmp_path) -> None:
     app = create_app(db_path=tmp_path / "round.sqlite", seed=4, autostart=False)
     with TestClient(app) as client:
