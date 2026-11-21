@@ -143,12 +143,18 @@ def test_cargo_card_exposes_breakdown_in_round_messages(tmp_path) -> None:
         title, detail = quotes[0]
         assert "рейс" in title
         assert "база" not in title and "₽" not in title
-        # Прямая ставка в город, откуда выезд ниже себестоимости, несёт ещё надбавку за выезд.
-        exit_rub = detail.get("exit_rub", 0)
-        assert detail["rate_rub"] == (
-            detail["loaded_cost_rub"] + detail["empty_cost_rub"] + detail["margin_rub"] + exit_rub
-        )
-        assert ("выезд" in title) == (exit_rub > 0)
+        # Деньги: рейс, порожний и маржа. Поправка за положение машины — отдельно: это оценка.
+        # Оценка, по которой принято решение, — ставка плюс поправка.
+        position = detail.get("position_rub", 0)
+        money = detail["loaded_cost_rub"] + detail["empty_cost_rub"] + detail["margin_rub"]
+        if detail.get("via_round"):
+            assert detail["rate_rub"] == money
+        else:
+            assert detail["rate_rub"] == max(0, money - position)
+        assert ("положение" in title) == (position != 0)
+        if position:
+            assert detail["decision_rub"] == detail["rate_rub"] + position
+            assert f"оценка {_money_note(detail["decision_rub"])}" in title
         if detail["empty_km"]:
             assert "порож." in title
             assert detail["empty_cost_rub"] > 0

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from tksim.money import rubles
@@ -300,57 +300,99 @@ def minimum_second_leg_rate(
     return candidate
 
 
+# Горизонт ценности города: вес прибыли следующего рейса против прибыли нынешнего.
+POSITION_HORIZON = 0.6
+# Шагов пересчёта ценности: при горизонте 0,6 остаток после 60 шагов меньше рубля.
+POSITION_ROUNDS = 60
+
+
 @dataclass(frozen=True, slots=True)
-class ExitOutlook:
-    """Выезд из города по средним ставкам ATI: по какой ставке и с каким доходом машина оттуда уедет.
+class PositionLane:
+    """Направление между двумя городами глазами одной ТК.
 
-    ``rate_rub`` — средняя ставка рейса из города, ``cost_rub`` — себестоимость гружёного плеча
-    этой ТК на тех же направлениях, обе взвешены одинаково. Доход — их разность.
+    ``weight`` — сколько грузов идёт по направлению (месячная статистика), ``rate`` — средняя
+    ставка ATI или None, если средней нет, ``loaded_cost`` — себестоимость гружёного плеча,
+    ``empty_cost`` — себестоимость того же пути порожняком.
     """
 
-    rate_rub: int
-    cost_rub: int
-    lanes: int
-
-    @property
-    def profit_rub(self) -> int:
-        return self.rate_rub - self.cost_rub
-
-    @property
-    def below_cost(self) -> bool:
-        """Ставки из города ниже себестоимости. Ровно себестоимость — ещё нет."""
-        return self.rate_rub < self.cost_rub
+    weight: float
+    rate: float | None
+    loaded_cost: float
+    empty_cost: float
 
 
-def exit_outlook(lanes: Sequence[tuple[float, float, float]]) -> ExitOutlook | None:
-    """Оценка выезда по направлениям из города: (вес, средняя ставка ATI, себестоимость плеча).
+def position_values(
+    cities: Sequence[str],
+    lanes: Mapping[tuple[str, str], PositionLane],
+    *,
+    horizon: float = POSITION_HORIZON,
+    rounds: int = POSITION_ROUNDS,
+) -> dict[str, int]:
+    """Ценность города: ожидаемая прибыль машины, которая в нём освободилась, целые рубли.
 
-    Вес — сколько грузов идёт по направлению: частое направление значит больше редкого.
-    Направление без веса в оценку не входит. Если веса нет ни у одного, все считаются поровну.
-    Направлений нет — оценки нет: сказать, что ставки ниже себестоимости, нечем.
+    С вероятностью ``p`` машина находит груз по средней ATI: прибыль рейса плюс ``horizon`` ×
+    ценность города выгрузки. Иначе едет порожняком в лучший для себя город: минус порожний
+    пробег плюс ``horizon`` × ценность того города. Груз, который хуже порожнего перегона,
+    машина не берёт. ``p`` = min(1, вывоз / ввоз) по весам направлений: из города, куда грузов
+    приходит больше, чем уходит, груз достаётся не каждой машине. Весов нет — ``p`` = 1.
+
+    Направления из города взвешены числом грузов; если веса нет ни у одного направления со
+    средней, они считаются поровну. Город, из которого нет ни одной средней ATI, в ответ
+    не входит: оценить его нечем. Средних нет вообще — ответ пустой.
     """
-    rows = [(weight, rate, cost) for weight, rate, cost in lanes if weight > 0]
-    if not rows:
-        rows = [(1.0, rate, cost) for _weight, rate, cost in lanes]
-    total = sum(weight for weight, _rate, _cost in rows)
-    if not rows or total <= 0:
-        return None
-    return ExitOutlook(
-        rate_rub=rubles(sum(weight * rate for weight, rate, _cost in rows) / total),
-        cost_rub=rubles(sum(weight * cost for weight, _rate, cost in rows) / total),
-        lanes=len(rows),
-    )
+    names = list(cities)
+    if not any(lane.rate is not None for lane in lanes.values()):
+        return {}
+    outgoing: dict[str, float] = {city: 0.0 for city in names}
+    incoming: dict[str, float] = {city: 0.0 for city in names}
+    for (origin, dest), lane in lanes.items():
+        if origin in outgoing and dest in incoming and lane.weight > 0:
+            outgoing[origin] += lane.weight
+            incoming[dest] += lane.weight
+    chance = {
+        city: 1.0 if incoming[city] <= 0 else min(1.0, outgoing[city] / incoming[city]) for city in names
+    }
+    loads: dict[str, list[tuple[float, str, float]]] = {}
+    for city in names:
+        rows = [
+            (lane.weight, dest, float(lane.rate) - lane.loaded_cost)
+            for (origin, dest), lane in lanes.items()
+            if origin == city and dest in outgoing and lane.rate is not None
+        ]
+        if rows and not any(weight > 0 for weight, _dest, _profit in rows):
+            rows = [(1.0, dest, profit) for _weight, dest, profit in rows]
+        loads[city] = [row for row in rows if row[0] > 0]
+    values = {city: 0.0 for city in names}
+    for _ in range(max(1, rounds)):
+        fresh: dict[str, float] = {}
+        for city in names:
+            moves = [
+                -lane.empty_cost + horizon * values[dest]
+                for (origin, dest), lane in lanes.items()
+                if origin == city and dest in values
+            ]
+            # Ехать некуда — машина остаётся на месте: ни дохода, ни расхода.
+            away = max(moves) if moves else 0.0
+            rows = loads[city]
+            if not rows:
+                fresh[city] = away
+                continue
+            total = sum(weight for weight, _dest, _profit in rows)
+            loaded = sum(weight * max(profit + horizon * values[dest], away) for weight, dest, profit in rows) / total
+            fresh[city] = chance[city] * loaded + (1 - chance[city]) * away
+        values = fresh
+    return {city: rubles(values[city]) for city in names if loads[city]}
 
 
-def exit_surcharge_rub(outlook: ExitOutlook | None, share_pct: float) -> int:
-    """Надбавка за выезд: доля убытка выезда из города выгрузки, целые рубли.
+def position_shift(start_value: int | None, dest_value: int | None, share_pct: float) -> int:
+    """Поправка плеча на ценность города: доля разницы «город выгрузки − город, где машина стоит».
 
-    Убыток выезда — на сколько средняя ставка ATI из города ниже себестоимости ТК.
-    Выезд окупается, оценить его нечем или доля не больше нуля — надбавки нет.
+    Плюс — рейс ведёт в город лучше нынешнего, и ставка может быть ниже; минус — в город хуже,
+    и ставка должна быть выше. Оценки нет хотя бы у одного города или доля не больше нуля — 0.
     """
-    if outlook is None or share_pct <= 0 or not outlook.below_cost:
+    if start_value is None or dest_value is None or share_pct <= 0:
         return 0
-    return rubles(-outlook.profit_rub * share_pct / 100)
+    return rubles((dest_value - start_value) * share_pct / 100)
 
 
 def minimum_rate(cost: float, margin: float) -> int:

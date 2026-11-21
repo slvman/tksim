@@ -15,7 +15,7 @@ from typing import Any
 from tksim.agents.carrier import CarrierAgent
 from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_scheme
 from tksim.agents.forwarder import ForwarderAgent
-from tksim.agents.rules import ExitOutlook, deadline_seconds, exit_outlook
+from tksim.agents.rules import PositionLane, deadline_seconds, position_values
 from tksim.algorithm import Algorithm
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
@@ -124,10 +124,10 @@ class WorldSim:
         self._schedule_stamp: tuple[object, ...] | None = None
         # Живые ставки опросов. Круг читает их пачкой; номер растёт при смене опроса.
         self._offer_epoch = 0
-        # Направления выезда из города: (город, вес потока грузов, средняя ATI). За прогон не меняются.
-        self._exit_lanes: dict[str, tuple[tuple[str, int, float], ...]] = {}
-        # Оценка выезда по ТК, городу и её ₽/км: порог ставки читает её на каждой машине.
-        self._exit_outlooks: dict[tuple[str, str, float], ExitOutlook | None] = {}
+        # Направления между городами: (вес потока грузов, средняя ATI или None). За прогон не меняются.
+        self._position_lanes: dict[tuple[str, str], tuple[int, float | None]] | None = None
+        # Ценность городов по ТК и её ₽/км гружёного и порожнего: порог ставки читает её на каждой машине.
+        self._position_cache: dict[tuple[str, float, float], dict[str, int]] = {}
         # Утро ещё не кончилось: постоянные расходы этого дня спишутся в его конце.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -711,6 +711,11 @@ class WorldSim:
                 offer_id=item.offer_id,
                 pair_cargo_id=item.pair_cargo_id,
             )
+        # Поправки за положение машины — у всех рейсов этой брони из одного расчёта: те же
+        # ценности городов и то же число схемы. В деньги сделки они не входят.
+        for item in bookings:
+            deal = self.deals[item.plan.cargo_id]
+            deal.position_rub = self.carrier._leg_shift(deal.carrier_id, item.plan)
         for item in bookings:
             if item.kind == "own_fleet":
                 self.forwarder._release_others(item.plan.cargo_id, keep=None)
@@ -1100,46 +1105,58 @@ class WorldSim:
             return None
         return loaded + empty
 
-    def _exit_outlook(self, carrier_id: str, city: str) -> ExitOutlook | None:
-        """По какой ставке и с каким доходом машина этой ТК уедет из города, по средним ставкам ATI.
+    def _position_values(self, carrier_id: str) -> dict[str, int]:
+        """Ценность каждого города для этой ТК: ожидаемая прибыль машины, которая в нём освободилась.
 
-        Направления — из этого города в остальные города сценария. Ставка направления — средняя ATI,
-        себестоимость — гружёные ₽/км этой ТК × километры сценария: машина уже стоит в городе,
-        порожнего подгона нет. Вес направления — число грузов по месячной статистике, той же,
-        по которой генератор выбирает направление груза. Направление без средней ATI в оценку
-        не входит. None — оценить нечем: средних из города нет или у компании нет ₽/км.
+        Считается по средним ставкам ATI между городами сценария, по числу грузов на направлении
+        (месячная статистика, та же, по которой генератор выбирает направление груза) и по ₽/км
+        этой ТК — гружёному и порожнему. За прогон меняется, только если у ТК сменили ₽/км.
+        Города, из которого нет ни одной средней ATI, в ответе нет: оценить его нечем.
+        У компании без ₽/км ответа нет.
         """
-        per_km = self._company(carrier_id).cost_rub_per_km
-        if per_km is None:
-            return None
-        key = (carrier_id, city, float(per_km))
-        if key in self._exit_outlooks:
-            return self._exit_outlooks[key]
-        lanes = self._exit_lanes.get(city)
-        if lanes is None:
-            scenario = self.engine.scenario
-            origin = scenario.city(city)
-            found: list[tuple[str, int, float]] = []
-            for dest in scenario.cities:
-                if dest.sim_code == city:
-                    continue
-                average = self.provider.quote(
-                    from_city_id=origin.city_id,
-                    to_city_id=dest.city_id,
-                    body_type="tent",
-                    weight_t=scenario.cargo.weight_t,
-                ).usable_average()
-                if average is None:
-                    continue
-                found.append((dest.sim_code, self.generator.directions.weight(city, dest.sim_code), float(average)))
-            lanes = tuple(found)
-            self._exit_lanes[city] = lanes
+        company = self._company(carrier_id)
+        per_km = company.cost_rub_per_km
+        empty_per_km = company.empty_cost_rub_per_km
+        if per_km is None or empty_per_km is None:
+            return {}
+        key = (carrier_id, float(per_km), float(empty_per_km))
+        cached = self._position_cache.get(key)
+        if cached is not None:
+            return cached
         scenario = self.engine.scenario
-        outlook = exit_outlook(
-            [(float(weight), average, float(rubles(per_km * scenario.lane(city, dest).km))) for dest, weight, average in lanes]
-        )
-        self._exit_outlooks[key] = outlook
-        return outlook
+        if self._position_lanes is None:
+            found: dict[tuple[str, str], tuple[int, float | None]] = {}
+            for origin in scenario.cities:
+                for dest in scenario.cities:
+                    if origin.sim_code == dest.sim_code:
+                        continue
+                    average = self.provider.quote(
+                        from_city_id=origin.city_id,
+                        to_city_id=dest.city_id,
+                        body_type="tent",
+                        weight_t=scenario.cargo.weight_t,
+                    ).usable_average()
+                    found[(origin.sim_code, dest.sim_code)] = (
+                        self.generator.directions.weight(origin.sim_code, dest.sim_code),
+                        None if average is None else float(average),
+                    )
+            self._position_lanes = found
+        lanes = {
+            (origin, dest): PositionLane(
+                weight=float(weight),
+                rate=average,
+                loaded_cost=float(rubles(per_km * scenario.lane(origin, dest).km)),
+                empty_cost=float(rubles(empty_per_km * scenario.lane(origin, dest).km)),
+            )
+            for (origin, dest), (weight, average) in self._position_lanes.items()
+        }
+        values = position_values([city.sim_code for city in scenario.cities], lanes)
+        self._position_cache[key] = values
+        return values
+
+    def _position_value(self, carrier_id: str, city: str) -> int | None:
+        """Ценность города для этой ТК в рублях. None — оценить нечем."""
+        return self._position_values(carrier_id).get(city)
 
     def _empty_km(self, origin: str, dest: str) -> int:
         if origin == dest:

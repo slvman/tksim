@@ -300,10 +300,13 @@ def test_deadhead_on_the_first_leg_can_satisfy_the_lift(engine: WorldEngine) -> 
     до 1 000 ₽, прибыль второго 2 000 ₽ — прибавка есть, общая маржа выше 5 %.
     """
     sim = WorldSim(engine, GapRateProvider(), seed=3)
-    assert sim.carrier._either_order_allowed(12_000, 10_000, 12_000, 10_000, threshold=5)
+    now = engine.clock.now
+    cargo = _cargo(now)
+    back = _back(now)
+    assert sim.carrier._either_order_allowed("ТК1", cargo, 12_000, 10_000, back, 12_000, 10_000, threshold=5)
     assert not round_pair_allowed(12_000, 12_000, 10_000, 10_000, threshold_pct=5, lift_pct=200)
     assert round_pair_allowed(12_000, 12_000, 11_000, 10_000, threshold_pct=5, lift_pct=200)
-    assert not sim.carrier._either_order_allowed(1_000, 10_000, 1_000, 10_000, threshold=5)
+    assert not sim.carrier._either_order_allowed("ТК1", cargo, 1_000, 10_000, back, 1_000, 10_000, threshold=5)
 
 
 def test_outbound_counter_can_sit_below_its_cost(engine: WorldEngine) -> None:

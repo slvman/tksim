@@ -465,6 +465,22 @@ def test_card_merges_requests_with_replies():
     assert silent[0]["card_title"] == "Эксп1 → ТК1: запрос цены — без ответа"
     assert silent[1]["card_title"] == "Эксп1 → ТК1: Моя ставка 80 000 ₽."
 
+    # ТК успела спросить про этот же груз как плечо круга другого груза: ставка на запрос
+    # приходит следом и склеивается с запросом, вопрос и ответ на него остаются своими строками.
+    asked = _merge_replies(
+        [
+            _message(0, "Эксп1", "ТК1", "ask_price", "Запрос цены.", "c1"),
+            _message(1, "ТК1", "Эксп1", "round_ask", "Ещё в силе? Какая ставка?", "c1"),
+            _message(2, "ТК1", "Эксп1", "quote", "Готов от 78 162 ₽.", "c1"),
+            _message(3, "Эксп1", "ТК1", "round_answer", "В силе, ставка 57 279 ₽.", "c1"),
+        ]
+    )
+    assert [row["card_title"] for row in asked] == [
+        "Эксп1 → ТК1: запрос цены — готов от 78 162 ₽",
+        "ТК1 → Эксп1: Ещё в силе? Какая ставка?",
+        "Эксп1 → ТК1: В силе, ставка 57 279 ₽.",
+    ]
+
 
 def test_card_api_merges_price_requests(tmp_path):
     app = create_app(db_path=tmp_path / "merge.sqlite", seed=4, autostart=False)

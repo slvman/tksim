@@ -540,7 +540,8 @@ def test_week_books_only_after_carriage_confirm_and_keeps_invariants(scenario: S
         assert kinds[-3:] == ["propose_deal", "deal_confirm", "scheduled"]
         assert rows[-2].sim_at <= deal.created_at
         if not deal.pair_cargo_id:
-            assert kinds[-4:] == ["ready", "propose_deal", "deal_confirm", "scheduled"]
+            # Одним рейсом сделку может предложить и сама ТК — после ответа на её вопрос о ставке.
+            assert kinds[-4] in {"ready", "round_answer"}
     states = {offer.state for offer in sim.offers.values()}
     assert states <= {"sent", "declined", "released", "confirmed"} | LIVE_STATES
     for company in scenario.companies:

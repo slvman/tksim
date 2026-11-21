@@ -203,6 +203,10 @@ class LiveSession:
         self._edit_hold = False
         self._edit_holds: set[str] = set()
         self._edit_sequences: dict[str, int] = {}
+        # Файл схем прежней версии при чтении сменил стратегию ТК: это видно в журнале прогона,
+        # пока схему не сохранили уже в нынешней версии.
+        for note in load_store(self.algorithm_path).notes:
+            self._append("clock", [], note, {"scheme_upgrade": True})
         self.pulse.reset()
         self._remember()
 
@@ -984,6 +988,11 @@ class LiveSession:
             detail["pair_cargo_id"] = deal.pair_cargo_id
             if deal.pair_deal_id:
                 detail["pair_deal_id"] = deal.pair_deal_id
+        if deal.position_rub:
+            # Оценка, а не деньги: в ставку и прибыль сделки поправка не входит.
+            money = price if deal.kind == "own_fleet" or deal.carrier_rate_rub is None else rubles(deal.carrier_rate_rub)
+            detail["position_rub"] = deal.position_rub
+            detail["decision_rub"] = money + deal.position_rub
         if deal.kind == "own_fleet":
             detail.update(carrier_id=deal.carrier_id, truck_id=deal.truck_id, customer_price_rub=price)
             return (

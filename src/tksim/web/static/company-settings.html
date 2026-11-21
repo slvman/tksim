@@ -250,11 +250,11 @@
             <div class="set-card-body">
               <div class="field">
                 <div class="field-text">
-                  <label class="field-label" for="tune-exit-loss-share-pct">Надбавка за выезд</label>
-                  <p class="field-hint">Доля убытка выезда из города выгрузки, которую ТК добавляет к порогу и ставке прямого рейса туда. Убыток выезда — на сколько средняя ставка ATI из города ниже себестоимости ТК. Следующий рейс за таким рейсом может быть ниже своей себестоимости на эту надбавку, если сам ведёт в город, откуда выезд окупается. 0 — надбавки нет, и обратное плечо снова покрывает свою себестоимость.</p>
+                  <label class="field-label" for="tune-position-value-share-pct">Учёт ценности города</label>
+                  <p class="field-hint">Доля разницы ценности городов, которую ТК закладывает в порог и ставку плеча. Ценность города — сколько в среднем заработает машина, которая в нём освободилась: по средним ставкам ATI, числу грузов на направлениях и ₽/км ТК. Поправка плеча = доля × (ценность города выгрузки − ценность города, где машина стоит). Рейс в город хуже нынешнего дорожает на поправку, рейс в город лучше — дешевеет, и обратное плечо из тупика может быть ниже своей себестоимости. 0 — поправки нет: порог считается только от себестоимости.</p>
                 </div>
                 <div class="field-control">
-                  <span class="unit-input"><input id="tune-exit-loss-share-pct" name="tune-exit-loss-share-pct" type="number" min="0" step="any" data-key="exit_loss_share_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
+                  <span class="unit-input"><input id="tune-position-value-share-pct" name="tune-position-value-share-pct" type="number" min="0" step="any" data-key="position_value_share_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
                 </div>
               </div>
             </div>
