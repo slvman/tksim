@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from tksim.cargo.model import Cargo
 from tksim.labels import labels_payload
@@ -108,7 +108,7 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
             row = open_by_city.setdefault(cargo.origin, {})
             row[owner] = row.get(owner, 0) + 1
     rates = rates_status(sim.provider)
-    ati: dict[tuple[int, int, str, float], float | None] = {}
+    ati: dict[tuple[int, int, str, float], _AtiLane] = {}
     trip_rows = _trip_rows(sim, now)
     stats = build_stats(sim, now)
     return {
@@ -163,6 +163,44 @@ def build_snapshot(sim: WorldSim, *, pulse: DialogPulse | None = None) -> dict[s
     }
 
 
+class _AtiLane(NamedTuple):
+    average: float | None
+    min_rub: int | None
+    max_rub: int | None
+
+
+def _ati_lane(
+    sim: WorldSim,
+    origin: str,
+    dest: str,
+    *,
+    body_type: str,
+    weight_t: float,
+    cache: dict[tuple[int, int, str, float], _AtiLane],
+) -> _AtiLane:
+    """Средняя, мин и макс ATI одной пары из того же ответа провайдера.
+
+    Мин и макс — нижняя и верхняя цена за км × расстояние снимка.
+    Нет годной средней или нет границы — None, без подстановки.
+    """
+    try:
+        from_city_id = sim.engine.scenario.city(origin).city_id
+        to_city_id = sim.engine.scenario.city(dest).city_id
+    except KeyError:
+        return _AtiLane(None, None, None)
+    key = (from_city_id, to_city_id, body_type, weight_t)
+    if key not in cache:
+        quote = sim.provider.quote(
+            from_city_id=from_city_id,
+            to_city_id=to_city_id,
+            body_type=body_type,
+            weight_t=weight_t,
+        )
+        low, high = quote.bounds_rub()
+        cache[key] = _AtiLane(quote.usable_average(), low, high)
+    return cache[key]
+
+
 def _ati_average(
     sim: WorldSim,
     origin: str,
@@ -170,23 +208,10 @@ def _ati_average(
     *,
     body_type: str,
     weight_t: float,
-    cache: dict[tuple[int, int, str, float], float | None],
+    cache: dict[tuple[int, int, str, float], _AtiLane],
 ) -> float | None:
     """Средняя ATI направленной пары из провайдера (снимок или демо-фикстура). Нет числа — None, без выдумки."""
-    try:
-        from_city_id = sim.engine.scenario.city(origin).city_id
-        to_city_id = sim.engine.scenario.city(dest).city_id
-    except KeyError:
-        return None
-    key = (from_city_id, to_city_id, body_type, weight_t)
-    if key not in cache:
-        cache[key] = sim.provider.quote(
-            from_city_id=from_city_id,
-            to_city_id=to_city_id,
-            body_type=body_type,
-            weight_t=weight_t,
-        ).usable_average()
-    return cache[key]
+    return _ati_lane(sim, origin, dest, body_type=body_type, weight_t=weight_t, cache=cache).average
 
 
 def _vs_avg(price: float | None, mean: float | None) -> float | None:
@@ -218,7 +243,7 @@ def _average(averages: dict[tuple[str, str], tuple[float, int]], origin: str, de
 def _cargo_row(
     sim: WorldSim,
     cargo: Cargo,
-    cache: dict[tuple[int, int, str, float], float | None],
+    cache: dict[tuple[int, int, str, float], _AtiLane],
 ) -> dict[str, Any]:
     mean = _ati_average(
         sim,
@@ -252,7 +277,7 @@ def _cargo_row(
 def _freight(
     sim: WorldSim,
     trip_rows: list[dict[str, Any]],
-    cache: dict[tuple[int, int, str, float], float | None],
+    cache: dict[tuple[int, int, str, float], _AtiLane],
     fleet: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Сводка вкладок «Грузы» и «Рейсы»: доли направлений этого прогона и три списка рейсов."""
@@ -272,7 +297,7 @@ def _freight(
         count = counts[(origin, dest)]
         weight = directions.weight(origin, dest)
         run_mean, samples = _average(averages, origin, dest)
-        ati_mean = _ati_average(
+        lane = _ati_lane(
             sim,
             origin,
             dest,
@@ -290,7 +315,9 @@ def _freight(
                 "weight_pct": None if total_weight == 0 else 100.0 * weight / total_weight,
                 "avg_rub": run_mean,
                 "samples": samples,
-                "ati_avg_rub": ati_mean,
+                "ati_avg_rub": lane.average,
+                "ati_min_rub": lane.min_rub,
+                "ati_max_rub": lane.max_rub,
             }
         )
     direction_rows.sort(key=lambda row: (-row["count"], -row["weight"], row["origin"], row["dest"]))

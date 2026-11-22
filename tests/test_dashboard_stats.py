@@ -569,6 +569,16 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     ):
         assert f'id="{slot}"' in page
     assert ">Распределение маржи<" in page and ">Прибыль ТК на прямом грузе<" in page
+    assert "10 самых частых" not in page
+    assert "Все направления прогона" in page
+    assert "черта — её мин и макс" in page
+    assert "function atiAverageText(" in stats_js.text
+    assert "function directionsViewPx(" in stats_js.text
+    assert "ati_min_rub" in stats_js.text and "ati_max_rub" in stats_js.text
+    assert "rows.slice(0, 10)" not in stats_js.text
+    assert 'dirsNode.style.maxHeight = `${directionsViewPx()}px`' in stats_js.text
+    css = client.get("/static/app.css").text
+    assert "#rep-dirs" in css and "overflow-y: auto" in css
     assert "процент к ставке заказчика" in page
     assert "Доли прибыли на рейсе" in page
     assert "Не маржа к цене и не маржа к себестоимости." in page
@@ -654,6 +664,67 @@ def test_chart_number_format(tmp_path: Path) -> None:
     assert payload["steps"] == [100000, 10, 1]
     assert payload["days"] == ["день", "дня", "дней", "день"]
     assert payload["label"] == "02.11"
+
+
+DIRECTIONS_RUN = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const pick = (name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}\\n`))[0];
+function cityName(code) { return code; }
+const CH = { panel: "#111", muted: "#888", grid: "#222", slate: "#999", blue: "#06c", red: "#c33" };
+eval(["esc", "absNum", "rubText", "pctText", "signedPct", "kRub", "f1", "niceStep", "directionFrame", "directionsViewPx", "atiAverageText", "directionsSvg"].map(pick).join("\n"));
+const rows = Array.from({ length: 11 }, (_, i) => ({
+  origin: `o${i}`,
+  dest: `d${i}`,
+  count: 11 - i,
+  share_pct: 1,
+  weight_pct: 1,
+  avg_rub: 50000,
+  samples: 2,
+  ati_avg_rub: 60000,
+  ati_min_rub: 40000,
+  ati_max_rub: 80000,
+}));
+rows[0].ati_min_rub = 10000;
+rows[0].ati_max_rub = 500000;
+rows[1].ati_min_rub = null;
+rows[1].ati_max_rub = null;
+rows[2].ati_avg_rub = null;
+rows[2].ati_min_rub = null;
+rows[2].ati_max_rub = null;
+rows[3].ati_min_rub = null;
+const svg = directionsSvg(640, rows);
+const band = svg.match(/<g class="ati-band"><line x1="([\d.]+)" x2="([\d.]+)"/);
+console.log(JSON.stringify({
+  height: Number(svg.match(/height="(\d+)"/)[1]),
+  view: directionsViewPx(),
+  names: rows.every((row) => svg.includes(`${row.origin} → ${row.dest}`)),
+  bands: (svg.match(/class="ati-band"/g) || []).length,
+  x2: band ? Number(band[2]) : null,
+  texts: rows.slice(0, 4).map(atiAverageText),
+}));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен node")
+def test_direction_chart_shows_every_lane_and_ati_bounds(tmp_path: Path) -> None:
+    """Все направления, не десятка. Мин и макс — рядом со средней, шкала их вмещает."""
+    script = tmp_path / "directions.js"
+    script.write_text(DIRECTIONS_RUN, encoding="utf-8")
+    out = subprocess.run(["node", str(script), str(STATIC / "stats.js")], check=True, capture_output=True, text=True)
+    payload = json.loads(out.stdout)
+    nb = " "
+    assert payload["view"] == 288
+    assert payload["height"] == 314
+    assert payload["names"] is True
+    assert payload["bands"] == 8
+    assert payload["x2"] is not None and payload["x2"] <= 544
+    assert payload["texts"][0] == f"средняя ATI 60{nb}000{nb}₽ (10{nb}000–500{nb}000)"
+    assert payload["texts"][1] == f"средняя ATI 60{nb}000{nb}₽"
+    assert payload["texts"][2] == "средняя ATI нет данных ATI"
+    assert payload["texts"][3] == f"средняя ATI 60{nb}000{nb}₽"
+    assert "(" not in payload["texts"][1]
+    assert "(" not in payload["texts"][3]
 
 
 DIALOGS_RUN = r"""

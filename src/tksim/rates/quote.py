@@ -44,6 +44,18 @@ class RateQuote:
             return None
         return self.average_rub
 
+    def bounds_rub(self) -> tuple[int | None, int | None]:
+        """Мин и макс направления в рублях: нижняя и верхняя цена за км × расстояние снимка.
+
+        То же округление, что у средней в рублях. Нет годной средней, расстояния,
+        нижней или верхней цены — эта граница None. Среднюю на место границы не подставляем.
+        """
+        if self.usable_average() is None or self.distance_km is None or self.distance_km <= 0:
+            return None, None
+        low = None if self.bottom_rub_per_km is None else rubles(self.bottom_rub_per_km * self.distance_km)
+        high = None if self.upper_rub_per_km is None else rubles(self.upper_rub_per_km * self.distance_km)
+        return low, high
+
 
 def gap_quote(
     *,

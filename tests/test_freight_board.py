@@ -27,7 +27,7 @@ def _sim(engine: WorldEngine, provider=None) -> WorldSim:
     return WorldSim(engine, provider or FixtureRateProvider.from_path(FIXTURE), seed=7)
 
 
-def _ati_avg(sim: WorldSim, origin: str, dest: str) -> float | None:
+def _ati_quote(sim: WorldSim, origin: str, dest: str):
     origin_city = sim.engine.scenario.city(origin)
     dest_city = sim.engine.scenario.city(dest)
     return sim.provider.quote(
@@ -35,7 +35,11 @@ def _ati_avg(sim: WorldSim, origin: str, dest: str) -> float | None:
         to_city_id=dest_city.city_id,
         body_type="tent",
         weight_t=20.0,
-    ).usable_average()
+    )
+
+
+def _ati_avg(sim: WorldSim, origin: str, dest: str) -> float | None:
+    return _ati_quote(sim, origin, dest).usable_average()
 
 
 def _cargo(now, **overrides) -> Cargo:
@@ -187,6 +191,8 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     assert msk_kzn == 60_680
     assert kazan["ati_avg_rub"] == msk_kzn
     assert kazan["ati_avg_rub"] != kazan["avg_rub"]
+    assert (kazan["ati_min_rub"], kazan["ati_max_rub"]) == _ati_quote(sim, "msk", "kzn").bounds_rub()
+    assert (kazan["ati_min_rub"], kazan["ati_max_rub"]) == (53_300, 97_580)
     assert kazan["weight"] == sim.generator.directions.weight("msk", "kzn")
     assert kazan["weight"] > 0
     total_weight = sum(sim.generator.directions.weights)
@@ -197,6 +203,11 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     assert by_pair[("msk", "yar")]["avg_rub"] is None
     assert by_pair[("msk", "yar")]["ati_avg_rub"] == msk_yar
     assert by_pair[("msk", "yar")]["ati_avg_rub"] is not None
+    assert (by_pair[("msk", "yar")]["ati_min_rub"], by_pair[("msk", "yar")]["ati_max_rub"]) == _ati_quote(
+        sim, "msk", "yar"
+    ).bounds_rub()
+    assert by_pair[("yar", "msk")]["ati_min_rub"] is not None
+    assert by_pair[("yar", "msk")]["ati_max_rub"] is not None
 
     live = freight["live"]
     assert [row["id"] for row in live] == ["C-NEW", "C-GAP", "C-OLD", "C-ONE"]
@@ -223,6 +234,8 @@ def test_direction_ati_average_is_none_when_provider_has_no_quote(engine: WorldE
     row = build_snapshot(sim, pulse=None)["freight"]["directions"][0]
     assert (row["origin"], row["dest"]) == ("msk", "kzn")
     assert row["ati_avg_rub"] is None
+    assert row["ati_min_rub"] is None
+    assert row["ati_max_rub"] is None
     assert row["avg_rub"] == 10_000
     assert row["samples"] == 1
 
@@ -237,6 +250,8 @@ def test_vs_avg_is_empty_when_ati_has_no_lane(engine: WorldEngine) -> None:
     assert row["avg_rub"] is None
     assert row["vs_avg_pct"] is None
     assert freight["directions"][0]["ati_avg_rub"] is None
+    assert freight["directions"][0]["ati_min_rub"] is None
+    assert freight["directions"][0]["ati_max_rub"] is None
     assert freight["directions"][0]["avg_rub"] == 30_000
 
 
