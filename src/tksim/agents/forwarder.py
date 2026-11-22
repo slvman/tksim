@@ -661,6 +661,10 @@ class ForwarderAgent:
                 float(offer_rate(cargo.price_rub or 0, negotiation.margin_pct)),
             )
             basis = negotiation.pending_basis.pop(carrier_id, "margin")
+            # Очередь раунда тоже не повторяет сумму, которую только что назвал ответ «в силе».
+            if self._same_rate_just_named(negotiation, carrier_id, int(rate), cargo.cargo_id):
+                negotiation.awaiting_counter.discard(carrier_id)
+                continue
             previous_id = negotiation.offered.get(carrier_id)
             previous = None if previous_id is None else self.world.offers.get(previous_id)
             self._send_offer(forwarder_id, carrier_id, cargo, negotiation, rate, basis=basis)
@@ -701,10 +705,11 @@ class ForwarderAgent:
         Если ставка ТК строго больше текущей ставки экспедитора более чем на ``over_pct`` (число блока
         схемы, по умолчанию ``CARRIER_ASK_OVER_PCT``), свою цену не называем: диалог закрывается.
         Встречная остаётся в ``counters`` — когда потолок дорастёт, уйдёт точный ``offer`` по ней.
-        Повтор с тем же числом не уходит, только если предыдущее сообщение — ответ «в силе»
-        на поиск продолжения (``next:``) или обратный груз (``return:``): сделку по нему
-        предлагает ТК. Опрос ставки для круга (``rate:``) и освежение перед сделкой число
-        только запоминают, принятие встречной — этот ``offer``.
+        Повтор с тем же числом не уходит, только если предыдущее сообщение диалога — ответ
+        «в силе» на поиск продолжения (``next:``) или обратный груз (``return:``): сделку
+        по нему предлагает ТК. Раунд мог уже снять предложение этой ТК — смотрим диалог,
+        не текущий ``offered``. Опрос ставки для круга (``rate:``) и освежение перед сделкой
+        число только запоминают, принятие встречной — этот ``offer``.
         ``collect_min`` — окно сбора ответов из блока схемы; None — из настроек компании.
         """
         policy = self.world._company(forwarder_id).policy
@@ -727,8 +732,8 @@ class ForwarderAgent:
                     continue
             # _counters уже оставил только доступные встречные: прежняя ставка
             # отклонённого предложения больше не ограничивает точное принятие.
-            # Ответ «в силе, ставка X» только что назвал X: «Моя ставка X» — повтор.
-            if self._same_rate_just_named(negotiation, carrier_id, rate):
+            # Ответ «в силе, ставка X» только что назвал X: «Моя ставка» и «Новая ставка» — повтор.
+            if self._same_rate_just_named(negotiation, carrier_id, rate, cargo.cargo_id):
                 continue
             batch.append((carrier_id, rate))
             exact.add(carrier_id)
@@ -751,7 +756,7 @@ class ForwarderAgent:
             ):
                 self._close_high_ask_dialog(offer)
                 continue
-            if self._same_rate_just_named(negotiation, carrier_id, ceiling):
+            if self._same_rate_just_named(negotiation, carrier_id, ceiling, cargo.cargo_id):
                 continue
             batch.append((carrier_id, ceiling))
         if not batch or not self.world._dialogs_allowed():
@@ -776,20 +781,20 @@ class ForwarderAgent:
             return False
         return True
 
-    def _same_rate_just_named(self, negotiation: Negotiation, carrier_id: str, rate: int) -> bool:
-        """Ответ «в силе» назвал эту ставку, и сделку по этому ответу предлагает ТК.
+    def _same_rate_just_named(self, negotiation: Negotiation, carrier_id: str, rate: int, cargo_id: str) -> bool:
+        """Предыдущее сообщение диалога назвало эту ставку, и сделку по ответу предлагает ТК.
 
         Так у поиска продолжения (``next:``) и обратного груза (``return:``): следом
-        «Моя ставка» с тем же числом — повтор. Опрос ставки для круга (``rate:``) и
-        освежение перед сделкой сделку по грузу не открывают. Там опрос и есть принятие
-        встречной: если первое плечо уже недоступно, без него сделку некому начать.
+        «Моя ставка» или «Новая ставка» с тем же числом — повтор. Раунд мог уже снять
+        предложение этой ТК, поэтому диалог ищется по экспедитору, ТК и грузу, а не по
+        текущему ``offered``. Опрос ставки для круга (``rate:``) и освежение перед сделкой
+        сделку по грузу не открывают. Там опрос и есть принятие встречной: если первое
+        плечо уже недоступно, без него сделку некому начать.
         """
-        offer_id = negotiation.offered.get(carrier_id)
-        offer = None if offer_id is None else self.world.offers.get(offer_id)
-        conversation_id = None if offer is None else offer.conversation_id
-        if not conversation_id:
+        conversation = self.world.bus.find(negotiation.forwarder_id, carrier_id, cargo_id)
+        if conversation is None:
             return False
-        messages = self.world.bus.messages_in(conversation_id)
+        messages = self.world.bus.messages_in(conversation.conversation_id)
         if not messages:
             return False
         last = messages[-1]
