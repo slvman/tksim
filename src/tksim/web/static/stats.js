@@ -611,6 +611,151 @@ function mskMidnight(ms) {
   return Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()) - MSK_MS;
 }
 
+/**
+ * Шкала «Парка» относительно прежней линейной: рабочий час ×2, нерабочий ×1/5.
+ * Окно по-прежнему заполняет ось, поэтому на целом дне час получается примерно
+ * ×2,1 и ×0,21, а рабочий час ровно в 10 раз шире нерабочего. Данные рейсов не меняются.
+ */
+const FLEET_DAY_WEIGHT = 2;
+const FLEET_NIGHT_WEIGHT = 1 / 5;
+
+function mskSodMs(ms) {
+  return ((ms + MSK_MS) % DAY_MS + DAY_MS) % DAY_MS;
+}
+
+function fleetIsWork(ms, startMs, endMs) {
+  if (startMs >= endMs) return true;
+  const sod = mskSodMs(ms);
+  return sod >= startMs && sod < endMs;
+}
+
+function fleetClock(sec) {
+  const hour = Math.floor(sec / 3600) % 24;
+  const minute = Math.floor((sec % 3600) / 60);
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+function fleetHourShort(sec) {
+  if (Math.floor((sec % 3600) / 60)) return fleetClock(sec);
+  return String(Math.floor(sec / 3600) % 24).padStart(2, "0");
+}
+
+/** Кусочно-линейный X: [from, to] → [x0, x1], вес часа зависит от рабочего окна. */
+function fleetTimeScale(from, to, x0, x1, startSec, endSec) {
+  const startMs = startSec * 1000;
+  const endMs = endSec * 1000;
+  if (!(to > from) || !(x1 > x0)) return () => x0;
+  const cuts = [from, to];
+  for (let d = mskMidnight(from); d <= to; d += DAY_MS) {
+    for (const sod of [0, startMs, endMs]) {
+      const t = d + sod;
+      if (t > from && t < to) cuts.push(t);
+    }
+  }
+  cuts.sort((a, b) => a - b);
+  const points = [];
+  for (const t of cuts) {
+    if (!points.length || t !== points[points.length - 1]) points.push(t);
+  }
+  const segs = [];
+  let acc = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const weight = fleetIsWork(a, startMs, endMs) ? FLEET_DAY_WEIGHT : FLEET_NIGHT_WEIGHT;
+    const mass = ((b - a) / HOUR_MS) * weight;
+    segs.push({ a, b, mass, acc });
+    acc += mass;
+  }
+  const total = acc || 1;
+  const span = x1 - x0;
+  return (t) => {
+    if (t <= from) return x0;
+    if (t >= to) return x1;
+    let lo = 0;
+    let hi = segs.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (t >= segs[mid].b) lo = mid + 1;
+      else hi = mid;
+    }
+    const seg = segs[lo];
+    const local = ((t - seg.a) / (seg.b - seg.a)) * seg.mass;
+    return x0 + ((seg.acc + local) / total) * span;
+  };
+}
+
+/** Полосы дня и ночи, засечки часов и подписи верхней строки. Высота блока не растёт. */
+function fleetAxisPieces(from, to, x0, x1, startSec, endSec) {
+  const X = fleetTimeScale(from, to, x0, x1, startSec, endSec);
+  const startMs = startSec * 1000;
+  const endMs = endSec * 1000;
+  const open = fleetHourShort(startSec);
+  const close = fleetHourShort(endSec);
+  const pieces = [];
+  const clip = (a, b) => {
+    const lo = Math.max(a, from);
+    const hi = Math.min(b, to);
+    if (hi <= lo) return null;
+    const x = X(lo);
+    const w = X(hi) - x;
+    if (w <= 0) return null;
+    return { lo, hi, x, w };
+  };
+  for (let d = mskMidnight(from) - DAY_MS; d < to; d += DAY_MS) {
+    const workA = d + startMs;
+    const workB = d + endMs;
+    const off = clip(workB, d + DAY_MS + startMs);
+    const on = clip(workA, workB);
+    if (off) pieces.push({ kind: "off", x: off.x, w: off.w, tip: `нерабочие ${fleetClock(endSec)}–${fleetClock(startSec)}` });
+    if (!on) continue;
+    pieces.push({ kind: "on", x: on.x, w: on.w, tip: `рабочие ${fleetClock(startSec)}–${fleetClock(endSec)}` });
+    const mid = (workA + workB) / 2;
+    const dateX = mid > from && mid < to ? X(mid) : null;
+    if (dateX != null) pieces.push({ kind: "date", x: dateX, at: mid });
+    const visibleHours = (on.hi - on.lo) / HOUR_MS;
+    if (on.w / visibleHours >= 4) {
+      for (let t = workA + HOUR_MS; t < workB; t += HOUR_MS) {
+        if (t <= on.lo || t >= on.hi) continue;
+        const x = X(t);
+        if (dateX != null && Math.abs(x - dateX) < 16) continue;
+        pieces.push({ kind: "tick", x });
+      }
+    }
+    const gap = 34;
+    if (on.w >= 72 && workA >= from && workA <= to) {
+      const x = X(workA);
+      if (dateX == null || x < dateX - gap) pieces.push({ kind: "hour", x: x + 2, text: open, anchor: "start" });
+    }
+    if (on.w >= 72 && workB >= from && workB <= to) {
+      const x = X(workB);
+      if (dateX == null || x > dateX + gap) pieces.push({ kind: "hour", x: x - 2, text: close, anchor: "end" });
+    }
+  }
+  return pieces;
+}
+
+function fleetAxisSvg(pieces, top) {
+  const head = top - 4;
+  const labelY = top - 6;
+  let bands = "";
+  let marks = "";
+  for (const piece of pieces) {
+    if (piece.kind === "off") {
+      bands += `<rect class="fleet-off" x="${f1(piece.x)}" y="0" width="${f1(piece.w)}" height="${head}" fill="${CH.night}" data-tip="${esc(piece.tip)}"/>`;
+    } else if (piece.kind === "on") {
+      bands += `<rect class="fleet-on" x="${f1(piece.x)}" y="0" width="${f1(piece.w)}" height="${head}" fill="rgba(240,180,41,0.22)" data-tip="${esc(piece.tip)}"/>`;
+    } else if (piece.kind === "tick") {
+      marks += `<line class="fleet-tick" x1="${f1(piece.x)}" x2="${f1(piece.x)}" y1="${labelY + 1}" y2="${head}" stroke="${CH.muted}" stroke-opacity=".75"/>`;
+    } else if (piece.kind === "hour") {
+      marks += `<text class="fleet-hour" x="${f1(piece.x)}" y="${labelY}" text-anchor="${piece.anchor}" font-size="9" fill="${CH.muted}">${esc(piece.text)}</text>`;
+    } else if (piece.kind === "date") {
+      marks += `<text x="${f1(piece.x)}" y="${labelY}" text-anchor="middle" class="ax">${day(new Date(piece.at).toISOString())}</text>`;
+    }
+  }
+  return bands + marks;
+}
+
 function fleetTripIds() {
   const fleet = state && state.stats && state.stats.fleet;
   if (!fleet) return [];
@@ -664,9 +809,9 @@ function fleetSvg(w, fleet, now) {
   const utilRight = shareRight - shareW - colGap;
   const utilBarX = utilRight - pctW - pctGap - barW;
   const x1 = utilBarX - 8;
-  const X = (t) => x0 + ((t - from) / (to - from)) * (x1 - x0);
   const startSec = typeof dayStartSec === "number" ? dayStartSec : 8 * 3600;
   const endSec = typeof dayEndSec === "number" ? dayEndSec : 18 * 3600;
+  const X = fleetTimeScale(from, to, x0, x1, startSec, endSec);
   const colors = [...new Set(trucks.map((truck) => truck.company_id))];
   let s = `<defs>${colors
     .map(
@@ -678,9 +823,8 @@ function fleetSvg(w, fleet, now) {
     const a = Math.max(from, d + endSec * 1000);
     const b = Math.min(to, d + DAY_MS + startSec * 1000);
     if (b > a) s += `<rect x="${f1(X(a))}" y="${top - 4}" width="${f1(X(b) - X(a))}" height="${f1(h - top + 4)}" fill="${CH.night}"/>`;
-    const mid = d + ((startSec + endSec) / 2) * 1000;
-    if (mid > from && mid < to) s += `<text x="${f1(X(mid))}" y="${top - 6}" text-anchor="middle" class="ax">${day(new Date(mid).toISOString())}</text>`;
   }
+  s += fleetAxisSvg(fleetAxisPieces(from, to, x0, x1, startSec, endSec), top);
   for (const { truck, y: rowY } of rows) {
     const color = companyColor(truck.company_id);
     const hatch = `url(#fleet-h${colors.indexOf(truck.company_id)})`;
@@ -759,7 +903,7 @@ function fleetSvg(w, fleet, now) {
   s += `<line x1="${f1(xn)}" x2="${f1(xn)}" y1="${top - 4}" y2="${h}" stroke="${CH.amber}" stroke-width="2"/>`;
   const stamp = when(new Date(now).toISOString()).slice(-5);
   s += `<rect x="${f1(xn - 21)}" y="${h}" width="42" height="14" rx="3" fill="${CH.amber}"/><text x="${f1(xn)}" y="${h + 10.5}" text-anchor="middle" class="now">${stamp}</text>`;
-  return `<svg width="${w}" height="${h + 15}" viewBox="0 0 ${w} ${h + 15}" role="img" aria-label="Рейсы машин на шкале времени">${s}</svg>`;
+  return `<svg width="${w}" height="${h + 15}" viewBox="0 0 ${w} ${h + 15}" role="img" aria-label="Рейсы машин на шкале времени, рабочий час шире ночи в 10 раз">${s}</svg>`;
 }
 
 function renderFleet() {
