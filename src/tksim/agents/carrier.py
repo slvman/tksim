@@ -45,7 +45,7 @@ from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
 from tksim.sim.planner import TripPlan, idle_since, plan_trip
-from tksim.sim.types import LIVE_STATES, Board, Booking, Offer, _reply_text
+from tksim.sim.types import LIVE_STATES, Board, Booking, Offer, _money, _reply_text
 from tksim.world.engine import Binding, TruckRuntime
 
 if TYPE_CHECKING:
@@ -119,6 +119,9 @@ class _RoundInquiry:
     memory_first: bool
     # Поиск обратного груза: рейс ``new_cargo_id`` уже назначен, запомненный груз встаёт следом за ним.
     seek_return: bool = False
+    # Поиск продолжения: ставка ТК для машины из вопроса. Ставка экспедитора порог не прошла —
+    # ТК называет эту. Ноль — своей ставки у вопроса нет или она уже названа.
+    own_rate: int = 0
 
 
 @dataclass(slots=True)
@@ -219,6 +222,16 @@ class CarrierAgent:
         self._return_dialogs: dict[str, str] = {}
         # (ТК, груз рейса): вопрос не ушёл из-за занятого лимита диалогов — поиск повторится в следующий ход.
         self._return_retry: set[tuple[str, str]] = set()
+        # (ТК, груз): последняя ставка, которую ТК сама назвала экспедитору по этому грузу —
+        # в ответе на запрос цены, во встречной или в поиске продолжения.
+        self._named: dict[tuple[str, str], int] = {}
+        # Машина → когда ТК снова ищет ей продолжение, если та всё ещё без следующего рейса.
+        self._next_search: dict[str, datetime] = {}
+        # Машина в рейсе → момент, на который уже запланировано начало её поиска.
+        self._search_opens: dict[str, datetime] = {}
+        # Машина → (число законченных рейсов, грузы незаконченных): сменилось — поиск сразу.
+        self._search_seen: dict[str, tuple[object, ...]] = {}
+        self._next_seq = 0
 
     def _own_and_shared(self) -> bool:
         self._drop_dead_refreshes()
@@ -328,6 +341,7 @@ class CarrierAgent:
             changed |= self._read_inbox(company.company_id)
             changed |= self._resolve_stalls(company.company_id)
             changed |= self._seek_return_cargo(company.company_id)
+            changed |= self._seek_next(company.company_id)
         return changed
 
     def _read_inbox(self, carrier_id: str) -> bool:
@@ -885,6 +899,256 @@ class CarrierAgent:
         )
         return True
 
+    def _seek_next(self, carrier_id: str) -> bool:
+        """Ход ТК: машинам без следующего рейса ТК ищет продолжение — схема от входа «Машина остаётся без рейса».
+
+        Входа в схеме компании нет — поиска нет: его убрали намеренно. Машина ищет сразу, как только
+        освободилась или у неё сменился последний рейс, и затем через паузу блока, пока стоит без рейса.
+        Пока новые диалоги не открываются (конец дня), поиск ждёт следующего хода.
+        """
+        algorithm = self.world._company(carrier_id).flow
+        node = algorithm.entry("idle_truck")
+        for _ in range(len(algorithm.nodes) + 1):
+            if node is None or node.type == "seek_next":
+                break
+            node = algorithm.follow(node, "next") if node.block.opens is not None else None
+        if node is None or not self.world._dialogs_allowed():
+            return False
+        limit = int(cast(float, node.param("limit")))
+        pause = float(cast(float, node.param("pause"))) * 60
+        ahead = float(cast(float, node.param("ahead"))) * 3600
+        over = float(cast(float, node.param("over")))
+        step = float(cast(float, node.param("step")))
+        now = self.world.engine.clock.now
+        promised = self._promised_trucks(carrier_id)
+        sent = 0
+        for truck in self.world._company_trucks(carrier_id):
+            if truck.truck_id in promised:
+                continue
+            if not self._awaits_work(truck, ahead):
+                # До конца последнего рейса ещё далеко. Момент, с которого машине пора искать
+                # следующий, — событие прогона: иначе в тихие часы поиск начался бы только
+                # с её освобождением.
+                opens = self._search_opens_at(truck, ahead)
+                if opens is not None and self._search_opens.get(truck.truck_id) != opens:
+                    self._search_opens[truck.truck_id] = opens
+                    self.world._schedule(opens, "seek", truck.truck_id)
+                continue
+            live = sorted(binding.cargo_id for binding in truck.bindings if binding.end > now)
+            seen = (len(truck.bindings) - len(live), *live)
+            if self._search_seen.get(truck.truck_id) != seen:
+                # Машина освободилась или у неё сменился последний рейс: поиск не ждёт паузы.
+                self._search_seen[truck.truck_id] = seen
+                self._next_search.pop(truck.truck_id, None)
+            due = self._next_search.get(truck.truck_id)
+            if due is not None and now < due:
+                continue
+            due = self.world._later(now, pause)
+            self._next_search[truck.truck_id] = due
+            # Срок следующего поиска — событие прогона: иначе в тихие часы поиск ждал бы чужого события.
+            self.world._schedule(due, "seek", truck.truck_id)
+            sent += self._ask_next(carrier_id, truck, limit=limit, over_pct=over, step_pct=step)
+        return sent > 0
+
+    def _awaits_work(self, truck: TruckRuntime, ahead_seconds: float) -> bool:
+        """У машины нет рейса после нынешнего, и следующий ей уже пора искать.
+
+        Свободная машина — да. Машина в рейсе — когда до конца её последнего назначенного рейса
+        осталось не больше ``ahead_seconds`` рабочего времени и ещё один незаконченный рейс ей можно
+        назначить. Последний рейс круга считается так же, как одиночный.
+        """
+        now = self.world.engine.clock.now
+        live = [binding for binding in truck.bindings if binding.end > now]
+        if not live:
+            return True
+        if len(live) >= self.world._company(truck.company_id).policy.max_open_trips:
+            return False
+        last = max(live, key=lambda binding: binding.end)
+        return self.world._elapsed(now, last.end) <= ahead_seconds
+
+    def _search_opens_at(self, truck: TruckRuntime, ahead_seconds: float) -> datetime | None:
+        """Когда машине в рейсе пора искать следующий: за ``ahead_seconds`` рабочего времени до конца
+        её последнего назначенного рейса. None — ещё один рейс ей пока не назначить, она свободна
+        или этот момент уже наступил."""
+        now = self.world.engine.clock.now
+        live = [binding for binding in truck.bindings if binding.end > now]
+        if not live or len(live) >= self.world._company(truck.company_id).policy.max_open_trips:
+            return None
+        last = max(live, key=lambda binding: binding.end)
+        opens = self.world._earlier(last.end, ahead_seconds)
+        return opens if opens > now else None
+
+    def _ask_next(
+        self, carrier_id: str, truck: TruckRuntime, *, limit: int, over_pct: float, step_pct: float
+    ) -> int:
+        """Спросить экспедиторов о запомненных грузах, которые эта машина может взять следом.
+
+        Вопрос — «ещё в силе? какая ставка?», без своей ставки: проходит ставка экспедитора — ТК
+        берёт груз по ней. Не проходит — ТК называет свою (блок «Назвать свою ставку»): она
+        посчитана здесь же и едет с вопросом.
+
+        Груз — из любого города: порожний подгон входит в ставку. Ставка — та, что проходит порог
+        именно этой машины: себестоимость с её подгоном, её маржа и поправка на ценность города.
+        Спрашивается груз, по которому эта ставка не выше средней ATI больше чем на ``over_pct``
+        процентов и ниже той, что ТК по этому грузу уже называла, не меньше чем на ``step_pct``
+        процентов. Сначала грузы в город лучше
+        того, где машина окажется, затем — где ставка ТК ниже относительно средней ATI, затем
+        груз, который ждёт дольше. Возвращает число отправленных вопросов.
+        """
+        start = self._free_city(truck)
+        polled = {poll.partner_cargo_id for poll in self._rate_polls.values() if poll.carrier_id == carrier_id}
+        found: list[tuple[tuple[object, ...], Offer, int]] = []
+        for cargo_id, remembered in self.memory.get(carrier_id, {}).items():
+            partner = self.world.cargos.get(cargo_id)
+            if not self._cargo_free(partner, self.world.deals) or self._seen_directly(carrier_id, partner):
+                continue
+            offer = self.world.offers.get(remembered.offer_id)
+            if offer is None or offer.state in {"sent"} | LIVE_STATES:
+                continue
+            if cargo_id in polled or self._remembered_ask_open(carrier_id, cargo_id):
+                continue
+            average = self.world._lane_average(partner.origin, partner.dest)
+            if average is None or average <= 0:
+                continue
+            plan = plan_trip(self.world.engine, truck, partner)
+            if plan is None or self._blocks_own(carrier_id, plan):
+                continue
+            cost = self.world._trip_cost(partner, carrier_id, plan.deadhead_km)
+            if cost is None:
+                continue
+            margin = self._negotiated_margin(carrier_id, partner, truck)
+            # Поправка на ценность города может покрыть себестоимость с маржой целиком: тогда машине
+            # подходит любая ставка экспедитора. Такой груз спрашивается, своя ставка у вопроса — ноль.
+            rate = max(0, minimum_rate(cost, margin) - self._leg_shift(carrier_id, plan))
+            if rate > average * (1 + over_pct / 100):
+                continue
+            named = self._named.get((carrier_id, cargo_id))
+            if named is not None and (named <= 0 or rate > named * (1 - step_pct / 100)):
+                # С этой или почти такой же ставкой экспедитор уже знаком: новый вопрос ничего не меняет.
+                # Ноль — о грузе уже спрашивали без своей ставки: ниже называть нечего.
+                continue
+            better = self._leads_out(carrier_id, start, partner.dest) and start != partner.dest
+            found.append(((not better, rate / average, partner.created_at, cargo_id), offer, rate))
+        found.sort(key=lambda item: item[0])
+        now = self.world.engine.clock.now
+        live = [binding for binding in truck.bindings if binding.end > now]
+        last = max(live, key=lambda binding: binding.end).cargo_id if live else ""
+        sent = 0
+        for _key, offer, rate in found:
+            if sent >= limit:
+                break
+            self._next_seq += 1
+            round_id = f"next:{carrier_id}:{truck.truck_id}:{offer.cargo_id}:{self._next_seq}"
+            if not self._send_next_ask(carrier_id, offer, round_id, start, after=last):
+                # Диалог не открылся: занят лимит. Следующий поиск — после паузы.
+                break
+            if rate <= 0:
+                # Своей ставки нет: машине подходит любая. Вопрос повторять незачем.
+                self._named[(carrier_id, offer.cargo_id)] = 0
+            self._pending[round_id] = _RoundInquiry(
+                round_id=round_id,
+                carrier_id=carrier_id,
+                # Рейс, за которым встанет груз. У свободной машины его нет.
+                new_cargo_id=last,
+                new_rate=0.0,
+                kind="carriage",
+                customer=offer.forwarder_id,
+                offer_id=None,
+                memory_cargo_id=offer.cargo_id,
+                memory_offer_id=offer.offer_id,
+                memory_forwarder_id=offer.forwarder_id,
+                truck_id=truck.truck_id,
+                memory_first=False,
+                seek_return=True,
+                own_rate=rate,
+            )
+            sent += 1
+        return sent
+
+    def _name_own_rate(self, flow: _Initiative) -> None:
+        """Блок «Назвать свою ставку»: ставка экспедитора порог не прошла — ТК называет свою.
+
+        Только по вопросу из поиска продолжения и только один раз на вопрос. Экспедитор
+        запоминает ставку как встречную этой ТК: приемлема — отвечает ею, и ТК предлагает сделку
+        от того же входа схемы; выше потолка — сделки нет, ставка ждёт роста цены груза.
+        """
+        inquiry = flow.inquiry
+        if inquiry is None or inquiry.own_rate <= 0 or not flow.valid:
+            return
+        if flow.rate + 1e-6 >= inquiry.own_rate:
+            # Ставка экспедитора не ниже своей: сделку сорвала не цена, называть нечего.
+            return
+        cargo = self.world.cargos.get(inquiry.memory_cargo_id)
+        offer = self.world.offers.get(inquiry.memory_offer_id)
+        if offer is None or not self._cargo_free(cargo, self.world.deals):
+            return
+        if offer.state in {"sent"} | LIVE_STATES or not self.world._dialogs_allowed():
+            return
+        round_id = f"{inquiry.round_id}:own"
+        truck = self.world.engine.trucks.get(inquiry.truck_id)
+        start = "" if truck is None else self._free_city(truck)
+        opened = self._return_dialogs.pop(inquiry.round_id, None)
+        if not self._send_next_ask(
+            inquiry.carrier_id, offer, round_id, start, after=inquiry.new_cargo_id, rate=inquiry.own_rate
+        ):
+            if opened is not None:
+                self._return_dialogs[inquiry.round_id] = opened
+            return
+        if opened is not None:
+            # Диалог открыт первым вопросом: закрывать его теперь будет ответ на этот.
+            self._return_dialogs[round_id] = opened
+        self._named[(inquiry.carrier_id, inquiry.memory_cargo_id)] = inquiry.own_rate
+        self._pending[round_id] = replace(inquiry, round_id=round_id, own_rate=0)
+        flow.changed = True
+
+    def _send_next_ask(
+        self,
+        carrier_id: str,
+        offer: Offer,
+        round_id: str,
+        start: str,
+        *,
+        after: str,
+        rate: int | None = None,
+    ) -> bool:
+        """Вопрос ТК в диалог запомненного груза — в поиске продолжения для машины без рейса.
+
+        Без ставки: «Ищу груз для машины. Груз … ещё в силе? Какая ставка?». Со ставкой:
+        «Готов везти груз … за X ₽. Груз ещё в силе?» — экспедитор запоминает её как встречную
+        этой ТК и отвечает по обычным правилам.
+        """
+        reopened = not self.world._conversation_open(offer.conversation_id)
+        conversation_id = self._reopen(offer)
+        if conversation_id is None:
+            return False
+        if reopened:
+            self._return_dialogs[round_id] = conversation_id
+        envelope: dict[str, Any] = {
+            "run": self.world.engine.run_id,
+            "type": "round_ask",
+            "round_id": round_id,
+            "offer_id": offer.offer_id,
+            "cargo_id": offer.cargo_id,
+            "seek": "next",
+        }
+        if start:
+            envelope["from_city"] = start
+        if after:
+            envelope["with_cargo_id"] = after
+        if rate is None:
+            text = f"Ищу груз для машины. Груз {offer.cargo_id} ещё в силе? Какая ставка?"
+        else:
+            envelope["rate_rub"] = rate
+            text = f"Готов везти груз {offer.cargo_id} за {_money(rate)} ₽. Груз ещё в силе?"
+        self.world._post_message(
+            conversation_id=conversation_id,
+            sender=carrier_id,
+            recipient=offer.forwarder_id,
+            text=render(text, envelope),
+            envelope=envelope,
+        )
+        return True
+
     @staticmethod
     def _names_counter(algorithm: Algorithm, decline: Node, reason: str) -> bool:
         """Доходит ли решение за блоком «Отказ» до блока «Встречная „Готов от“».
@@ -908,6 +1172,7 @@ class CarrierAgent:
             return True
         self._stamp_round(offer, detail)
         offer.counter_rate_rub = int(detail["rate_rub"])
+        self._named[(offer.carrier_id, offer.cargo_id)] = int(detail["rate_rub"])
         offer.state = "quoted"
         self.world._offer_epoch += 1
         self._reply(offer, "quote", self._public_rate(detail))
@@ -2359,11 +2624,18 @@ class CarrierAgent:
                         self._propose_confirmed_solo(
                             flow.carrier_id, flow.inquiry.memory_offer_id, flow.rate, allow_released=True
                         )
-                elif kind == "propose_solo" and flow.valid and flow.status != "voiced" and flow.inquiry is not None:
-                    # Реплики сделки по кругу уже ушли — второй раз в тот же диалог ТК не предлагает.
-                    self._propose_confirmed_solo(
-                        flow.carrier_id, flow.inquiry.memory_offer_id, flow.rate, allow_released=True
-                    )
+                elif kind == "propose_solo":
+                    if flow.valid and flow.status != "voiced" and flow.inquiry is not None:
+                        # Реплики сделки по кругу уже ушли — второй раз в тот же диалог ТК не предлагает.
+                        self._propose_confirmed_solo(
+                            flow.carrier_id, flow.inquiry.memory_offer_id, flow.rate, allow_released=True
+                        )
+                    # Сделка не вышла — решение идёт дальше: в поиске продолжения ТК называет свою ставку.
+                    node = algorithm.follow(node, "next")
+                    if node is not None:
+                        continue
+                elif kind == "name_rate":
+                    self._name_own_rate(flow)
                 return True
         return False
 
@@ -3427,6 +3699,7 @@ class CarrierAgent:
             detail = self._min_rate_detail(offer.carrier_id, cargo) if cargo is not None else None
             if detail is not None:
                 offer.counter_rate_rub = int(detail["rate_rub"])
+                self._named[(offer.carrier_id, offer.cargo_id)] = int(detail["rate_rub"])
                 fields.update(detail)
         self._reply(offer, "decline", fields)
         if offer.conversation_id:
