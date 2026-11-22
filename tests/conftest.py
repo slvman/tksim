@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tksim.algorithm import default_document
+from tksim.algorithm import DEFAULT_ALGORITHM, Algorithm, default_document
 from tksim.scenario import Scenario, load_scenario
 from tksim.world.engine import WorldEngine
 
@@ -60,13 +60,33 @@ LOGIC_RUB_PER_KM = 10_000 / 830
 LOGIC_EMPTY_RUB_PER_KM = 0.8 * LOGIC_RUB_PER_KM
 
 
+def logic_flow(flow: Algorithm) -> Algorithm:
+    """Схема ТК для тестов логики: норма круга на машино-день выключена явно.
+
+    Встроенная норма задана в боевых рублях (тысячи ₽ в сутки), а круг в условной экономике
+    приносит одну-две тысячи: с нормой не прошёл бы ни один. Саму норму проверяет
+    ``test_route_score.py`` — там она задаётся числом.
+    """
+    return replace(flow, params=replace(flow.params, route_day_min=0.0))
+
+
+# Встроенная схема ТК в условной экономике: её и держит ТК, которой тест схему не менял.
+LOGIC_ALGORITHM = logic_flow(DEFAULT_ALGORITHM)
+
+
 def home_start(scenario: Scenario) -> Scenario:
     """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽.
 
     Порожний километр — те же 80 % логической ставки, уже абсолютными ₽/км у каждой ТК.
+    Норма круга на машино-день — тоже боевые рубли, в условной экономике она выключена.
     """
     companies = tuple(
-        replace(company, cost_rub_per_km=LOGIC_RUB_PER_KM, empty_cost_rub_per_km=LOGIC_EMPTY_RUB_PER_KM)
+        replace(
+            company,
+            cost_rub_per_km=LOGIC_RUB_PER_KM,
+            empty_cost_rub_per_km=LOGIC_EMPTY_RUB_PER_KM,
+            algorithm=logic_flow(company.flow),
+        )
         if company.kind == "carrier"
         else company
         for company in scenario.companies

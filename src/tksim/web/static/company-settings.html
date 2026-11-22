@@ -246,6 +246,15 @@
                   <span class="unit-input"><input id="tune-route-day-min" name="tune-route-day-min" type="number" min="0" step="any" data-key="route_day_min" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-route-day-wait-hours">Норма круга снижается за простой</label>
+                  <p class="field-hint">За сколько рабочих часов простоя машины норма круга снижается до нуля. Полная норма — у машины, которая только что освободилась или ещё в рейсе: ей есть смысл подождать работу получше. Чем дольше машина стоит, тем меньше толку от ожидания, и тем слабее круг она берёт. 0 — норма от простоя не зависит.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-route-day-wait-hours" name="tune-route-day-wait-hours" type="number" min="0" step="any" data-key="route_day_wait_hours" data-type="float" data-carrier data-unit="ч" required><i>ч</i></span>
+                </div>
+              </div>
             </div>
           </section>
 

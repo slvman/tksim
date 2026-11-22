@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +22,22 @@ import pytest
 from test_carrier_algorithm import _envelopes, _use
 from test_exit_outlook import _back, _dialog, _flat, _provider
 from tksim.agents.rules import ROUTE_DAY_STEP, RouteScore, minimum_combined_rate, minimum_day_rate
-from tksim.algorithm import AlgorithmError, default_document, parse_algorithm
+from tksim.algorithm import (
+    DEFAULT_ALGORITHM,
+    ROUTE_DAY_MIN_DEFAULT,
+    ROUTE_DAY_WAIT_DEFAULT,
+    VERSION,
+    AlgorithmError,
+    default_document,
+    parse_algorithm,
+    upgrade_document,
+    upgrade_notes,
+)
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import _money
 from tksim.web.feed import _rate_breakdown_note
-from tksim.world.engine import WorldEngine
+from tksim.world.engine import Binding, WorldEngine
 
 # Груз Москва → Казань и обратно: себестоимость каждого рейса ТК1 10 000 ₽.
 # Прямая ставка из Москвы в Казань: маржа выезда из дома 12 п.
@@ -40,9 +51,7 @@ BY_MARGIN = 7_001
 @pytest.fixture
 def engine(scenario, tmp_path: Path) -> WorldEngine:
     """Мир без потока новых грузов: есть только грузы теста."""
-    quiet = replace(
-        scenario, cargo=replace(scenario.cargo, carrier_per_day=0, forwarder_per_day=0, shared_per_day=0)
-    )
+    quiet = replace(scenario, cargo=replace(scenario.cargo, carrier_per_day=0, forwarder_per_day=0, shared_per_day=0))
     world = WorldEngine(quiet, seed=7, db_path=tmp_path / "sim.sqlite")
     yield world
     world.close()
@@ -53,7 +62,7 @@ def _world(engine: WorldEngine, *, day_min: float = 0.0, share: float = 0.0) -> 
     document = default_document()
     document["params"]["position_value_share_pct"] = share
     document["params"]["route_day_min"] = day_min
-    _use(engine, "ТК1", document)
+    _use(engine, "ТК1", document, day_norm=True)
     sim = WorldSim(engine, _provider(engine.scenario, below=()), seed=3)
     sim._targets = lambda forwarder_id, cargo: ["ТК1"]
     return sim
@@ -161,6 +170,42 @@ def test_norm_is_a_scheme_number() -> None:
         parse_algorithm(document)
 
 
+def test_builtin_norm_is_on() -> None:
+    """Встроенное значение — желаемое поведение: норма включена и снижается за простой."""
+    params = DEFAULT_ALGORITHM.params
+    assert params.route_day_min == ROUTE_DAY_MIN_DEFAULT == 5_000
+    assert params.route_day_wait_hours == ROUTE_DAY_WAIT_DEFAULT == 20
+
+
+def test_file_saved_before_the_norm_gets_it_and_says_so() -> None:
+    """Файл версии 11 нормы не знал: при чтении она записывается явно, и журнал об этом говорит."""
+    old = default_document()
+    old["version"] = 11
+    del old["params"]["route_day_min"], old["params"]["route_day_wait_hours"]
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    assert upgraded["params"]["route_day_min"] == ROUTE_DAY_MIN_DEFAULT
+    assert upgraded["params"]["route_day_wait_hours"] == ROUTE_DAY_WAIT_DEFAULT
+    assert upgraded["nodes"] == old["nodes"] and upgraded["edges"] == old["edges"]
+    assert parse_algorithm(upgraded) == DEFAULT_ALGORITHM
+    notes = upgrade_notes(old)
+    assert len(notes) == 1
+    assert "Добавлена «Норма круга на машино-день» 5000 ₽; за 20 рабочих часов простоя" in notes[0]
+    assert "новое правило отбора" in notes[0] and "поставить норму 0" in notes[0]
+    # Исходный документ не тронут.
+    assert "route_day_min" not in old["params"] and old["version"] == 11
+    # Норма, уже записанная в старый файл, остаётся как есть, и говорить не о чем.
+    own = dict(old, params=dict(old["params"], route_day_min=0))
+    assert upgrade_document(own)["params"]["route_day_min"] == 0
+    assert upgrade_notes(own) == []
+    # Файл вовсе без чисел читается со встроенными: норма появляется и там.
+    bare = {key: value for key, value in old.items() if key != "params"}
+    assert parse_algorithm(upgrade_document(bare)).params.route_day_min == ROUTE_DAY_MIN_DEFAULT
+    assert len(upgrade_notes(bare)) == 1
+    # Файл нынешней версии молчит.
+    assert upgrade_notes(default_document()) == [] and upgrade_notes(upgraded) == []
+
+
 def test_without_the_norm_the_round_rate_follows_the_margin_rule(engine: WorldEngine) -> None:
     sim = _world(engine)
     cargo, _own, _days = _round(sim)
@@ -243,7 +288,7 @@ def test_norm_rejects_a_round_with_half_of_the_run_empty(engine: WorldEngine) ->
     document = default_document()
     document["params"]["position_value_share_pct"] = 0.0
     document["params"]["route_day_min"] = 500
-    _use(engine, "ТК1", document)
+    _use(engine, "ТК1", document, day_norm=True)
     assert not sim.carrier._round_pair("ТК1", out, rate, truck, first)
     raised = sim.carrier._min_rate("ТК1", out)
     assert rate < raised <= DIRECT
@@ -270,10 +315,8 @@ def test_norm_applies_when_a_pair_is_closed_from_memory(engine: WorldEngine) -> 
         document = default_document()
         document["params"]["position_value_share_pct"] = 0.0
         document["params"]["route_day_min"] = day_min
-        _use(engine, "ТК1", document)
-        again = sim.carrier._plan_memory_pair(
-            "ТК1", own, 12_000, back, 10_500, truck_id="ТК1-1", memory_first=False
-        )
+        _use(engine, "ТК1", document, day_norm=True)
+        again = sim.carrier._plan_memory_pair("ТК1", own, 12_000, back, 10_500, truck_id="ТК1-1", memory_first=False)
         assert (again is not None) is taken
 
 
@@ -285,3 +328,38 @@ def test_round_quote_goes_to_the_forwarder_with_the_route_estimate(engine: World
     assert quote["via_round"] is True and quote["rate_rub"] == sim.carrier._min_rate("ТК1", cargo)
     assert {"route_day_rub", "route_days", "route_empty_pct"} <= set(quote)
     assert _dialog(sim, "C-EXT")[1] == ("quote", f"Готов от {_money(quote['rate_rub'])} ₽.")
+
+
+def test_norm_fades_while_the_truck_waits(engine: WorldEngine) -> None:
+    """Ожидание — тоже выбор: за десять рабочих часов простоя норма круга снижается до нуля."""
+    document = default_document()
+    document["params"].update(position_value_share_pct=0.0, route_day_min=3_000, route_day_wait_hours=10)
+    _use(engine, "ТК1", document, day_norm=True)
+    sim = WorldSim(engine, _provider(engine.scenario, below=()), seed=3)
+    sim._targets = lambda forwarder_id, cargo: ["ТК1"]
+    truck = engine.trucks["ТК1-1"]
+    cargo, _own, _days = _round(sim)
+    # Машина только что свободна: норма полная, круг дороже прямого рейса.
+    assert sim.carrier._day_min("ТК1", truck) == 3_000
+    assert sim.carrier._min_rate("ТК1", cargo) == DIRECT
+    # Простояла пять рабочих часов: норма вдвое ниже, ставка круга уже ниже прямой.
+    # Часы идут без ходов агентов: иначе экспедитор успел бы договориться о грузе.
+    engine.advance_to(engine.clock.now + timedelta(hours=5))
+    assert sim.carrier._day_min("ТК1", truck) == pytest.approx(1_500)
+    half = sim.carrier._min_rate_detail("ТК1", cargo)
+    assert half is not None and half["via_round"] and BY_MARGIN < half["rate_rub"] < DIRECT
+    # Простояла рабочий день: нормы нет, круг берётся по правилу общей маржи.
+    engine.advance_to(engine.clock.now + timedelta(days=1))
+    assert sim.carrier._day_min("ТК1", truck) == 0
+    faded = sim.carrier._min_rate_detail("ТК1", cargo)
+    assert faded is not None and faded["via_round"]
+    assert faded["rate_rub"] == minimum_combined_rate(BACK_PRICE, 10_000, 10_000) == BY_MARGIN
+    # Машина в рейсе простоя не копит: у неё норма полная.
+    busy = engine.trucks["ТК1-2"]
+    now = engine.clock.now
+    busy.bindings.append(Binding("C-BUSY", "msk", "kzn", now, now + timedelta(hours=20)))
+    assert sim.carrier._day_min("ТК1", busy) == 3_000
+    # Срок ноль — норма от простоя не зависит.
+    document["params"]["route_day_wait_hours"] = 0
+    _use(engine, "ТК1", document, day_norm=True)
+    assert sim.carrier._day_min("ТК1", truck) == 3_000

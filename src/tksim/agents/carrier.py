@@ -740,9 +740,22 @@ class CarrierAgent:
         ]
         return max(shifts, default=0)
 
-    def _day_min(self, carrier_id: str) -> float:
-        """Норма круга на машино-день, ₽: число схемы ``route_day_min``. Не больше нуля — нормы нет."""
-        return float(self.world._company(carrier_id).flow.params.route_day_min)
+    def _day_min(self, carrier_id: str, truck: TruckRuntime) -> float:
+        """Норма круга на машино-день для этой машины, ₽. Не больше нуля — нормы нет.
+
+        Число схемы ``route_day_min`` — норма машины, которая только что освободилась или ещё
+        в рейсе. Ожидание — тоже выбор, и чем дольше машина стоит, тем меньше от него толку:
+        норма снижается линейно с рабочими часами простоя и за ``route_day_wait_hours`` доходит
+        до нуля. Ноль часов — норма от простоя не зависит.
+        """
+        params = self.world._company(carrier_id).flow.params
+        norm = float(params.route_day_min)
+        wait = float(params.route_day_wait_hours)
+        now = self.world.engine.clock.now
+        if norm <= 0 or wait <= 0 or any(binding.end > now for binding in truck.bindings):
+            return norm
+        idle = self.world._elapsed(idle_since(self.world.engine, truck), now) / 3600
+        return norm * max(0.0, 1 - idle / wait)
 
     def _free_at(self, truck: TruckRuntime) -> datetime:
         """Когда машина свободна под следующий рейс: сейчас или в конце её последнего незаконченного рейса."""
@@ -774,14 +787,21 @@ class CarrierAgent:
         )
 
     def _with_day_floor(
-        self, carrier_id: str, rate: int, cost: float, other_result: float, days: float, shift: int
+        self,
+        carrier_id: str,
+        truck: TruckRuntime,
+        rate: int,
+        cost: float,
+        other_result: float,
+        days: float,
+        shift: int,
     ) -> int:
         """Ставка плеча круга не ниже той, с которой весь маршрут даёт норму на машино-день.
 
         ``other_result`` — результат другого плеча: его ставка с поправкой минус его себестоимость.
         ``shift`` — поправка этого плеча: в норму она входит, в названную ставку — нет.
         """
-        return max(rate, minimum_day_rate(cost, other_result, days, self._day_min(carrier_id)) - shift)
+        return max(rate, minimum_day_rate(cost, other_result, days, self._day_min(carrier_id, truck)) - shift)
 
     def _leads_out(self, carrier_id: str, city: str, dest: str) -> bool:
         """Рейс из ``city`` в ``dest`` выводит машину в город лучше: ценность ``dest`` выше.
@@ -1641,7 +1661,7 @@ class CarrierAgent:
                         - offer_shift,
                     )
                     rate2 = self._with_day_floor(
-                        carrier_id, rate2, offer_cost, felt_partner - partner_cost, days, offer_shift
+                        carrier_id, truck, rate2, offer_cost, felt_partner - partner_cost, days, offer_shift
                     )
                     if not round_pair_allowed(
                         felt_partner,
@@ -1665,7 +1685,7 @@ class CarrierAgent:
                         - offer_shift,
                     )
                     rate2 = self._with_day_floor(
-                        carrier_id, rate2, offer_cost, felt_partner - partner_cost, days, offer_shift
+                        carrier_id, truck, rate2, offer_cost, felt_partner - partner_cost, days, offer_shift
                     )
                     if not round_pair_allowed(
                         float(rate2) + offer_shift,
@@ -1755,7 +1775,7 @@ class CarrierAgent:
             # Маршрут — взятый рейс и новое плечо: от выезда на взятый рейс до конца выгрузки нового.
             days = max(0.0, (offer_plan.unload_end - stored.depart_at).total_seconds() / 86400)
             rate2 = self._with_day_floor(
-                carrier_id, rate2, float(offer_cost), felt_partner - float(partner_cost), days, offer_shift
+                carrier_id, truck, rate2, float(offer_cost), felt_partner - float(partner_cost), days, offer_shift
             )
             if not round_pair_allowed(
                 felt_partner,
@@ -2127,7 +2147,7 @@ class CarrierAgent:
                     [(first, rates[0], float(first_cost)), (second, rates[1], float(second_cost))],
                     since=now,
                 )
-                if not score.clears(self._day_min(offer.carrier_id)):
+                if not score.clears(self._day_min(offer.carrier_id, truck)):
                     # Правила круга выполнены, но маршрут не даёт нормы на машино-день.
                     continue
                 # Лучший маршрут — больше на машино-день, при близком результате — меньше порожнего.
@@ -2367,7 +2387,7 @@ class CarrierAgent:
         """
         threshold, lift = self._pair_limits(carrier_id)
         new_shift = self._leg_shift(carrier_id, plan)
-        floor = self._day_min(carrier_id)
+        floor = self._day_min(carrier_id, truck)
         for partner_rate, partner_cost, partner, booked, partner_shift in self._partner_quotes(carrier_id, cargo, plan):
             if not self._travel_pair_allowed(
                 rate,
@@ -3255,7 +3275,7 @@ class CarrierAgent:
             [(first, first_rate, float(first_cost)), (second, second_rate, float(second_cost))],
             since=self._free_at(truck),
         )
-        if not score.clears(self._day_min(carrier_id)):
+        if not score.clears(self._day_min(carrier_id, truck)):
             # Маршрут не даёт нормы на машино-день: пара не берётся.
             return None
         return first, second, score

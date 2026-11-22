@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+from conftest import LOGIC_ALGORITHM, logic_flow
 from test_ask_price import _sim as _ask_sim
 from test_booking_flow import _fill, _negotiation, _ready_offer, _sim, _texts
 from test_phase1_sim import _cargo, _offer
@@ -56,8 +57,11 @@ def _relink(document: dict[str, Any], source: str, port: str, target: str) -> No
     document["edges"].append({"from": source, "port": port, "to": target})
 
 
-def _use(engine: WorldEngine, carrier_id: str, document: dict[str, Any]) -> Algorithm:
+def _use(engine: WorldEngine, carrier_id: str, document: dict[str, Any], *, day_norm: bool = False) -> Algorithm:
+    """Схема теста у одной ТК. Норма круга на машино-день выключена, пока тест не задаёт её сам (``day_norm``)."""
     algorithm = parse_algorithm(document)
+    if not day_norm:
+        algorithm = logic_flow(algorithm)
     engine.scenario = with_company_algorithm(engine.scenario, carrier_id, algorithm)
     return algorithm
 
@@ -316,8 +320,8 @@ def test_block_number_moves_the_instant_answer(engine: WorldEngine) -> None:
     sim, cargo, threshold, _instant = _threshold_case(engine)
     assert _send(sim, cargo, "o-1", threshold).state == "ready"
     assert "ТК1" not in sim.boards
-    # ТК2 идёт по встроенной схеме: чужая правка её не трогает.
-    assert sim._company("ТК2").flow is DEFAULT_ALGORITHM
+    # ТК2 идёт по встроенной схеме (в тестах логики — без нормы круга): чужая правка её не трогает.
+    assert sim._company("ТК2").flow == LOGIC_ALGORITHM
 
 
 def test_scheme_without_window_declines_instead_of_waiting(engine: WorldEngine) -> None:
