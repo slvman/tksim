@@ -373,7 +373,69 @@ class CarrierAgent:
             self.world.bus.ack(message.message_id)
         if not self._question_open(carrier_id):
             changed |= self._release_waiting_offers(carrier_id)
+        changed |= self._finish_silent_own_rates(carrier_id)
         return changed
+
+    def _finish_silent_own_rates(self, carrier_id: str) -> bool:
+        """«Готов везти» экспедитор прочитал и ту же ставку не повторил: вопрос закрыт.
+
+        Реплики нет, потому что число уже было в ответе на ``next:`` или ``return:``.
+        Пока письмо не прочитано, ждём: экспедитор может принять ставку и назвать её.
+        Груз уже ушёл — ожидание снимается без второго «в силе».
+        """
+        changed = False
+        for inquiry in list(self._pending.values()):
+            if inquiry.carrier_id != carrier_id or not inquiry.round_id.endswith(":own"):
+                continue
+            if not self._own_ask_left_unanswered(inquiry):
+                continue
+            rate = self._rate_told_before_own_ask(inquiry)
+            cargo = self.world.cargos.get(inquiry.memory_cargo_id)
+            if rate is None or not self._cargo_free(cargo, self.world.deals):
+                self._pending.pop(inquiry.round_id, None)
+                self._close_return_dialog(inquiry)
+                changed = True
+                continue
+            changed = True
+            self._on_round_answer(
+                carrier_id,
+                {"round_id": inquiry.round_id, "valid": True, "rate_rub": rate},
+            )
+        return changed
+
+    def _own_ask_left_unanswered(self, inquiry: _RoundInquiry) -> bool:
+        """Последняя реплика диалога — это «Готов везти», и экспедитор его уже прочитал."""
+        offer = self.world.offers.get(inquiry.memory_offer_id)
+        if offer is None or not offer.conversation_id:
+            return False
+        messages = self.world.bus.messages_in(offer.conversation_id)
+        if not messages:
+            return False
+        last = messages[-1]
+        envelope = last.envelope
+        if envelope is None or envelope.get("type") != "round_ask" or envelope.get("round_id") != inquiry.round_id:
+            return False
+        return bool(last.acked)
+
+    def _rate_told_before_own_ask(self, inquiry: _RoundInquiry) -> float | None:
+        """Ставка из предыдущего ответа «в силе» на ``next:`` или ``return:``."""
+        offer = self.world.offers.get(inquiry.memory_offer_id)
+        if offer is None or not offer.conversation_id:
+            return None
+        for message in reversed(self.world.bus.messages_in(offer.conversation_id)):
+            envelope = message.envelope
+            if message.sender != offer.forwarder_id or envelope is None:
+                continue
+            if envelope.get("type") != "round_answer":
+                return None
+            round_id = envelope.get("round_id")
+            if not isinstance(round_id, str) or not round_id.startswith(("next:", "return:")):
+                return None
+            rate = envelope.get("rate_rub")
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+                return None
+            return float(rate)
+        return None
 
     @staticmethod
     def _cargo_free(cargo: Cargo | None, deals: Mapping[str, object]) -> TypeGuard[Cargo]:
@@ -1195,7 +1257,8 @@ class CarrierAgent:
 
         Без ставки: «Груз … ещё в силе? Какая ставка?». Со ставкой:
         «Готов везти груз … за X ₽.» — цену только что назвали, второй раз «ещё в силе?» не спрашивается.
-        Экспедитор запоминает ставку как встречную этой ТК и отвечает по обычным правилам.
+        Экспедитор запоминает ставку как встречную. Приемлемую называет в ответе. Ту же ставку,
+        которую уже сказал ответом на ``next:`` или ``return:``, второй раз не пишет.
         """
         reopened = not self.world._conversation_open(offer.conversation_id)
         conversation_id = self._reopen(offer)

@@ -11,7 +11,8 @@
 свою (блок «Назвать свою ставку»): «Готов везти груз … за X ₽». Экспедитор
 запоминает X как встречную ТК (блок «Запомнить ставку ТК»): приемлема — называет ровно её
 в ответе «в силе», без второго сообщения с тем же числом, и ТК предлагает сделку; выше
-потолка — ждёт роста цены груза.
+потолка повторной реплики нет — свою ставку экспедитор уже назвал, а «Готов везти» вопрос
+не повторяет. Ставка ждёт роста цены груза.
 """
 
 from __future__ import annotations
@@ -300,12 +301,11 @@ def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngin
     _move(sim, "ТК1-1", "kzn")
     sim._settle()
     assert _named(sim) == [NEAR_RATE]
-    # Экспедитор оба раза называет свою ставку раунда: цена × (1 − 15 %).
+    # «Готов везти» — не новый вопрос. Ставку 9 350 ₽ экспедитор уже назвал, второй раз она не уходит.
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
         ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
     ]
     assert sim.deals == {}
     negotiation = sim.negotiations["C-BACK"]
@@ -319,6 +319,58 @@ def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngin
     sim.run_until(engine.clock.now + timedelta(hours=3))
     deal = sim.deals["C-BACK"]
     assert deal.carrier_rate_rub == NEAR_RATE and deal.truck_id == "ТК1-1"
+
+
+def test_own_rate_without_a_new_question_does_not_repeat_the_named_rate(engine: WorldEngine) -> None:
+    """Так в диалоге local-813: после ответа на ``next:`` ушло «Готов везти», и та же ставка повторилась.
+
+    Сообщение 12 уже назвало 125 435 ₽. Сообщение 13 — своя ставка ТК, не вопрос «ещё в силе?».
+    Сообщение 14 с тем же числом уходить не должно: нового вопроса не было. ``offer`` с этой суммой
+    тоже нет. Настоящий вопрос «ещё в силе?» ответ получает. Опрос ``rate:`` запрет не включает.
+    """
+    sim = _world(engine)
+    _quoted_from_afar(sim, price=11_000)
+    _move(sim, "ТК1-1", "kzn")
+    sim._settle()
+    rate = _money(9_350)
+    dialog = _dialog(sim, "C-BACK")
+    assert dialog[2:] == [
+        ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_answer", f"Да, груз C-BACK в силе, ставка {rate} ₽."),
+        ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
+    ]
+    assert not any(kind == "offer" for kind, _text in dialog)
+    own = _next_asks(sim)[-1]
+    assert str(own["round_id"]).endswith(":own") and own["rate_rub"] == NEAR_RATE
+    assert not any(
+        (message.envelope or {}).get("round_id") == own["round_id"]
+        for message in sim.bus.messages.values()
+        if (message.envelope or {}).get("type") == "round_answer"
+    )
+    conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
+    assert conversation is not None and not conversation.open
+    assert sim.carrier._pending == {} and sim.negotiations["C-BACK"].counters["ТК1"] == NEAR_RATE
+
+    # Новый вопрос без ставки — не повтор «Готов везти»: ту же сумму экспедитор называет снова.
+    offer = sim.offers[sim.carrier.memory["ТК1"]["C-BACK"].offer_id]
+    reopened = sim.carrier._reopen(offer)
+    assert reopened is not None
+    sim._post_message(
+        conversation_id=reopened,
+        sender="ТК1",
+        recipient="Эксп1",
+        text="Груз C-BACK ещё в силе? Какая ставка?",
+        envelope={
+            "run": sim.engine.run_id,
+            "type": "round_ask",
+            "round_id": "next:ТК1:ТК1-1:C-BACK:again",
+            "offer_id": offer.offer_id,
+            "cargo_id": "C-BACK",
+            "seek": "next",
+        },
+    )
+    assert sim._forwarder_inbox("Эксп1")
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {rate} ₽.")
 
 
 def test_rate_just_learned_is_not_asked_again_for_another_truck(engine: WorldEngine) -> None:
