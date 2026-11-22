@@ -513,10 +513,8 @@ def _direct_rate_pct(row: dict[str, Any]) -> float | None:
     return 100.0 * _role_profit(row, "carrier") / rate
 
 
-def _profit_shares(row: dict[str, Any]) -> tuple[float, float] | None:
-    """Доли одной прибыли рейса. Сумма нулевая или отрицательная — доли нет, это не ноль."""
-    forwarder = _role_profit(row, "forwarder")
-    carrier = _role_profit(row, "carrier")
+def _profit_shares(forwarder: int, carrier: int) -> tuple[float, float] | None:
+    """Доли одной суммы прибыли. Сумма нулевая или отрицательная — доли нет, это не ноль."""
     total = forwarder + carrier
     if total <= 0:
         return None
@@ -532,12 +530,15 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
     Прямой — строка ТК есть, строки экспедитора нет (свой парк). Снятые сюда не входят:
     их нет среди рейсов. Завершённые и ещё в деле считаются вместе.
 
-    Доля экспедитора — его прибыль к сумме прибылей экспедитора и ТК, доля ТК — остаток.
-    Усредняются доли рейса, равный вес. Сумма прибылей не больше нуля в среднее не входит.
-    Это не маржа к цене и не маржа к себестоимости. Прямая прибыль — среднее
-    ``profit_rub`` ТК по прямым рейсам, и отдельно среднее прибыли к ставке заказчика
-    (выручка той же строки). Нет ставки — рейс в процент не входит. Нет рейсов,
-    нет положительной суммы долей или нет ставки для процента — пусто, не ноль.
+    Доли — по сумме рублей за прогон, не среднее долей рейса: прибыль экспедитора по всем
+    рейсам к сумме прибылей экспедитора и ТК, доля ТК — остаток. Поэтому убыточный рейс
+    гасится прибыльными, как в итогах ТК, а рейс с почти нулевой суммой прибылей не даёт
+    выброса в сотни процентов. Рейсы с убытком ТК считаются отдельно — ``carrier_loss_trips``.
+    Доля всё ещё может быть отрицательной: когда сумма прибылей ТК за прогон отрицательная,
+    а общая сумма положительная. Это не маржа к цене и не маржа к себестоимости.
+    Прямая прибыль — среднее ``profit_rub`` ТК по прямым рейсам, и отдельно среднее прибыли
+    к ставке заказчика (выручка той же строки). Нет ставки — рейс в процент не входит.
+    Нет рейсов, нет положительной суммы прибылей или нет ставки для процента — пусто, не ноль.
     """
     via: list[dict[str, Any]] = []
     direct: list[dict[str, Any]] = []
@@ -549,7 +550,10 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
             via.append(row)
         elif any(line["role"] == "carrier" for line in money):
             direct.append(row)
-    shares = [pair for row in via if (pair := _profit_shares(row)) is not None]
+    via_forwarder = sum(_role_profit(row, "forwarder") for row in via)
+    via_carrier = sum(_role_profit(row, "carrier") for row in via)
+    shares = _profit_shares(via_forwarder, via_carrier)
+    carrier_loss_trips = sum(1 for row in via if _role_profit(row, "carrier") < 0)
     profits = [float(_role_profit(row, "carrier")) for row in direct]
     rate_pct = [pct for row in direct if (pct := _direct_rate_pct(row)) is not None]
 
@@ -564,9 +568,12 @@ def _role_margin(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "trips": len(via),
             "completed": via_done,
             "active": via_live,
-            "split_n": len(shares),
-            "forwarder_share_pct": _mean([pair[0] for pair in shares]),
-            "carrier_share_pct": _mean([pair[1] for pair in shares]),
+            "split_n": len(via) if shares is not None else 0,
+            "forwarder_profit_rub": via_forwarder,
+            "carrier_profit_rub": via_carrier,
+            "carrier_loss_trips": carrier_loss_trips,
+            "forwarder_share_pct": None if shares is None else shares[0],
+            "carrier_share_pct": None if shares is None else shares[1],
         },
         "direct": {
             "trips": len(direct),

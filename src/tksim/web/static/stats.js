@@ -1282,13 +1282,14 @@ function phaseNote(block) {
   return `завершены ${absNum(block.completed)} · в деле ${absNum(block.active)}`;
 }
 
-/** Доля прибыли на рейсе. Нет рейсов с положительной суммой — не «0 %». */
-function shareCell(pct, n, title, color, ink) {
+/** Доля стороны в прибыли рейсов через экспедитора. Сумма не положительная — не «0 %». */
+function shareCell(pct, n, rub, title, color, ink) {
   if (!n || pct == null) {
     return "";
   }
-  const tip = `<b>${esc(title)}</b><br>${marginText(pct)} прибыли рейса · рейсов ${absNum(n)}<br><span class="t-mu">не маржа к цене и не маржа к себестоимости</span>`;
-  return `<span class="cell" style="background:${color};color:${ink}" data-tip="${esc(tip)}"><b>${marginText(pct)}</b><span>${esc(title)}</span></span>`;
+  const paint = Number(pct) < 0 ? "#f07167" : color;
+  const tip = `<b>${esc(title)}</b><br>${marginText(pct)} общей прибыли · ${signedRubText(rub)} по ${absNum(n)} ${plural(n, "рейсу", "рейсам", "рейсам")}<br><span class="t-mu">доли по сумме рублей, не среднее по рейсам</span><br><span class="t-mu">не маржа к цене и не маржа к себестоимости</span>`;
+  return `<span class="cell" style="background:${paint};color:${ink}" data-tip="${esc(tip)}"><b>${marginText(pct)}</b><span>${esc(title)}</span></span>`;
 }
 
 function marginSplitHtml(split) {
@@ -1298,13 +1299,14 @@ function marginSplitHtml(split) {
     return { html: "", note: "Доли не посчитать: сумма прибылей нулевая или отрицательная." };
   }
   const html = [
-    shareCell(via.forwarder_share_pct, via.split_n, "экспедитор, доля прибыли", "#6cb0f0", "#0b121a"),
-    shareCell(via.carrier_share_pct, via.split_n, "ТК, доля прибыли", "#55c48b", "#0b121a"),
+    shareCell(via.forwarder_share_pct, via.split_n, via.forwarder_profit_rub, "экспедитор, доля прибыли", "#6cb0f0", "#0b121a"),
+    shareCell(via.carrier_share_pct, via.split_n, via.carrier_profit_rub, "ТК, доля прибыли", "#55c48b", "#0b121a"),
   ].join("");
-  let note = `${phaseNote(via)}. Среднее по ${absNum(via.split_n)} ${plural(via.split_n, "рейсу", "рейсам", "рейсам")}, равный вес.`;
-  const skipped = via.trips - via.split_n;
-  if (skipped > 0) {
-    note += ` ${absNum(skipped)} ${plural(skipped, "рейс", "рейса", "рейсов")} не ${plural(skipped, "вошёл", "вошли", "вошли")}: сумма прибылей не положительная.`;
+  let note = `${phaseNote(via)}. Сумма по ${absNum(via.split_n)} ${plural(via.split_n, "рейсу", "рейсам", "рейсам")}: экспедитор ${signedRubText(via.forwarder_profit_rub)}, ТК ${signedRubText(via.carrier_profit_rub)}.`;
+  const loss = via.carrier_loss_trips || 0;
+  if (loss > 0) {
+    const tail = Number(via.carrier_profit_rub) < 0 ? "и в сумме ТК в минусе" : "в сумме он погашен остальными";
+    note += ` На ${absNum(loss)} ${plural(loss, "рейсе", "рейсах", "рейсах")} ТК в убытке, ${tail}.`;
   }
   return { html, note };
 }
