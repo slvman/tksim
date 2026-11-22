@@ -8,7 +8,7 @@
 ТК перебирает запомненные грузы, считает свою ставку для этой машины и, если та ниже уже
 названной, спрашивает экспедитора: «Груз … ещё в силе? Какая ставка?».
 Ставка экспедитора проходит порог машины — ТК берёт груз по ней. Не проходит — ТК называет
-свою (блок «Назвать свою ставку»): «Готов везти груз … за X ₽. Груз ещё в силе?». Экспедитор
+свою (блок «Назвать свою ставку»): «Готов везти груз … за X ₽». Экспедитор
 запоминает X как встречную ТК (блок «Запомнить ставку ТК»): приемлема — называет ровно её
 в ответе «в силе», без второго сообщения с тем же числом, и ТК предлагает сделку; выше
 потолка — ждёт роста цены груза.
@@ -216,7 +216,7 @@ def test_freed_truck_names_its_own_rate_when_the_forwarder_rate_is_short(engine:
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(10_500)} ₽."),
-        ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽. Груз ещё в силе?"),
+        ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(NEAR_RATE)} ₽."),
         # Ставка уже названа в ответе «в силе»: «Моя ставка» с тем же числом не уходит.
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(NEAR_RATE)} ₽."),
@@ -229,7 +229,7 @@ def test_freed_truck_names_its_own_rate_when_the_forwarder_rate_is_short(engine:
     assert sim.carrier._pending == {} and sim.carrier._return_dialogs == {}
     # В журнале карточки ставка ТК видна в её вопросе.
     titles = [row["card_title"] for row in _cargo_messages(sim, "C-BACK")]
-    assert f"ТК1 → Эксп1: Готов везти за {_money(NEAR_RATE)} ₽. Ещё в силе?" in titles
+    assert f"ТК1 → Эксп1: Готов везти за {_money(NEAR_RATE)} ₽." in titles
 
 
 def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngine) -> None:
@@ -243,7 +243,7 @@ def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngin
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
-        ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽. Груз ещё в силе?"),
+        ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
     ]
     assert sim.deals == {}
@@ -258,6 +258,35 @@ def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngin
     sim.run_until(engine.clock.now + timedelta(hours=3))
     deal = sim.deals["C-BACK"]
     assert deal.carrier_rate_rub == NEAR_RATE and deal.truck_id == "ТК1-1"
+
+
+def test_rate_just_learned_is_not_asked_again_for_another_truck(engine: WorldEngine) -> None:
+    """Цену только что назвали одной машине: другая в этом проходе «какая ставка?» не пишет.
+
+    Порог повтора вторую машину не держит — её ставка заметно ниже уже названной. Держит только
+    метка прохода. Следующий поиск, когда метка снята, вопрос уходит.
+    """
+    sim = _world(engine)
+    _quoted_from_afar(sim, price=11_000)
+    _move(sim, "ТК1-1", "kzn")
+    sim._settle()
+    assert ("ТК1", "C-BACK") in sim.carrier._rate_just_heard
+    asked = len(_next_asks(sim))
+    assert asked == 2 and _named(sim) == [NEAR_RATE]
+    _move(sim, "ТК1-2", "kzn")
+    # Названная своей ставка первой машины вторую не закрывает: порог повтора её бы пропустил.
+    sim.carrier._named[("ТК1", "C-BACK")] = FAR_QUOTE
+    sim.carrier._next_search.pop("ТК1-2", None)
+    assert not sim.carrier._seek_next("ТК1")
+    assert len(_next_asks(sim)) == asked
+    sim.carrier._rate_just_heard.clear()
+    sim.carrier._next_search.pop("ТК1-2", None)
+    assert sim.carrier._seek_next("ТК1")
+    asks = _next_asks(sim)
+    assert len(asks) == asked + 1
+    repeat = asks[-1]
+    assert repeat["round_id"].startswith("next:ТК1:ТК1-2:")
+    assert "rate_rub" not in repeat
 
 
 def test_search_does_not_repeat_a_rate_the_forwarder_already_knows(engine: WorldEngine) -> None:

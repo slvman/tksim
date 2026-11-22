@@ -325,6 +325,8 @@ class WorldSim:
         heappush(self._agenda, (when, self._agenda_seq, kind, offer_id))
 
     def _settle(self) -> None:
+        # Ставка, услышанная в прошлом проходе, другую машину больше не держит.
+        self.carrier._rate_just_heard.clear()
         for _ in range(12):
             changed = False
             changed |= self._own_and_shared()
