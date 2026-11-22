@@ -701,9 +701,10 @@ class ForwarderAgent:
         Если ставка ТК строго больше текущей ставки экспедитора более чем на ``over_pct`` (число блока
         схемы, по умолчанию ``CARRIER_ASK_OVER_PCT``), свою цену не называем: диалог закрывается.
         Встречная остаётся в ``counters`` — когда потолок дорастёт, уйдёт точный ``offer`` по ней.
-        Если предыдущее сообщение экспедитора в этом диалоге уже назвало ту же ставку
-        («в силе, ставка X» или прошлый опрос), повтор с тем же числом не уходит.
-        Ответ на предварительный опрос ``rate:*`` не заменяет ``offer``: ТК по нему сделку не предлагает.
+        Повтор с тем же числом не уходит, только если предыдущее сообщение — ответ «в силе»
+        на поиск продолжения (``next:``) или обратный груз (``return:``): сделку по нему
+        предлагает ТК. Опрос ставки для круга (``rate:``) и освежение перед сделкой число
+        только запоминают, принятие встречной — этот ``offer``.
         ``collect_min`` — окно сбора ответов из блока схемы; None — из настроек компании.
         """
         policy = self.world._company(forwarder_id).policy
@@ -776,12 +777,12 @@ class ForwarderAgent:
         return True
 
     def _same_rate_just_named(self, negotiation: Negotiation, carrier_id: str, rate: int) -> bool:
-        """Предыдущее сообщение экспедитора в этом диалоге уже назвало эту ставку.
+        """Ответ «в силе» назвал эту ставку, и сделку по этому ответу предлагает ТК.
 
-        «Да, груз в силе, ставка X» и следом «Моя ставка X» — одно число. Повтор не уходит.
-        Исключение — ответ на опрос ``rate:*``: он только уточняет цену, не открывает сделку.
-        Сообщение ТК и другая сумма повтор не отменяют: ставку, которую экспедитор ещё не
-        называл, он шлёт обычным опросом.
+        Так у поиска продолжения (``next:``) и обратного груза (``return:``): следом
+        «Моя ставка» с тем же числом — повтор. Опрос ставки для круга (``rate:``) и
+        освежение перед сделкой сделку по грузу не открывают. Там опрос и есть принятие
+        встречной: если первое плечо уже недоступно, без него сделку некому начать.
         """
         offer_id = negotiation.offered.get(carrier_id)
         offer = None if offer_id is None else self.world.offers.get(offer_id)
@@ -792,13 +793,13 @@ class ForwarderAgent:
         if not messages:
             return False
         last = messages[-1]
-        if last.sender != negotiation.forwarder_id or last.envelope is None:
+        envelope = last.envelope
+        if last.sender != negotiation.forwarder_id or envelope is None or envelope.get("type") != "round_answer":
             return False
-        if last.envelope.get("type") not in {"round_answer", "offer"}:
+        round_id = envelope.get("round_id")
+        if not isinstance(round_id, str) or not round_id.startswith(("next:", "return:")):
             return False
-        if last.envelope.get("type") == "round_answer" and str(last.envelope.get("round_id")).startswith("rate:"):
-            return False
-        named = last.envelope.get("rate_rub")
+        named = envelope.get("rate_rub")
         if isinstance(named, bool) or not isinstance(named, (int, float)):
             return False
         return int(named) == int(rate)

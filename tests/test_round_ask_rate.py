@@ -174,7 +174,8 @@ def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldE
 def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine: WorldEngine) -> None:
     """Ставка ТК укладывается в потолок: экспедитор платит ровно её, и в ответе та же сумма.
 
-    Ставка раунда ниже, но отдельный «Моя ставка» с тем же числом не уходит: ответ уже назвал её.
+    Вопрос не из поиска продолжения и не про обратный груз: ТК по ответу сделку не открывает.
+    Ставка раунда ниже, поэтому следом идёт «Моя ставка» по сумме этой ТК — это принятие встречной.
     """
     sim, ask = _price_asked(engine, _back(engine.clock.now, 21_000.0))
     negotiation = sim.negotiations["C-BACK"]
@@ -188,12 +189,9 @@ def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine
 
     sim._forwarders()
     last = list(sim.bus.messages_in(ask.conversation_id or ""))[-1]
-    assert last.envelope is not None and last.envelope["type"] == "round_answer"
-    assert last.envelope["rate_rub"] == 18_720
-    assert not any(
-        message.envelope and message.envelope.get("type") == "offer" and message.envelope.get("rate_rub") == 18_720
-        for message in sim.bus.messages_in(ask.conversation_id or "")
-    )
+    assert last.envelope is not None and last.envelope["type"] == "offer"
+    assert last.envelope["rate_rub"] == 18_720 and last.envelope["offer_id"] != ask.offer_id
+    assert _human(last.text) == f"Моя ставка {_money(18_720)} ₽."
 
 
 def test_rate_poll_does_not_block_accepting_quote_when_first_leg_expires(engine: WorldEngine) -> None:
