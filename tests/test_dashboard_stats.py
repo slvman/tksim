@@ -580,7 +580,7 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     css = client.get("/static/app.css").text
     assert "#rep-dirs" in css and "overflow-y: auto" in css
     assert "процент к ставке заказчика" in page
-    assert "Доли прибыли на рейсе" in page
+    assert "Доли по сумме рублей за прогон" in page
     assert "Не маржа к цене и не маржа к себестоимости." in page
     assert ">Диалоги<" in page
     for label in (
@@ -603,6 +603,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert "нет ставки" in stats_js.text
     assert "Доли не посчитать: сумма прибылей нулевая или отрицательная." in stats_js.text
     assert "доля прибыли" in stats_js.text
+    assert "доли по сумме рублей, не среднее по рейсам" in stats_js.text
+    assert "ТК в убытке" in stats_js.text
     assert "stats.dialogs" in stats_js.text
     assert "role_margin" in stats_js.text
     assert stats_js.status_code == 200
@@ -622,6 +624,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert split["via"]["trips"] == 0 and split["via"]["split_n"] == 0
     assert split["via"]["forwarder_share_pct"] is None
     assert split["via"]["carrier_share_pct"] is None
+    assert split["via"]["forwarder_profit_rub"] == 0 and split["via"]["carrier_profit_rub"] == 0
+    assert split["via"]["carrier_loss_trips"] == 0
     assert split["direct"]["trips"] == 0
     assert split["direct"]["avg_profit_rub"] is None
     assert split["direct"]["rate_n"] == 0
