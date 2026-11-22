@@ -395,6 +395,70 @@ def position_shift(start_value: int | None, dest_value: int | None, share_pct: f
     return rubles((dest_value - start_value) * share_pct / 100)
 
 
+# Шаг сравнения маршрутов по результату на машино-день. В пределах одного шага маршруты равны,
+# и выбирает доля порожнего пробега.
+ROUTE_DAY_STEP = 500
+# Шаг сравнения по доле порожнего пробега: разница меньше пяти пунктов маршруты не различает.
+ROUTE_EMPTY_STEP = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class RouteScore:
+    """Оценка маршрута одной машины целиком: одно плечо или два подряд.
+
+    ``money_rub`` — деньги: ставки плеч минус себестоимость гружёных плеч и всех порожних
+    подгонов. ``position_rub`` — поправка на ценность города: доля разницы «город, где маршрут
+    кончается − город, где машина стоит перед ним»; это оценка, не деньги. ``days`` — машино-дни,
+    календарные сутки от момента, когда машина свободна под первое плечо, до конца выгрузки
+    последнего: ожидание погрузки и ночи в пути входят. ``empty_km`` и ``loaded_km`` — весь
+    порожний и весь гружёный пробег маршрута.
+    """
+
+    money_rub: float
+    position_rub: float
+    days: float
+    empty_km: int
+    loaded_km: int
+
+    @property
+    def result_rub(self) -> float:
+        """Результат маршрута: деньги плюс то, насколько положение машины стало лучше или хуже."""
+        return self.money_rub + self.position_rub
+
+    @property
+    def day_rub(self) -> float:
+        """Результат на машино-день. У маршрута без длительности — весь результат."""
+        return self.result_rub if self.days <= 0 else self.result_rub / self.days
+
+    @property
+    def empty_share(self) -> float:
+        total = self.empty_km + self.loaded_km
+        return 0.0 if total <= 0 else self.empty_km / total
+
+    def clears(self, floor_rub_per_day: float) -> bool:
+        """Маршрут даёт не меньше нормы на машино-день. Ровно норма проходит; норма не больше нуля выключена."""
+        if floor_rub_per_day <= 0:
+            return True
+        return self.result_rub + 1e-6 >= floor_rub_per_day * self.days
+
+    def rank(self) -> tuple[int, int]:
+        """Ключ выбора: больше на машино-день (шагами ``ROUTE_DAY_STEP``), затем меньше доля порожнего
+        (шагами ``ROUTE_EMPTY_STEP``). Маршруты, равные по обоим шагам, различает уже вызывающий."""
+        return (-math.floor(self.day_rub / ROUTE_DAY_STEP), round(self.empty_share / ROUTE_EMPTY_STEP))
+
+
+def minimum_day_rate(cost: float, other_result: float, days: float, floor_rub_per_day: float) -> int:
+    """Наименьшая ставка плеча, при которой маршрут даёт не меньше нормы на машино-день.
+
+    Ставка — уже вместе с поправкой этого плеча на ценность города. ``cost`` — себестоимость
+    плеча с его подгоном, ``other_result`` — результат остального маршрута: ставка другого плеча
+    с его поправкой минус его себестоимость. Норма не больше нуля — ограничения нет.
+    """
+    if floor_rub_per_day <= 0:
+        return 0
+    return max(0, math.ceil(cost + floor_rub_per_day * days - other_result - 1e-9))
+
+
 def minimum_rate(cost: float, margin: float) -> int:
     """Наименьшая целая ставка, которая проходит порог этой маржи."""
     if cost < 0:

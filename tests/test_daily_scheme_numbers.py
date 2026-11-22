@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from conftest import LOGIC_ALGORITHM
 from test_daily_parameters import MORNING, SCHEME_KEYS, SECOND, Script, _json, _world
 from test_phase1_sim import _cargo
 from tksim.agents.daily import (
@@ -80,7 +81,7 @@ def test_adding_a_block_gives_the_agent_one_more_number(scenario: Scenario) -> N
     assert "«Хватает после окна?» (блок «Покрывает маржу + запас?») (число late__extra)" in outline
     assert "ждать окно от wait__min до wait__max минут" in outline
     assert "пауза не дольше stall__limit минут" in outline
-    assert scenario.find_company("ТК2").flow is DEFAULT_ALGORITHM
+    assert scenario.find_company("ТК2").flow == LOGIC_ALGORITHM
 
 
 def test_prompt_lists_every_number_and_the_scheme(scenario: Scenario, tmp_path: Path) -> None:
@@ -89,7 +90,7 @@ def test_prompt_lists_every_number_and_the_scheme(scenario: Scenario, tmp_path: 
     try:
         prompt = build_prompt(sim, engine.clock.now)
         head = prompt.split("Данные ТК1:\n", 1)[0]
-        assert "Верни JSON ровно с этими числами (22) и строкой reasoning" in head
+        assert "Верни JSON ровно с этими числами (24) и строкой reasoning" in head
         assert "- position_value_share_pct — учёт ценности города выгрузки, %." in head
         assert "position_value_share_pct процентов разницы «ценность города выгрузки − ценность города, " in head
         for key in SCHEME_KEYS:
@@ -147,7 +148,7 @@ def test_agent_changes_block_numbers_and_formula_constants(scenario: Scenario, t
         # Блоки и связи агент не меняет.
         assert flow.edges == DEFAULT_ALGORITHM.edges
         assert [node.type for node in flow.nodes] == [node.type for node in DEFAULT_ALGORITHM.nodes]
-        assert sim._company("ТК2").flow is DEFAULT_ALGORITHM
+        assert sim._company("ТК2").flow == LOGIC_ALGORITHM
 
         row = sim.parameter_journal[0]
         assert not row.unchanged
@@ -190,7 +191,7 @@ def test_answer_with_the_same_numbers_keeps_the_scheme(scenario: Scenario, tmp_p
         row = sim.parameter_journal[0]
         assert not row.unchanged and row.before == row.after
         assert row.title() == "Параметры ТК1 на 02.11.2026: числа прежние"
-        assert sim._company("ТК1").flow is DEFAULT_ALGORITHM
+        assert sim._company("ТК1").flow == LOGIC_ALGORITHM
         assert saved == ["ТК1"]
     finally:
         engine.close()
@@ -232,7 +233,7 @@ def test_direct_tuning_change_reaches_the_scheme(scenario: Scenario) -> None:
     assert company.flow.params.home_direction_margin == 9 and company.flow.params.concession_step == 2
     assert number_values(company)["home_direction_margin"] == 9
     back = with_company_tuning(tuned, "ТК1", CarrierTuning())
-    assert back.find_company("ТК1").flow is DEFAULT_ALGORITHM
+    assert back.find_company("ТК1").flow == LOGIC_ALGORITHM
 
 
 # --- Страница: числа агента живут в сохранённой схеме ТК ---

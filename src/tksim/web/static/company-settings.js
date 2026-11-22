@@ -135,6 +135,7 @@ function summarizeThreshold() {
   const idle = numberAt(form, "idle_margin_discount");
   const chain = numberAt(form, "chain_surcharge");
   const round = numberAt(form, "round_trip_margin_pct");
+  const dayMin = numberAt(form, "route_day_min");
   const step = numberAt(form, "concession_step");
   const refresh = numberAt(form, "rate_refresh_hours");
   setSum("#sum-threshold", [
@@ -142,6 +143,7 @@ function summarizeThreshold() {
     idle != null ? ["простой ", `${number(idle)} п.`] : null,
     chain != null ? ["не домой ", `${number(chain)} п.`] : null,
     round != null ? ["круг ", `${number(round)} %`] : null,
+    dayMin != null && dayMin > 0 ? ["круг на машино-день ", `${number(dayMin)} ₽`] : null,
     step != null ? ["уступка ", `${number(step)} п.`] : null,
     refresh != null ? ["опрос ", `${number(refresh)} ч`] : null,
   ]);
