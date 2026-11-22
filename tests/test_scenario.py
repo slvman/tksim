@@ -114,8 +114,7 @@ def test_nine_cities_keep_ati_ids(scenario: Scenario) -> None:
 
 def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
     assert [
-        (company.company_id, company.kind, company.home_city, company.home_city_id)
-        for company in scenario.companies
+        (company.company_id, company.kind, company.home_city, company.home_city_id) for company in scenario.companies
     ] == list(HOMES)
     assert all(company.ati_id == "" for company in scenario.companies)
     assert len({company.color for company in scenario.companies}) == 6
@@ -124,8 +123,12 @@ def test_companies_and_trucks_stand_in_home_cities(scenario: Scenario) -> None:
     for carrier in carriers:
         own = [truck for truck in scenario.trucks if truck.company_id == carrier]
         assert len(own) == 5
-        assert {truck.home_city for truck in own} == {next(c.home_city for c in scenario.companies if c.company_id == carrier)}
-        assert {truck.home_city_id for truck in own} == {next(c.home_city_id for c in scenario.companies if c.company_id == carrier)}
+        assert {truck.home_city for truck in own} == {
+            next(c.home_city for c in scenario.companies if c.company_id == carrier)
+        }
+        assert {truck.home_city_id for truck in own} == {
+            next(c.home_city_id for c in scenario.companies if c.company_id == carrier)
+        }
         assert {truck.body_type for truck in own} == {"tent"}
         assert {truck.capacity_t for truck in own} == {20}
         assert {truck.volume_m3 for truck in own} == {82}
@@ -211,8 +214,8 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert not hasattr(scenario.cargo, "load_window_days_max")
     assert scenario.cargo.ladder_step_hours == 1
     assert scenario.cargo.unclaimed_raise_pct == 5
-    assert scenario.cargo.unclaimed_raise_max_carrier_pct == 20
-    assert scenario.cargo.unclaimed_raise_max_group_pct == 40
+    assert not hasattr(scenario.cargo, "unclaimed_raise_max_carrier_pct")
+    assert not hasattr(scenario.cargo, "unclaimed_raise_max_group_pct")
     text = scenario.path.read_text(encoding="utf-8")
     assert "ladder_step_hours" not in text
     assert "unclaimed_raise_pct" not in text
@@ -247,13 +250,21 @@ def _policy_variant(tmp_path, old: str, new: str):
     return path
 
 
+def test_old_raise_ceiling_keys_in_the_scenario_are_ignored(tmp_path) -> None:
+    text = load_scenario().path.read_text(encoding="utf-8")
+    extra = "unclaimed_raise_max_carrier_pct = 20\nunclaimed_raise_max_group_pct = 40\n"
+    path = tmp_path / "old-ceilings.toml"
+    path.write_text(text.replace("expire_days = 7\n", "expire_days = 7\n" + extra), encoding="utf-8")
+    cargo = load_scenario(path).cargo
+    assert cargo.unclaimed_raise_pct == 5
+    assert not hasattr(cargo, "unclaimed_raise_max_carrier_pct")
+    assert not hasattr(cargo, "unclaimed_raise_max_group_pct")
+
+
 def test_old_carrier_threshold_keys_are_ignored(tmp_path) -> None:
     text = load_scenario().path.read_text(encoding="utf-8")
     extra = (
-        "home_min_profit_pct = 1\n"
-        "return_min_profit_pct = 1\n"
-        "round_min_profit_pct = 1\n"
-        "instant_accept_profit_pct = 1\n"
+        "home_min_profit_pct = 1\nreturn_min_profit_pct = 1\nround_min_profit_pct = 1\ninstant_accept_profit_pct = 1\n"
     )
     path = tmp_path / "old-threshold.toml"
     path.write_text(text.replace("fanout_panda = 3\n", "fanout_panda = 3\n" + extra), encoding="utf-8")

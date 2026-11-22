@@ -11,11 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from tksim.algorithm import DEFAULT_ALGORITHM, Algorithm
-from tksim.cargo.ladder import (
-    DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT,
-    DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT,
-    DEFAULT_UNCLAIMED_RAISE_PCT,
-)
+from tksim.cargo.ladder import DEFAULT_UNCLAIMED_RAISE_PCT
 from tksim.forwarder_algorithm import DEFAULT_ALGORITHM as DEFAULT_FORWARDER_ALGORITHM
 from tksim.forwarder_algorithm import ForwarderAlgorithm
 from tksim.resources import resource_path
@@ -163,10 +159,8 @@ class CargoParams:
     expire_days: int
     shared_per_day: float
     ladder_step_hours: int = 1
-    # 5 — прежний розыгрыш шага. 20 — потолок прямого груза ТК, 40 — экспедитор и общий лот.
+    # 5 — прежний розыгрыш шага. Потолок роста — максимальный уровень средних ATI, не процент.
     unclaimed_raise_pct: float = DEFAULT_UNCLAIMED_RAISE_PCT
-    unclaimed_raise_max_carrier_pct: float = DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT
-    unclaimed_raise_max_group_pct: float = DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,9 +480,7 @@ def _companies(
                 second_leg_profit_lift_pct = 20.0
             # Старый сценарий без поля: час. Ноль допустим — перед сделкой ставка запрашивается всегда.
             if "rate_refresh_hours" in row:
-                rate_refresh_hours = _non_negative_float(
-                    row["rate_refresh_hours"], f"{company_id}.rate_refresh_hours"
-                )
+                rate_refresh_hours = _non_negative_float(row["rate_refresh_hours"], f"{company_id}.rate_refresh_hours")
             else:
                 rate_refresh_hours = 1.0
         else:
@@ -589,18 +581,7 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         unclaimed_raise_pct = _non_negative_float(row["unclaimed_raise_pct"], "cargo.unclaimed_raise_pct")
     else:
         unclaimed_raise_pct = DEFAULT_UNCLAIMED_RAISE_PCT
-    if "unclaimed_raise_max_carrier_pct" in row:
-        unclaimed_raise_max_carrier_pct = _non_negative_float(
-            row["unclaimed_raise_max_carrier_pct"], "cargo.unclaimed_raise_max_carrier_pct"
-        )
-    else:
-        unclaimed_raise_max_carrier_pct = DEFAULT_UNCLAIMED_RAISE_MAX_CARRIER_PCT
-    if "unclaimed_raise_max_group_pct" in row:
-        unclaimed_raise_max_group_pct = _non_negative_float(
-            row["unclaimed_raise_max_group_pct"], "cargo.unclaimed_raise_max_group_pct"
-        )
-    else:
-        unclaimed_raise_max_group_pct = DEFAULT_UNCLAIMED_RAISE_MAX_GROUP_PCT
+    # Старые потолки процентом к средней больше не читаются: рост ограничен средними ATI.
     return CargoParams(
         carrier_per_day=_non_negative_float(row["carrier_per_day"], "cargo.carrier_per_day"),
         forwarder_per_day=_non_negative_float(row["forwarder_per_day"], "cargo.forwarder_per_day"),
@@ -612,8 +593,6 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         shared_per_day=_non_negative_float(row["shared_per_day"], "cargo.shared_per_day"),
         ladder_step_hours=ladder_step_hours,
         unclaimed_raise_pct=unclaimed_raise_pct,
-        unclaimed_raise_max_carrier_pct=unclaimed_raise_max_carrier_pct,
-        unclaimed_raise_max_group_pct=unclaimed_raise_max_group_pct,
     )
 
 

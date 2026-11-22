@@ -132,14 +132,19 @@
 
   /* --- ladder.py --- */
 
-  function makeLadder(averageRub, stepPct, startDelta = -0.05, ceilingDelta = 0.4) {
+  function makeLadder(averageRub, stepPct, startDelta = -0.05, ceilingDelta = 0, ceilingRub) {
     const average = rubles(averageRub);
-    return {
-      average,
-      stepPct,
-      start: rubles(average * (1 + startDelta)),
-      ceiling: rubles(average * (1 + ceilingDelta)),
-    };
+    const start = rubles(average * (1 + startDelta));
+    let ceiling;
+    if (ceilingRub === null) {
+      // Средней ATI нет: цена не растёт и не опускается.
+      ceiling = start;
+    } else if (ceilingRub == null) {
+      ceiling = rubles(average * (1 + ceilingDelta));
+    } else {
+      ceiling = Math.max(start, rubles(Number(ceilingRub)));
+    }
+    return { average, stepPct, start, ceiling };
   }
 
   function ladderPrice(ladder, steps) {
@@ -217,7 +222,11 @@
    *   idle0, awayTrips, stepPct, ladderStepHours, channel ("forwarder" | "own"),
    *   policy {margin_pct, margin_floor_pct, margin_cut_after_min, margin_cut_points, next_round_hours},
    *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, speedKmh,
-   *   expireDays, startDelta, ceilingDelta, boardMinutes, sampleMinutes
+   *   expireDays, startDelta, ceilingDelta, ceilingRub, boardMinutes, sampleMinutes
+   *
+   * ceilingRub — потолок в рублях (максимум средних ATI по направлению). null — средней нет,
+   * цена не растёт. Поле не передано — потолок считается как средняя × (1 + ceilingDelta);
+   * по умолчанию delta 0, то есть сама средняя.
    *
    * boardMinutes — окно вариантов ТК: если ставка не проходит мгновенное «Готов», ТК отвечает,
    * когда окно закроется (в прогоне длина случайная, carrier_offer_window_min..max).
@@ -242,7 +251,14 @@
     const negotiate = input.channel === "forwarder";
     const floor = input.policy.margin_floor_pct;
     const stepH = input.ladderStepHours;
-    const ladder = input.avg == null ? null : makeLadder(input.avg, input.stepPct, input.startDelta, input.ceilingDelta);
+    const ceilingRub = Object.prototype.hasOwnProperty.call(input, "ceilingRub") ? input.ceilingRub : undefined;
+    const ladder = input.avg == null ? null : makeLadder(
+      input.avg,
+      input.stepPct,
+      input.startDelta,
+      input.ceilingDelta == null ? 0 : input.ceilingDelta,
+      ceilingRub,
+    );
 
     const price = (t) => (ladder ? ladderPrice(ladder, Math.floor((t + 1e-9) / stepH)) : null);
     const marginAt = (t) => truckMargin(input, input.idle0 + t, negotiate);

@@ -150,7 +150,7 @@ class CargoGenerator:
         demo = False
         if average is not None:
             band = BAND_MIN + rng.random() * (BAND_MAX - BAND_MIN)
-            ladder = make_ladder(average, step_pct(rng.random(), band))
+            ladder = make_ladder(average, step_pct(rng.random(), band), ceiling_rub=quote.average_ceiling_rub())
             price = ladder.start_rub
             source = "average_prices"
             demo = quote.demo

@@ -187,28 +187,10 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="unclaimed-raise">Повышение за шаг, пока груз не взяли</label>
-                  <p class="field-hint">Процент средней ATI за шаг лестницы, пока рейс не назначен. 5 — как сейчас: у груза свой шаг, 0 %, 2–5 % или 5 %, и бывшие 5 % остаются 5 %. Другое число ставит бывшие 5 % на этот процент, меньшие шаги сжимаются вместе с ним. 0 — не повышать.</p>
+                  <p class="field-hint">Процент средней ATI за шаг лестницы, пока рейс не назначен. 5 — как сейчас: у груза свой шаг, 0 %, 2–5 % или 5 %, и бывшие 5 % остаются 5 %. Другое число ставит бывшие 5 % на этот процент, меньшие шаги сжимаются вместе с ним. 0 — не повышать. Выше верхней средней ставки ATI по направлению цена не поднимается: это максимум из средней и верха средних, ₽/км × км снимка. Средней нет — цена не растёт.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="unclaimed-raise" name="unclaimed-raise" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_pct" data-type="float" data-unit="%" required><i>%</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="unclaimed-raise-max-carrier">Максимум, прямой груз ТК</label>
-                  <p class="field-hint">Груз, который видит только своя ТК. Потолок — средняя ATI плюс этот процент, пока рейс не назначен. Сейчас 20.</p>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="unclaimed-raise-max-carrier" name="unclaimed-raise-max-carrier" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_max_carrier_pct" data-type="float" data-unit="%" required><i>%</i></span>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-text">
-                  <label class="field-label" for="unclaimed-raise-max-group">Максимум, экспедитор или группа</label>
-                  <p class="field-hint">Груз экспедитора или общий лот. Потолок — средняя ATI плюс этот процент, пока рейс не назначен. Сейчас 40.</p>
-                </div>
-                <div class="field-control">
-                  <span class="unit-input"><input id="unclaimed-raise-max-group" name="unclaimed-raise-max-group" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_max_group_pct" data-type="float" data-unit="%" required><i>%</i></span>
                 </div>
               </div>
             </div>

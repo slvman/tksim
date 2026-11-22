@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from test_unclaimed_raise import _ati
 from tksim.cargo.generator import CargoGenerator
 from tksim.cargo.ladder import make_ladder
 from tksim.cargo.model import Cargo
@@ -26,7 +27,7 @@ def test_ladder_step_hours_scales_price_clock(scenario: Scenario, tmp_path: Path
     tuned = replace(scenario, cargo=replace(scenario.cargo, ladder_step_hours=2))
     engine = WorldEngine(tuned, seed=1, db_path=tmp_path / "ladder.sqlite")
     try:
-        sim = WorldSim(engine, GapRateProvider(), seed=1)
+        sim = WorldSim(engine, _ati(), seed=1)
         assert sim._ladder_step_seconds() == 2 * 3600
         created = tuned.clock_start
         ladder = make_ladder(10_000, 5)

@@ -315,7 +315,6 @@
     const ladder = state.data.ladder;
     return {
       stepPct: c.stepPct * (ladder.raise_pct / ladder.fixed_step_pct),
-      ceilingDelta: c.channel === "own" ? ladder.carrier_ceiling_delta : ladder.ceiling_delta,
     };
   }
 
@@ -340,6 +339,7 @@
       idle0: c.idle0,
       awayTrips: c.away,
       ...ladderInput(c),
+      ceilingRub: lane.ceiling_rub,
       ladderStepHours: d.cargo.ladder_step_hours,
       channel: c.channel,
       policy,
@@ -1196,7 +1196,7 @@
     const loaded2 = lane ? M.loadedCost(carrier.cost_rub_per_km, lane.km) : 0;
     const empty2 = M.emptyCost(carrier.empty_cost_rub_per_km, deadheadKm);
     const c2 = loaded2 + empty2;
-    const startPrice = lane && lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, state.data.ladder.start_delta, state.data.ladder.ceiling_delta).start : c2;
+    const startPrice = lane && lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, state.data.ladder.start_delta).start : c2;
     const key = roundRateKey(c, pickup, drop);
     const rateInput = $("#rt-rate");
     if (!state.roundRate.has(key)) state.roundRate.set(key, startPrice);

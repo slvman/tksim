@@ -9,10 +9,10 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
+from test_unclaimed_raise import quoted_ceiling
 from tksim.agents.rules import offer_rate
 from tksim.cargo.ladder import Ladder
 from tksim.labels import label
-from tksim.rates.provider import GapRateProvider
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import Offer
 from tksim.world.engine import WorldEngine
@@ -25,7 +25,7 @@ PHRASE = "не успеть к погрузке"
 
 
 def _prepare(engine: WorldEngine) -> tuple[WorldSim, object]:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim = WorldSim(engine, quoted_ceiling(engine, 40_000), seed=3)
     # ТК2 стоит в городе погрузки: встречная без порожнего, рост цены до неё укладывается в срок груза.
     for truck in sim.engine.trucks.values():
         if truck.company_id == LOW_RATE_CARRIER:
@@ -122,11 +122,7 @@ def test_rate_rise_does_not_reoffer_after_late_but_other_refusals_retry(engine: 
     assert retried[0] == "ask_price" and "offer" in retried
 
     floor = sim._company("Эксп1").policy.margin_floor_pct
-    hour = next(
-        step
-        for step in range(1, 40)
-        if offer_rate(cargo.ladder.price_after(step), floor) >= counter
-    )
+    hour = next(step for step in range(1, 40) if offer_rate(cargo.ladder.price_after(step), floor) >= counter)
     sim.run_until(start + timedelta(hours=hour))
     assert cargo.price_rub > 12_000
     assert _ids(sim, LATE_CARGO, LATE_CARRIER) == late_sent

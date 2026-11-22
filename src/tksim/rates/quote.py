@@ -56,6 +56,30 @@ class RateQuote:
         high = None if self.upper_rub_per_km is None else rubles(self.upper_rub_per_km * self.distance_km)
         return low, high
 
+    def average_ceiling_rub(self) -> int | None:
+        """Потолок роста цены груза: максимальный уровень средних ставок ATI, целые рубли.
+
+        Уровни — Average и верх из средних. Каждый ₽/км умножается на километры
+        снимка (``distance_km``), с тем же округлением, что у средней в рублях.
+        Нет ₽/км или километров — этот уровень не выдумывается. Годная средняя
+        в рублях (``PricesInRub``) тоже уровень Average: её не пересчитываем в ₽/км.
+        Нижняя цена разброса для графика «Направления» в потолок не входит.
+        Нет ни одного уровня — None: цена груза не растёт.
+        """
+        levels: list[int] = []
+        published = self.usable_average()
+        if published is not None:
+            levels.append(rubles(published))
+        distance = self.distance_km
+        if distance is not None and distance > 0:
+            if self.average_rub_per_km is not None:
+                levels.append(rubles(self.average_rub_per_km * distance))
+            if self.upper_rub_per_km is not None:
+                levels.append(rubles(self.upper_rub_per_km * distance))
+        if not levels:
+            return None
+        return max(levels)
+
 
 def gap_quote(
     *,
