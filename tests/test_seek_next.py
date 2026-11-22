@@ -232,6 +232,67 @@ def test_freed_truck_names_its_own_rate_when_the_forwarder_rate_is_short(engine:
     assert f"ТК1 → Эксп1: Готов везти за {_money(NEAR_RATE)} ₽." in titles
 
 
+@pytest.mark.parametrize("pause_over", [False, True])
+def test_round_that_dropped_the_carrier_does_not_repeat_the_named_rate(
+    engine: WorldEngine, pause_over: bool
+) -> None:
+    """Раунд уже снял предложение ТК, а ответ «в силе» только что назвал её ставку.
+
+    Так в диалоге local-20101: ``next:…:own`` назвал 101 976 ₽, следом ушёл offer
+    «Новая ставка 101 976 (было 109 032)» — в диалоге уже была другая ставка экспедитора.
+    Сделку по этому ответу предлагает ТК. Пауза ещё идёт — ответ шёл бы отдельным раундом
+    на встречную; пауза вышла — новым раундом, где у ТК в очереди ровно её ставка.
+    Опрос ``rate:`` этот запрет не включает.
+    """
+    sim = _world(engine)
+    _quoted_from_afar(sim)
+    _move(sim, "ТК1-1", "kzn")
+    sim._carriers()
+    sim._forwarders()
+    sim._carriers()
+    negotiation = sim.negotiations["C-BACK"]
+    # Пустой раунд утра снял offered: встречная была выше потолка и в раунд не попала.
+    negotiation.offered.clear()
+    if pause_over:
+        negotiation.next_round_at = sim.engine.clock.now
+    conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
+    assert conversation is not None
+    cargo = sim.cargos["C-BACK"]
+    prior = sim._post_message(
+        conversation_id=conversation.conversation_id,
+        sender="Эксп1",
+        recipient="ТК1",
+        text=f"Моя ставка {_money(9_000)} ₽.",
+        envelope={
+            "run": sim.engine.run_id,
+            "type": "offer",
+            "offer_id": "prior-offer",
+            "cargo_id": cargo.cargo_id,
+            "forwarder_id": "Эксп1",
+            "from": cargo.origin,
+            "to": cargo.dest,
+            "weight_t": cargo.weight_t,
+            "rate_rub": 9_000,
+            "round": 1,
+        },
+    )
+    sim.seen.add(prior.message_id)
+    sim.bus.ack(prior.message_id)
+
+    sim._forwarders()
+    sim._carriers()
+    sim._forwarders()
+
+    dialog = _dialog(sim, "C-BACK")
+    answer = f"Да, груз C-BACK в силе, ставка {_money(NEAR_RATE)} ₽."
+    index = next(i for i, (kind, text) in enumerate(dialog) if kind == "round_answer" and text == answer)
+    assert [kind for kind, _text in dialog[index + 1 :]] == ["propose_deal", "deal_confirm", "scheduled"]
+    assert not any("Новая ставка" in text for _kind, text in dialog)
+    assert dialog[index + 1] == ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(NEAR_RATE)} ₽.")
+    deal = sim.deals["C-BACK"]
+    assert deal.truck_id == "ТК1-1" and deal.carrier_rate_rub == NEAR_RATE
+
+
 def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngine) -> None:
     """Потолок экспедитора 9 900 ₽ ниже ставки ТК: сделки нет, но ставка запомнена и сработает с ростом цены."""
     sim = _world(engine)
