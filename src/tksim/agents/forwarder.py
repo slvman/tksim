@@ -703,6 +703,7 @@ class ForwarderAgent:
         Встречная остаётся в ``counters`` — когда потолок дорастёт, уйдёт точный ``offer`` по ней.
         Если предыдущее сообщение экспедитора в этом диалоге уже назвало ту же ставку
         («в силе, ставка X» или прошлый опрос), повтор с тем же числом не уходит.
+        Ответ на предварительный опрос ``rate:*`` не заменяет ``offer``: ТК по нему сделку не предлагает.
         ``collect_min`` — окно сбора ответов из блока схемы; None — из настроек компании.
         """
         policy = self.world._company(forwarder_id).policy
@@ -778,6 +779,7 @@ class ForwarderAgent:
         """Предыдущее сообщение экспедитора в этом диалоге уже назвало эту ставку.
 
         «Да, груз в силе, ставка X» и следом «Моя ставка X» — одно число. Повтор не уходит.
+        Исключение — ответ на опрос ``rate:*``: он только уточняет цену, не открывает сделку.
         Сообщение ТК и другая сумма повтор не отменяют: ставку, которую экспедитор ещё не
         называл, он шлёт обычным опросом.
         """
@@ -793,6 +795,8 @@ class ForwarderAgent:
         if last.sender != negotiation.forwarder_id or last.envelope is None:
             return False
         if last.envelope.get("type") not in {"round_answer", "offer"}:
+            return False
+        if last.envelope.get("type") == "round_answer" and str(last.envelope.get("round_id")).startswith("rate:"):
             return False
         named = last.envelope.get("rate_rub")
         if isinstance(named, bool) or not isinstance(named, (int, float)):
