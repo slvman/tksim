@@ -15,6 +15,7 @@ from test_unclaimed_raise import _cargo
 from tksim.agents.rules import (
     POSITION_HORIZON,
     POSITION_ROUNDS,
+    PositionLane,
     away_tail,
     carrier_margin,
     chain_margin,
@@ -27,6 +28,7 @@ from tksim.agents.rules import (
     offer_rate,
     passes_margin,
     position_shift,
+    position_values,
     round_pair_allowed,
     starting_margin_pct,
 )
@@ -622,7 +624,7 @@ const path = require("path");
 const M = require(path.join(process.argv[2], "margin-model.js"));
 const src = fs.readFileSync(path.join(process.argv[2], "margin.js"), "utf8");
 const data = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-const names = ["laneOf", "cityName", "positions", "positionCarrier", "positionValue", "positionEstimate", "positionCity", "positionTerms", "positionRows", "positionBest", "positionShift"];
+const names = ["laneOf", "cityName", "positions", "positionCarrier", "positionValue", "positionEstimate", "positionCity", "positionTerms", "positionRows", "positionLoads", "positionBest", "positionShift"];
 const functions = names.map((name) => {
   const start = src.indexOf(`  function ${name}(`);
   if (start < 0) throw new Error(`missing ${name}`);
@@ -632,8 +634,8 @@ const state = { data: data.model, lanes: new Map(data.model.lanes.map((lane) => 
 const body = `cases.map((cs) => {
   const carrier = positionCarrier(cs.carrier);
   const terms = positionTerms(carrier, cs.from, cs.to);
-  const load = positionBest(carrier, cs.from, "load", true);
-  const move = positionBest(carrier, cs.from, "move", false);
+  const load = positionBest(carrier, cs.from, "load");
+  const move = positionBest(carrier, cs.from, "move");
   return {
     shift: positionShift(carrier, cs.from, cs.to),
     loaded: terms.loaded,
@@ -748,8 +750,11 @@ def test_page_city_value_inputs_match_rules(tmp_path, monkeypatch):
         # Лучший груз и лучший порожний перегон из города — те же, что в расчёте ценности.
         # Первый максимум, как у страницы: она держит строго больший результат.
         others = [dest for dest in codes if dest != case["from"]]
+        rated = [dest for dest in others if lanes[(case["from"], dest)]["average_rub"] is not None]
+        # Веса нет ни у одного направления со средней — они считаются поровну.
+        weighted = [dest for dest in rated if lanes[(case["from"], dest)]["cargo_weight"] > 0] or rated
         best_load = max(
-            (dest for dest in others if lanes[(case["from"], dest)]["cargo_weight"] > 0),
+            weighted,
             key=lambda dest: (
                 lanes[(case["from"], dest)]["average_rub"]
                 - rubles(carrier["cost_rub_per_km"] * lanes[(case["from"], dest)]["km"])
@@ -798,3 +803,58 @@ def test_city_without_its_own_estimate_still_explains_its_neighbours(tmp_path, e
     assert got["move"] == pytest.approx(-got["empty"] + tail)
     # Поправка плеча идёт по тому, что видит ТК: у Казани оценки нет — поправки нет.
     assert got["shift"] == 0 == sim.carrier._shift("ТК1", "msk", "kzn")
+
+
+def _even_model() -> dict:
+    """Модель страницы на двух городах, где у направлений со средней нет весов."""
+    values = {"a": 40_000, "b": 40_000}
+    lanes = [
+        {"from": origin, "to": dest, "km": 100, "average_rub": 120_000, "spread_rub_per_km": None, "cargo_weight": 0}
+        for origin, dest in (("a", "b"), ("b", "a"))
+    ]
+    return {
+        "cities": [{"code": "a", "name": "A"}, {"code": "b", "name": "B"}],
+        "lanes": lanes,
+        "positions": {
+            "horizon": 0.5,
+            "rounds": POSITION_ROUNDS,
+            "weight_t": 20,
+            "cities": [{"code": code, "outgoing": 0, "incoming": 0, "chance": 1.0} for code in ("a", "b")],
+            "carriers": [
+                {
+                    "id": "ТК1",
+                    "share_pct": 100.0,
+                    "cost_rub_per_km": 1_000,
+                    "empty_cost_rub_per_km": 800,
+                    "values": dict(values),
+                    "estimates": dict(values),
+                }
+            ],
+        },
+    }
+
+
+@needs_node
+def test_best_load_falls_back_to_even_weights_like_the_calculation(tmp_path):
+    """Веса нет ни у одного направления со средней: расчёт считает их поровну — и страница тоже."""
+    model = _even_model()
+    lanes = {
+        ("a", "b"): PositionLane(weight=0, rate=120_000, loaded_cost=100_000, empty_cost=80_000),
+        ("b", "a"): PositionLane(weight=0, rate=120_000, loaded_cost=100_000, empty_cost=80_000),
+    }
+    assert position_values(["a", "b"], lanes, horizon=0.5) == {"a": 40_000, "b": 40_000}
+
+    script = tmp_path / "positions.js"
+    script.write_text(POSITIONS_RUNNER, encoding="utf-8")
+    data = tmp_path / "positions.json"
+    data.write_text(json.dumps({"model": model, "cases": [{"carrier": "ТК1", "from": "a", "to": "b"}]}), encoding="utf-8")
+    completed = subprocess.run(
+        ["node", str(script), str(STATIC), str(data)], capture_output=True, text=True, check=False, timeout=60
+    )
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr or completed.stdout)
+    got = json.loads(completed.stdout)[0]
+    # Груз с нулевым весом из выбора не выпадает: он и есть лучший, и его выгода — сама ценность.
+    assert got["bestLoad"] == "b" and got["bestMove"] == "b"
+    assert got["load"] == pytest.approx(120_000 - 100_000 + 0.5 * 40_000)
+    assert got["move"] == pytest.approx(-80_000 + 0.5 * 40_000)

@@ -1224,11 +1224,18 @@
       .filter((row) => row.terms);
   }
 
-  function positionBest(carrier, from, key, onlyWeighted) {
+  /* Направления, которые входят в среднюю выгоду груза: со средней ATI и весом. Если веса нет
+     ни у одного такого направления, они считаются поровну — как в rules.position_table. */
+  function positionLoads(carrier, from) {
+    const rows = positionRows(carrier, from).filter((row) => row.terms.lane.average_rub != null);
+    return rows.some((row) => row.terms.weight > 0) ? rows.filter((row) => row.terms.weight > 0) : rows;
+  }
+
+  /* Лучшее направление из города: "load" — среди грузов, "move" — среди порожних перегонов. */
+  function positionBest(carrier, from, key) {
     let best = null;
-    for (const row of positionRows(carrier, from)) {
+    for (const row of key === "load" ? positionLoads(carrier, from) : positionRows(carrier, from)) {
       if (row.terms[key] == null) continue;
-      if (onlyWeighted && !(row.terms.weight > 0)) continue;
       if (best === null || row.terms[key] > best.terms[key]) best = row;
     }
     return best;
@@ -1244,8 +1251,8 @@
 
   function positionTip(carrier, item, value) {
     const city = positionCity(item.code);
-    const load = positionBest(carrier, item.code, "load", true);
-    const move = positionBest(carrier, item.code, "move", false);
+    const load = positionBest(carrier, item.code, "load");
+    const move = positionBest(carrier, item.code, "move");
     const estimate = positionEstimate(carrier.id, item.code);
     return (node) => {
       ttHead(node, `${item.name} · ${carrier.id}`);
@@ -1385,8 +1392,8 @@
     const body = html("tbody");
     for (const from of state.data.cities) {
       const best = {
-        load: positionBest(carrier, from.code, "load", true),
-        move: positionBest(carrier, from.code, "move", false),
+        load: positionBest(carrier, from.code, "load"),
+        move: positionBest(carrier, from.code, "move"),
       };
       for (const row of positionRows(carrier, from.code)) {
         const terms = row.terms;
