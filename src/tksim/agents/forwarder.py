@@ -266,9 +266,10 @@ class ForwarderAgent:
         """ТК назвала в вопросе свою ставку: теперь это её последняя ставка в переговорах по грузу.
 
         Так ТК ищет продолжение для машины без следующего рейса. Ставка заменяет названную раньше
-        и работает как любая встречная: не выше потолка — в ответе экспедитор называет ровно её и
-        шлёт по ней ставку в раунде; выше потолка — ждёт роста цены груза, а в раунд со ставкой
-        ТК не входит. Ставки в вопросе нет, переговоров по грузу этот экспедитор не ведёт или
+        и работает как любая встречная: не выше потолка — в ответе экспедитор называет ровно её.
+        Отдельный опрос с тем же числом не уходит: предыдущее сообщение его уже назвало. Выше
+        потолка — ждёт роста цены груза, а в раунд со ставкой ТК не входит, пока потолок её не
+        покроет. Ставки в вопросе нет, переговоров по грузу этот экспедитор не ведёт или
         ставка сейчас в торге — ничего не меняется.
         """
         offer = cast(Offer, flow.offer)
@@ -700,6 +701,10 @@ class ForwarderAgent:
         Если ставка ТК строго больше текущей ставки экспедитора более чем на ``over_pct`` (число блока
         схемы, по умолчанию ``CARRIER_ASK_OVER_PCT``), свою цену не называем: диалог закрывается.
         Встречная остаётся в ``counters`` — когда потолок дорастёт, уйдёт точный ``offer`` по ней.
+        Повтор с тем же числом не уходит, только если предыдущее сообщение — ответ «в силе»
+        на поиск продолжения (``next:``) или обратный груз (``return:``): сделку по нему
+        предлагает ТК. Опрос ставки для круга (``rate:``) и освежение перед сделкой число
+        только запоминают, принятие встречной — этот ``offer``.
         ``collect_min`` — окно сбора ответов из блока схемы; None — из настроек компании.
         """
         policy = self.world._company(forwarder_id).policy
@@ -722,6 +727,9 @@ class ForwarderAgent:
                     continue
             # _counters уже оставил только доступные встречные: прежняя ставка
             # отклонённого предложения больше не ограничивает точное принятие.
+            # Ответ «в силе, ставка X» только что назвал X: «Моя ставка X» — повтор.
+            if self._same_rate_just_named(negotiation, carrier_id, rate):
+                continue
             batch.append((carrier_id, rate))
             exact.add(carrier_id)
         for carrier_id, offer_id in negotiation.offered.items():
@@ -742,6 +750,8 @@ class ForwarderAgent:
                 offer.counter_rate_rub, self._gap_reference_rate(offer, ceiling), over_pct=over_pct
             ):
                 self._close_high_ask_dialog(offer)
+                continue
+            if self._same_rate_just_named(negotiation, carrier_id, ceiling):
                 continue
             batch.append((carrier_id, ceiling))
         if not batch or not self.world._dialogs_allowed():
@@ -765,6 +775,34 @@ class ForwarderAgent:
                 negotiation.awaiting_counter.discard(carrier_id)
             return False
         return True
+
+    def _same_rate_just_named(self, negotiation: Negotiation, carrier_id: str, rate: int) -> bool:
+        """Ответ «в силе» назвал эту ставку, и сделку по этому ответу предлагает ТК.
+
+        Так у поиска продолжения (``next:``) и обратного груза (``return:``): следом
+        «Моя ставка» с тем же числом — повтор. Опрос ставки для круга (``rate:``) и
+        освежение перед сделкой сделку по грузу не открывают. Там опрос и есть принятие
+        встречной: если первое плечо уже недоступно, без него сделку некому начать.
+        """
+        offer_id = negotiation.offered.get(carrier_id)
+        offer = None if offer_id is None else self.world.offers.get(offer_id)
+        conversation_id = None if offer is None else offer.conversation_id
+        if not conversation_id:
+            return False
+        messages = self.world.bus.messages_in(conversation_id)
+        if not messages:
+            return False
+        last = messages[-1]
+        envelope = last.envelope
+        if last.sender != negotiation.forwarder_id or envelope is None or envelope.get("type") != "round_answer":
+            return False
+        round_id = envelope.get("round_id")
+        if not isinstance(round_id, str) or not round_id.startswith(("next:", "return:")):
+            return False
+        named = envelope.get("rate_rub")
+        if isinstance(named, bool) or not isinstance(named, (int, float)):
+            return False
+        return int(named) == int(rate)
 
     @staticmethod
     def _gap_reference_rate(offer: Offer, ceiling: int) -> int:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from test_ask_price import _ask, _human, _round_asks
@@ -172,7 +174,8 @@ def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldE
 def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine: WorldEngine) -> None:
     """Ставка ТК укладывается в потолок: экспедитор платит ровно её, и в ответе та же сумма.
 
-    Ставка раунда ниже, но этой ТК она бы не ушла: следом идёт «Моя ставка» по её же сумме.
+    Вопрос не из поиска продолжения и не про обратный груз: ТК по ответу сделку не открывает.
+    Ставка раунда ниже, поэтому следом идёт «Моя ставка» по сумме этой ТК — это принятие встречной.
     """
     sim, ask = _price_asked(engine, _back(engine.clock.now, 21_000.0))
     negotiation = sim.negotiations["C-BACK"]
@@ -189,6 +192,35 @@ def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine
     assert last.envelope is not None and last.envelope["type"] == "offer"
     assert last.envelope["rate_rub"] == 18_720 and last.envelope["offer_id"] != ask.offer_id
     assert _human(last.text) == f"Моя ставка {_money(18_720)} ₽."
+
+
+def test_rate_poll_does_not_block_accepting_quote_when_first_leg_expires(engine: WorldEngine) -> None:
+    """Опрос цены не предлагает сделку: после потери первого плеча встречную принимает экспедитор."""
+    now = engine.clock.now
+    sim, back = _price_asked(engine, _back(now, 21_000.0))
+    assert back.counter_rate_rub == 18_720 <= offer_rate(21_000, 10)
+
+    _ask(sim, _out(now), "ask")
+    polls = _round_asks(sim)
+    assert len(polls) == 1 and polls[0]["round_id"].startswith("rate:")
+    assert polls[0]["cargo_id"] == "C-BACK" and polls[0]["with_cargo_id"] == "C-ASK"
+    sim.cargos["C-ASK"].state = "expired"
+
+    sim._forwarder_inbox("Эксп1")
+    sim._read_inbox("ТК1")
+    assert _answers(sim)[0]["rate_rub"] == 18_720
+    assert sim.deals == {}
+
+    sim.run_until(now + timedelta(minutes=29))
+
+    assert set(sim.deals) == {"C-BACK"}
+    assert sim.deals["C-BACK"].carrier_rate_rub == 18_720
+    offers = [
+        message.envelope
+        for message in sim.bus.messages_in(back.conversation_id or "")
+        if message.envelope and message.envelope.get("type") == "offer"
+    ]
+    assert len(offers) == 1 and offers[0]["rate_rub"] == 18_720
 
 
 def test_price_request_without_negotiation_or_price_still_has_no_number(engine: WorldEngine) -> None:
