@@ -12,7 +12,9 @@ from tksim.scenario import Scenario, load_scenario
 from tksim.world.engine import WorldEngine
 
 # Один тест не должен держать CI десятки минут; интеграционные прогоны тоже исполняются.
-_TEST_DEADLINE_S = 150
+# Потолок цены — верхняя средняя ATI, часто около +14 % к средней, а не +40 %.
+# Груз дольше остаётся в поиске, день симуляции тяжелее: запас к прежним 150 с.
+_TEST_DEADLINE_S = 480
 
 
 @pytest.fixture(autouse=True)
