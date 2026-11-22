@@ -239,3 +239,36 @@ def test_file_saved_before_the_price_request_entry_gets_its_chain(tmp_path: Path
         }
         assert data["catalog"]["stages"]["ask"] == "после запроса ставки"
     assert _company(app, "ТК1").flow.entry("price_request") is not None
+
+
+def test_yes_and_no_exits_are_bright_green_and_red(tmp_path: Path) -> None:
+    """«Да» на схеме — яркий зелёный, «нет» — яркий красный: подпись, линия и список выходов."""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        css = client.get("/static/algorithm.css").text
+        script = client.get("/static/algorithm.js").text
+
+    assert "--port-yes: #00e676;" in css
+    assert "--port-no: #ff3b30;" in css
+    for selector in (
+        '.algo-port[data-port="yes"]',
+        '.algo-port[data-port="no"]',
+        '.algo-edge-group[data-port="yes"] .algo-edge',
+        '.algo-edge-group[data-port="no"] .algo-edge',
+        ".algo-links b.is-yes",
+        ".algo-links b.is-no",
+    ):
+        assert selector in css, selector
+    yes = css.index('.algo-port[data-port="yes"]')
+    no = css.index('.algo-port[data-port="no"]')
+    hover = css.index(".algo-port:hover")
+    # Цвет ветки перекрывает «не подключён» / «диалог закрыт», а наведение — цвет ветки.
+    assert css.index(".algo-port.is-free {") < yes < hover
+    assert css.index(".algo-port.is-open {") < no < hover
+    assert "color: var(--port-yes)" in css[yes:no]
+    assert "color: var(--port-no)" in css[no:hover]
+    assert "background: #123d28" in css[yes:no]
+    assert "background: #3d1818" in css[no:hover]
+    # Подпись выхода берёт ключ порта: CSS красит data-port, список в свойствах — is-yes / is-no.
+    assert "dot.dataset.port = port.key" in script
+    assert 'port.key === "yes" ? "is-yes" : port.key === "no" ? "is-no"' in script

@@ -10,6 +10,9 @@ body.algo-page {
   --check: var(--blue);
   --wait: #c79bf2;
   --action: #4fc3c7;
+  /* Выходы «да» / «нет»: яркие, чтобы ветки не сливались на тёмном холсте. */
+  --port-yes: #00e676;
+  --port-no: #ff3b30;
 }
 /* Шапка в одну низкую строку: вкладки ТК стоят рядом с навигацией, а не отдельной полосой. */
 body.algo-page .top { flex: none; flex-wrap: wrap; gap: 2px 12px; height: auto; min-height: 34px; padding: 3px 12px; }
@@ -169,12 +172,14 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
 .algo-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .algo-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
 .algo-edge { fill: none; stroke: var(--muted); stroke-width: 1.6; pointer-events: none; }
+.algo-edge-group[data-port="yes"] .algo-edge { stroke: var(--port-yes); }
+.algo-edge-group[data-port="no"] .algo-edge { stroke: var(--port-no); }
 .algo-edge-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; pointer-events: stroke; }
 .algo-edge-group:hover .algo-edge { stroke: var(--text); }
 .algo-edge-group.is-selected .algo-edge { stroke: var(--amber); stroke-width: 2.4; }
 .algo-edge-group.is-dim .algo-edge { opacity: 0.35; }
 .algo-edge-ghost { fill: none; stroke: var(--amber); stroke-width: 2; stroke-dasharray: 6 5; pointer-events: none; }
-#algo-arrow path { fill: var(--muted); }
+#algo-arrow path { fill: context-stroke; }
 #algo-arrow-on path { fill: var(--amber); }
 
 .algo-node {
@@ -244,13 +249,23 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
   line-height: 1;
   cursor: crosshair;
 }
-.algo-port:hover,
-.algo-port.is-armed { background: var(--amber); border-color: var(--amber); color: var(--ink); }
 .algo-port.is-free { border-color: var(--danger); color: var(--danger); }
 /* Пустой выход за отказом — не ошибка: диалог закрыт. */
 .algo-port.is-open { border-style: dashed; color: var(--muted); }
-.algo-port.is-free:hover,
-.algo-port.is-free.is-armed { color: var(--ink); }
+.algo-port[data-port="yes"] {
+  color: var(--port-yes);
+  border-color: var(--port-yes);
+  background: #123d28;
+}
+.algo-port[data-port="no"] {
+  color: var(--port-no);
+  border-color: var(--port-no);
+  background: #3d1818;
+}
+.algo-port.is-free[data-port="yes"],
+.algo-port.is-free[data-port="no"] { border-style: dashed; }
+.algo-port:hover,
+.algo-port.is-armed { background: var(--amber); border-color: var(--amber); color: var(--ink); }
 .algo-port[data-side="down"] { left: 50%; bottom: 0; transform: translate(-50%, 50%); }
 .algo-port[data-side="right"] { right: 0; top: 50%; transform: translate(50%, -50%); }
 
@@ -351,6 +366,8 @@ body.algo-page .top .algo-tabs { margin-left: 12px; }
 .algo-links { margin: 0 0 10px; padding: 0; list-style: none; }
 .algo-links li { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
 .algo-links b { flex: none; min-width: 34px; font-weight: 650; }
+.algo-links b.is-yes { color: var(--port-yes); }
+.algo-links b.is-no { color: var(--port-no); }
 .algo-links span { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .algo-links .is-free { color: var(--danger); }
 .algo-actions { display: flex; flex-wrap: wrap; gap: 6px; }
