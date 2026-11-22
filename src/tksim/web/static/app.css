@@ -1377,6 +1377,13 @@ svg .hov:hover line { stroke-opacity: 0.35; }
 }
 .chart-sub { margin: -4px 0 0; color: var(--muted); font-size: 12px; }
 .chart { min-height: 40px; }
+/* Высоту окна (прежние 10 строк) ставит stats.js: directionsViewPx. Лишние направления — скролл здесь. */
+#rep-dirs {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
 .chart svg { display: block; }
 .chart-legend {
   display: flex;

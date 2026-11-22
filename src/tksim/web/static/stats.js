@@ -894,14 +894,33 @@ function coverageHtml(stats) {
   return { html, note };
 }
 
+/** Геометрия графика направлений. visible — сколько строк было видно до скролла. */
+function directionFrame() {
+  return { head: 22, row: 26, tail: 6, visible: 10 };
+}
+
+/** Высота окна графика: сколько занимали прежние 10 строк. Лишние направления скроллятся внутри. */
+function directionsViewPx() {
+  const frame = directionFrame();
+  return frame.head + frame.visible * frame.row + frame.tail;
+}
+
+/** «средняя ATI 60 680 ₽ (53 300–97 580)». Скобки только если в снимке есть и мин, и макс. */
+function atiAverageText(row) {
+  if (row.ati_avg_rub == null) return "средняя ATI нет данных ATI";
+  const avg = `средняя ATI ${rubText(row.ati_avg_rub)}`;
+  if (row.ati_min_rub == null || row.ati_max_rub == null) return avg;
+  return `${avg} (${absNum(row.ati_min_rub)}–${absNum(row.ati_max_rub)})`;
+}
+
 function directionsSvg(w, rows) {
-  const top = rows.slice(0, 10);
-  const rowH = 26;
+  const frame = directionFrame();
+  const rowH = frame.row;
   const L = Math.min(210, Math.max(150, w * 0.3));
   const R = 96;
-  const T = 22;
-  const h = T + top.length * rowH + 6;
-  const values = top.flatMap((row) => [row.avg_rub, row.ati_avg_rub]).filter((v) => v != null);
+  const T = frame.head;
+  const h = T + rows.length * rowH + frame.tail;
+  const values = rows.flatMap((row) => [row.avg_rub, row.ati_avg_rub, row.ati_min_rub, row.ati_max_rub]).filter((v) => v != null);
   const step = niceStep(Math.max(1, ...values) / 4);
   const hi = Math.ceil(Math.max(1, ...values) / step) * step;
   const X = (v) => L + (v / hi) * (w - L - R);
@@ -911,7 +930,7 @@ function directionsSvg(w, rows) {
     s += `<text x="${f1(X(v))}" y="${T - 10}" text-anchor="middle" class="ax">${kRub(v)}</text>`;
   }
   s += `<text x="${w - 36}" y="${T - 10}" text-anchor="end" class="ax">к ATI</text><text x="${w - 2}" y="${T - 10}" text-anchor="end" class="ax">гр.</text>`;
-  top.forEach((row, i) => {
+  rows.forEach((row, i) => {
     const y = T + i * rowH + rowH / 2;
     const name = `${cityName(row.origin)} → ${cityName(row.dest)}`;
     const both = row.avg_rub != null && row.ati_avg_rub != null && row.ati_avg_rub > 0;
@@ -921,20 +940,27 @@ function directionsSvg(w, rows) {
       `<b>${esc(name)}</b>`,
       `грузов ${row.count} (${pctText(row.share_pct, 1)}; ожидалось ${pctText(row.weight_pct, 1)})`,
       `средняя в прогоне ${row.avg_rub == null ? "—" : rubText(row.avg_rub)}${row.samples === 1 ? ", один груз" : ""}`,
-      `средняя ATI ${row.ati_avg_rub == null ? "нет данных ATI" : rubText(row.ati_avg_rub)}`,
+      atiAverageText(row),
       delta === null ? "" : `разница ${signedPct(delta, 1)}`,
     ]
       .filter(Boolean)
       .join("<br>");
     s += `<g data-tip="${esc(tip)}"><rect x="0" y="${f1(y - rowH / 2)}" width="${w}" height="${rowH}" fill="transparent"/>`;
     s += `<text x="${f1(L - 12)}" y="${f1(y + 4)}" text-anchor="end" class="lb">${esc(name)}</text>`;
+    if (row.ati_min_rub != null && row.ati_max_rub != null) {
+      const x1 = X(Math.min(row.ati_min_rub, row.ati_max_rub));
+      const x2 = X(Math.max(row.ati_min_rub, row.ati_max_rub));
+      s += `<g class="ati-band"><line x1="${f1(x1)}" x2="${f1(x2)}" y1="${y}" y2="${y}" stroke="${CH.muted}" stroke-width="1.5"/>`;
+      s += `<line x1="${f1(x1)}" x2="${f1(x1)}" y1="${f1(y - 4)}" y2="${f1(y + 4)}" stroke="${CH.muted}" stroke-width="1.5"/>`;
+      s += `<line x1="${f1(x2)}" x2="${f1(x2)}" y1="${f1(y - 4)}" y2="${f1(y + 4)}" stroke="${CH.muted}" stroke-width="1.5"/></g>`;
+    }
     if (both) s += `<line x1="${f1(X(Math.min(row.avg_rub, row.ati_avg_rub)))}" x2="${f1(X(Math.max(row.avg_rub, row.ati_avg_rub)))}" y1="${y}" y2="${y}" stroke="${tone}" stroke-width="3" stroke-opacity=".4"/>`;
     if (row.ati_avg_rub != null) s += `<circle cx="${f1(X(row.ati_avg_rub))}" cy="${y}" r="5.5" fill="${CH.panel}" stroke="${CH.muted}" stroke-width="1.8"/>`;
     if (row.avg_rub != null) s += `<circle cx="${f1(X(row.avg_rub))}" cy="${y}" r="5" fill="${tone}"/>`;
     s += `<text x="${w - 36}" y="${f1(y + 4)}" text-anchor="end" class="lb" style="fill:${tone};font-weight:600">${delta === null ? "—" : signedPct(delta)}</text>`;
     s += `<text x="${w - 2}" y="${f1(y + 4)}" text-anchor="end" class="lb mu">${row.count}</text></g>`;
   });
-  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Ставка прогона против средней ATI по направлениям">${s}</svg>`;
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Ставка прогона против средней ATI по направлениям, с минимумом и максимумом">${s}</svg>`;
 }
 
 function directionsNote() {
@@ -1201,6 +1227,8 @@ function renderReport() {
   setHtml("#rep-direct-profit", direct.html);
   setHtml("#rep-direct-note", direct.note);
   const directions = state.freight.directions || [];
+  const dirsNode = reportEl.querySelector("#rep-dirs");
+  if (dirsNode) dirsNode.style.maxHeight = `${directionsViewPx()}px`;
   if (widths[1] > 0) setHtml("#rep-dirs", directions.length ? directionsSvg(widths[1], directions) : '<p class="freight-empty">Грузов ещё нет</p>');
   setHtml("#rep-dirs-note", directionsNote());
   const offers = offersHtml(stats);

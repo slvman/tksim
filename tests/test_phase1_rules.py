@@ -127,12 +127,16 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     assert quote.vat_basis == "without_vat"
     assert quote.average_rub_per_km == per_km
     assert quote.usable_average() == per_km * quote.distance_km
+    # Нижняя 65 и верхняя 119 ₽/км × 820 км — те же поля снимка, что и средняя.
+    assert quote.bounds_rub() == (65 * 820, 119 * 820)
     lighter = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=12)
     assert lighter.source == "gap"
     assert lighter.usable_average() is None
+    assert lighter.bounds_rub() == (None, None)
     gap = GapRateProvider().quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
     assert gap.source == "gap"
     assert gap.usable_average() is None
+    assert gap.bounds_rub() == (None, None)
     fractional = parse_average_prices(
         {
             "Prices": {"AveragePrice": 73.2, "UpperPrice": 85.5, "BottomPrice": 62},
@@ -148,6 +152,7 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     )
     assert fractional.average_rub == 51_601
     assert fractional.average_rub_per_km == 73.2
+    assert fractional.bounds_rub() == (43_710, 60_278)
     with_vat = parse_average_prices(
         {"PricesInRub": {"AveragePrice": 1000}, "WithNDS": True},
         from_city_id=3611,
@@ -157,6 +162,35 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
         demo=True,
     )
     assert with_vat.source == "gap"
+    assert with_vat.bounds_rub() == (None, None)
+    no_distance = parse_average_prices(
+        {
+            "Prices": {"AveragePrice": 74, "UpperPrice": 119, "BottomPrice": 65},
+            "PricesInRub": {"AveragePrice": 60_680},
+            "WithNDS": False,
+        },
+        from_city_id=3611,
+        to_city_id=80,
+        body_type="tent",
+        weight_t=20,
+        demo=True,
+    )
+    assert no_distance.usable_average() == 60_680
+    assert no_distance.bounds_rub() == (None, None)
+    only_upper = parse_average_prices(
+        {
+            "Prices": {"AveragePrice": 74, "UpperPrice": 119},
+            "PricesInRub": {"AveragePrice": 60_680},
+            "Distance": 820,
+            "WithNDS": False,
+        },
+        from_city_id=3611,
+        to_city_id=80,
+        body_type="tent",
+        weight_t=20,
+        demo=True,
+    )
+    assert only_upper.bounds_rub() == (None, 97_580)
     spreads = provider.lane_quotes()
     assert mean_spread(spreads) is not None
     wide = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=20)
