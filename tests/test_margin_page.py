@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 
 from test_unclaimed_raise import _cargo
 from tksim.agents.rules import (
+    POSITION_HORIZON,
+    POSITION_ROUNDS,
     away_tail,
     carrier_margin,
     chain_margin,
@@ -24,9 +26,11 @@ from tksim.agents.rules import (
     minimum_second_leg_rate,
     offer_rate,
     passes_margin,
+    position_shift,
     round_pair_allowed,
     starting_margin_pct,
 )
+from tksim.algorithm import POSITION_SHARE_DEFAULT
 from tksim.cargo.ladder import make_ladder
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
@@ -607,3 +611,154 @@ def _sim_cases() -> list[dict]:
         }
     )
     return cases
+
+
+POSITIONS_RUNNER = r"""
+const fs = require("fs");
+const vm = require("vm");
+const path = require("path");
+const M = require(path.join(process.argv[2], "margin-model.js"));
+const src = fs.readFileSync(path.join(process.argv[2], "margin.js"), "utf8");
+const data = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const names = ["laneOf", "cityName", "positions", "positionCarrier", "positionValue", "positionCity", "positionTerms", "positionRows", "positionBest", "positionShift"];
+const functions = names.map((name) => {
+  const start = src.indexOf(`  function ${name}(`);
+  if (start < 0) throw new Error(`missing ${name}`);
+  return src.slice(start, src.indexOf("\n  }\n", start) + 5);
+}).join("\n");
+const state = { data: data.model, lanes: new Map(data.model.lanes.map((lane) => [`${lane.from}>${lane.to}`, lane])) };
+const body = `cases.map((cs) => {
+  const carrier = positionCarrier(cs.carrier);
+  const terms = positionTerms(carrier, cs.from, cs.to);
+  const load = positionBest(carrier, cs.from, "load", true);
+  const move = positionBest(carrier, cs.from, "move", false);
+  return {
+    shift: positionShift(carrier, cs.from, cs.to),
+    loaded: terms.loaded,
+    empty: terms.empty,
+    profit: terms.profit,
+    load: terms.load,
+    move: terms.move,
+    weight: terms.weight,
+    chance: positionCity(cs.from).chance,
+    bestLoad: load ? load.to : null,
+    bestMove: move ? move.to : null,
+    rows: positionRows(carrier, cs.from).length,
+  };
+})`;
+console.log(JSON.stringify(vm.runInNewContext(functions + "\n" + body, { state, M, cases: data.cases })));
+"""
+
+
+def test_margin_model_carries_city_values_and_their_inputs(tmp_path, monkeypatch):
+    """Блок «Ценность всех городов»: числа прогона и все входы расчёта — веса, средние, ₽/км, доля."""
+    with _client(tmp_path, monkeypatch) as client:
+        model = client.get("/api/margin-model").json()
+        sim = client.app.state.session.sim
+        scenario = sim.engine.scenario
+        live = {
+            company.company_id: sim._position_values(company.company_id)
+            for company in scenario.companies
+            if company.kind == "carrier"
+        }
+        lanes = sim._lanes()
+    positions = model["positions"]
+    assert positions["horizon"] == POSITION_HORIZON
+    assert positions["rounds"] == POSITION_ROUNDS
+    assert positions["weight_t"] == 20
+
+    codes = [item["code"] for item in model["cities"]]
+    assert [row["code"] for row in positions["cities"]] == codes
+    assert {(row["from"], row["to"]): row["cargo_weight"] for row in model["lanes"]} == {
+        pair: weight for pair, (weight, _average) in lanes.items()
+    }
+    for row in positions["cities"]:
+        outgoing = sum(weight for (origin, _dest), (weight, _avg) in lanes.items() if origin == row["code"])
+        incoming = sum(weight for (_origin, dest), (weight, _avg) in lanes.items() if dest == row["code"])
+        assert (row["outgoing"], row["incoming"]) == (outgoing, incoming)
+        assert row["chance"] == pytest.approx(1.0 if incoming <= 0 else min(1.0, outgoing / incoming))
+
+    assert [row["id"] for row in positions["carriers"]] == ["ТК1", "ТК2", "ТК3"]
+    for row in positions["carriers"]:
+        assert row["values"] == {code: live[row["id"]].get(code) for code in codes}
+        assert row["share_pct"] == POSITION_SHARE_DEFAULT
+        company = next(item for item in model["companies"] if item["id"] == row["id"])
+        assert row["cost_rub_per_km"] == company["cost_rub_per_km"]
+        assert row["empty_cost_rub_per_km"] == company["empty_cost_rub_per_km"]
+    # Числа снимка data/: Москва — лучший город, Краснодар — худший (docs/rules.md).
+    first = positions["carriers"][0]["values"]
+    assert first["msk"] == 40_353 and first["krd"] == -24_759
+    assert max(first, key=lambda code: first[code]) == "msk"
+    assert min(first, key=lambda code: first[code]) == "krd"
+
+
+def test_margin_page_shows_the_city_value_block(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        page = client.get("/margin")
+    assert "<h2>Ценность всех городов</h2>" in page.text
+    assert 'id="positions"' in page.text and 'id="pos-lanes"' in page.text
+    source = (STATIC / "margin.js").read_text(encoding="utf-8")
+    assert "renderPositions(c);" in source
+
+
+@needs_node
+def test_page_city_value_inputs_match_rules(tmp_path, monkeypatch):
+    """Поправка плеча и слагаемые ценности на странице — те же, что в rules.py."""
+    with _client(tmp_path, monkeypatch) as client:
+        model = client.get("/api/margin-model").json()
+    codes = [item["code"] for item in model["cities"]]
+    cases = [
+        {"carrier": carrier, "from": origin, "to": dest}
+        for carrier in ("ТК1", "ТК3")
+        for origin, dest in (("msk", "krd"), ("krd", "msk"), ("kzn", "sam"), ("yar", "vrn"))
+    ]
+    script = tmp_path / "positions.js"
+    script.write_text(POSITIONS_RUNNER, encoding="utf-8")
+    data = tmp_path / "positions.json"
+    data.write_text(json.dumps({"model": model, "cases": cases}), encoding="utf-8")
+    completed = subprocess.run(
+        ["node", str(script), str(STATIC), str(data)], capture_output=True, text=True, check=False, timeout=60
+    )
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr or completed.stdout)
+    results = json.loads(completed.stdout)
+
+    horizon = model["positions"]["horizon"]
+    lanes = {(row["from"], row["to"]): row for row in model["lanes"]}
+    carriers = {row["id"]: row for row in model["positions"]["carriers"]}
+    for case, got in zip(cases, results, strict=True):
+        carrier = carriers[case["carrier"]]
+        lane = lanes[(case["from"], case["to"])]
+        values = carrier["values"]
+        loaded = rubles(carrier["cost_rub_per_km"] * lane["km"])
+        empty = rubles(carrier["empty_cost_rub_per_km"] * lane["km"])
+        tail = horizon * values[case["to"]]
+        assert got["shift"] == position_shift(values[case["from"]], values[case["to"]], carrier["share_pct"])
+        assert (got["loaded"], got["empty"]) == (loaded, empty)
+        assert got["profit"] == pytest.approx(lane["average_rub"] - loaded)
+        assert got["load"] == pytest.approx(lane["average_rub"] - loaded + tail)
+        assert got["move"] == pytest.approx(-empty + tail)
+        assert got["weight"] == lane["cargo_weight"]
+        assert got["chance"] == pytest.approx(
+            next(row["chance"] for row in model["positions"]["cities"] if row["code"] == case["from"])
+        )
+        assert got["rows"] == len(codes) - 1
+        # Лучший груз и лучший порожний перегон из города — те же, что в расчёте ценности.
+        # Первый максимум, как у страницы: она держит строго больший результат.
+        others = [dest for dest in codes if dest != case["from"]]
+        best_load = max(
+            (dest for dest in others if lanes[(case["from"], dest)]["cargo_weight"] > 0),
+            key=lambda dest: (
+                lanes[(case["from"], dest)]["average_rub"]
+                - rubles(carrier["cost_rub_per_km"] * lanes[(case["from"], dest)]["km"])
+                + horizon * values[dest]
+            ),
+        )
+        best_move = max(
+            others,
+            key=lambda dest: (
+                -rubles(carrier["empty_cost_rub_per_km"] * lanes[(case["from"], dest)]["km"]) + horizon * values[dest]
+            ),
+        )
+        assert got["bestLoad"] == best_load
+        assert got["bestMove"] == best_move
