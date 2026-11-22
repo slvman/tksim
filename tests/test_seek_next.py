@@ -6,7 +6,7 @@
 
 Теперь у схемы ТК есть вход «Машина остаётся без рейса» с блоком «Искать продолжение».
 ТК перебирает запомненные грузы, считает свою ставку для этой машины и, если та ниже уже
-названной, спрашивает экспедитора: «Ищу груз для машины. Груз … ещё в силе? Какая ставка?».
+названной, спрашивает экспедитора: «Груз … ещё в силе? Какая ставка?».
 Ставка экспедитора проходит порог машины — ТК берёт груз по ней. Не проходит — ТК называет
 свою (блок «Назвать свою ставку»): «Готов везти груз … за X ₽. Груз ещё в силе?». Экспедитор
 запоминает X как встречную ТК (блок «Запомнить ставку ТК»): приемлема — называет ровно её,
@@ -191,7 +191,7 @@ def test_freed_truck_takes_the_cargo_at_the_forwarder_rate(engine: WorldEngine) 
     assert "rate_rub" not in ask and "with_cargo_id" not in ask
     # Свою ставку ТК не называет: ставка экспедитора 13 000 × (1 − 15 %) выше её 10 700 ₽.
     assert _dialog(sim, "C-BACK")[2:] == [
-        ("round_ask", "Ищу груз для машины. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(11_050)} ₽."),
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(11_050)} ₽."),
         ("deal_confirm", "Подтверждаю перевозку."),
@@ -202,7 +202,7 @@ def test_freed_truck_takes_the_cargo_at_the_forwarder_rate(engine: WorldEngine) 
     assert sim.plans["C-BACK"].deadhead_km == 0
     assert sim.carrier._pending == {} and _named(sim) == []
     titles = [row["card_title"] for row in _cargo_messages(sim, "C-BACK")]
-    assert "ТК1 → Эксп1: Ищу груз для машины. Ещё в силе? Какая ставка?" in titles
+    assert "ТК1 → Эксп1: Ещё в силе? Какая ставка?" in titles
 
 
 def test_freed_truck_names_its_own_rate_when_the_forwarder_rate_is_short(engine: WorldEngine) -> None:
@@ -213,7 +213,7 @@ def test_freed_truck_names_its_own_rate_when_the_forwarder_rate_is_short(engine:
     sim._settle()
     assert _named(sim) == [NEAR_RATE]
     assert _dialog(sim, "C-BACK")[2:] == [
-        ("round_ask", "Ищу груз для машины. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(10_500)} ₽."),
         ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽. Груз ещё в силе?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(NEAR_RATE)} ₽."),
@@ -241,7 +241,7 @@ def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngin
     assert _named(sim) == [NEAR_RATE]
     # Экспедитор оба раза называет свою ставку раунда: цена × (1 − 15 %).
     assert _dialog(sim, "C-BACK")[2:] == [
-        ("round_ask", "Ищу груз для машины. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
         ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽. Груз ещё в силе?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
@@ -391,7 +391,7 @@ def test_cargo_any_forwarder_rate_suits_is_still_asked(engine: WorldEngine) -> N
     asks = _next_asks(sim)
     assert len(asks) == 1 and "rate_rub" not in asks[0]
     assert _dialog(sim, "C-BACK")[2:] == [
-        ("round_ask", "Ищу груз для машины. Груз C-BACK ещё в силе? Какая ставка?"),
+        ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(10_500)} ₽."),
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(10_500)} ₽."),
         ("deal_confirm", "Подтверждаю перевозку."),
