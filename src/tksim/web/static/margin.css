@@ -181,24 +181,39 @@ body.margin-page { overflow: hidden; }
 .mg-tooltip .tt-foot { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
 
 .mg-table-wrap summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.mg-table-wrap table, .mg-split-table {
+.mg-table-wrap table, .mg-split-table, .mg-pos-table table {
   border-collapse: collapse;
   width: 100%;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   margin-top: 6px;
 }
-.mg-table-wrap th, .mg-table-wrap td, .mg-split-table th, .mg-split-table td {
+.mg-table-wrap th, .mg-table-wrap td, .mg-split-table th, .mg-split-table td,
+.mg-pos-table th, .mg-pos-table td {
   padding: 3px 8px;
   border-bottom: 1px solid var(--mg-grid);
   text-align: right;
   white-space: nowrap;
 }
-.mg-table-wrap th, .mg-split-table th { color: var(--muted); font-weight: 500; }
+.mg-table-wrap th, .mg-split-table th, .mg-pos-table th { color: var(--muted); font-weight: 500; }
 .mg-table-wrap th:first-child, .mg-table-wrap td:first-child,
-.mg-split-table th:first-child, .mg-split-table td:first-child { text-align: left; }
+.mg-split-table th:first-child, .mg-split-table td:first-child,
+.mg-pos-table th:first-child, .mg-pos-table td:first-child { text-align: left; }
 .mg-table-wrap { max-height: 340px; overflow: auto; }
 .mg-table-wrap tr.is-deal td { color: var(--amber); }
+
+/* Ценность городов: столбец выбранной ТК подсвечен, минус — янтарём. */
+.mg-pos-table { overflow: auto; }
+.mg-pos-table td.pos-value { color: var(--text); }
+.mg-pos-table th.is-on, .mg-pos-table td.pos-value.is-on {
+  background: rgba(240, 180, 41, 0.08);
+  font-weight: 600;
+}
+.mg-pos-table td.pos-value.is-bad { color: var(--amber); }
+.mg-pos-table td.pos-value:hover, .mg-pos-table td.pos-value:focus-visible {
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
 
 /* Сегментированная полоса: одна цена, разделённая на части. */
 .mg-split-bar {

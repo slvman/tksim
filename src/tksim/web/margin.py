@@ -2,7 +2,8 @@
 
 Страница сама ничего не решает за агентов: она повторяет формулы ``tksim.agents.rules`` и лестницы
 в ``static/margin-model.js`` и рисует их во времени. Здесь — только входы этих формул: города,
-километры сценария, средние ATI и разброс по направлениям, ₽/км и параметры компаний, рабочий день.
+километры сценария, средние ATI и разброс по направлениям, веса направлений, ₽/км и параметры
+компаний, рабочий день. Ценность городов — исключение: её страница берёт готовой из прогона.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
                 "average_rub": quote.usable_average(),
                 "ceiling_rub": quote.average_ceiling_rub(),
                 "spread_rub_per_km": quote.spread_rub_per_km,
+                "cargo_weight": sim.generator.directions.weight(lane.origin, lane.dest),
             }
         )
     return {
@@ -79,8 +81,60 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
         },
         "mean_spread_rub_per_km": sim._mean_spread,
         "cities": [{"code": city.sim_code, "name": city.name} for city in scenario.cities],
+        "positions": _positions(sim),
         "lanes": lanes,
         "companies": [_company(company) for company in scenario.companies],
+    }
+
+
+def _positions(sim: WorldSim) -> dict[str, Any]:
+    """Ценность городов прогона и входы, по которым она посчитана.
+
+    Числа — прямо из ``WorldSim._position_table``: страница их не пересчитывает, чтобы не
+    разойтись с прогоном. ``cities`` — поток грузов города и шанс найти груз, он у всех ТК
+    один; ``carriers`` — ценность каждого города для этой ТК, её ₽/км и доля учёта ценности
+    из схемы. ``values`` — то, что ТК видит в решениях: у города, из которого нет ни одной
+    средней ATI, оценки нет (``null``). ``estimates`` — числа самого пересчёта, они есть и у
+    такого города: его слагаемые нужны, чтобы объяснить ценность соседей.
+    """
+    scenario = sim.engine.scenario
+    codes = [city.sim_code for city in scenario.cities]
+    outgoing = {code: 0 for code in codes}
+    incoming = {code: 0 for code in codes}
+    for (origin, dest), (weight, _average) in sim._lanes().items():
+        if weight > 0:
+            outgoing[origin] += weight
+            incoming[dest] += weight
+    cities = [
+        {
+            "code": code,
+            "outgoing": outgoing[code],
+            "incoming": incoming[code],
+            "chance": 1.0 if incoming[code] <= 0 else min(1.0, outgoing[code] / incoming[code]),
+        }
+        for code in codes
+    ]
+    carriers = []
+    for company in scenario.companies:
+        if company.kind != "carrier":
+            continue
+        table, values = sim._position_table(company.company_id)
+        carriers.append(
+            {
+                "id": company.company_id,
+                "share_pct": company.flow.params.position_value_share_pct,
+                "cost_rub_per_km": company.cost_rub_per_km,
+                "empty_cost_rub_per_km": company.empty_cost_rub_per_km,
+                "values": {code: values.get(code) for code in codes},
+                "estimates": {code: table.values.get(code) for code in codes},
+            }
+        )
+    return {
+        "horizon": rules.POSITION_HORIZON,
+        "rounds": rules.POSITION_ROUNDS,
+        "weight_t": scenario.cargo.weight_t,
+        "cities": cities,
+        "carriers": carriers,
     }
 
 

@@ -1,4 +1,5 @@
-/* Страница «Маржа»: контролы, ставки во времени, разложение маржи, ход торга, карта направлений, круг.
+/* Страница «Маржа»: контролы, ставки во времени, разложение маржи, ход торга, карта направлений,
+ * ценность городов, круг.
  * Формулы — margin-model.js (зеркало rules.py). Данные — /api/margin-model или window.__MARGIN_DATA__. */
 "use strict";
 
@@ -1165,6 +1166,260 @@
     legend.append(html("span", { className: "item" }, metric === "hours" ? "больше часов ожидания — светлее" : "больше маржа — светлее"));
   }
 
+  /* ---------- ценность городов ---------- */
+
+  function positions() {
+    return state.data.positions;
+  }
+
+  function positionCarrier(id) {
+    const rows = positions().carriers;
+    return rows.find((row) => row.id === id) || rows[0] || null;
+  }
+
+  function positionValue(carrierId, code) {
+    const row = positions().carriers.find((item) => item.id === carrierId);
+    if (!row) return null;
+    const value = row.values[code];
+    return value == null ? null : value;
+  }
+
+  /* Число города в самом пересчёте. Есть и у города без своей оценки: в ценность соседей
+     (рейс туда и порожний перегон) оно входит, хотя решения ТК такой город не оценивают. */
+  function positionEstimate(carrierId, code) {
+    const row = positions().carriers.find((item) => item.id === carrierId);
+    if (!row) return null;
+    const value = row.estimates[code];
+    return value == null ? null : value;
+  }
+
+  function positionCity(code) {
+    return positions().cities.find((row) => row.code === code) || null;
+  }
+
+  /* Слагаемые ценности по одному направлению этой ТК: как в rules.position_values. */
+  function positionTerms(carrier, from, to) {
+    const lane = laneOf(from, to);
+    if (!lane) return null;
+    const horizon = positions().horizon;
+    const estimate = positionEstimate(carrier.id, to);
+    const tail = estimate == null ? null : horizon * estimate;
+    const loaded = M.loadedCost(carrier.cost_rub_per_km, lane.km);
+    const empty = M.emptyCost(carrier.empty_cost_rub_per_km, lane.km);
+    return {
+      lane,
+      weight: lane.cargo_weight,
+      loaded,
+      empty,
+      profit: lane.average_rub == null ? null : lane.average_rub - loaded,
+      load: lane.average_rub == null || tail == null ? null : lane.average_rub - loaded + tail,
+      move: tail == null ? null : -empty + tail,
+    };
+  }
+
+  function positionRows(carrier, from) {
+    return state.data.cities
+      .filter((item) => item.code !== from)
+      .map((item) => ({ to: item.code, terms: positionTerms(carrier, from, item.code) }))
+      .filter((row) => row.terms);
+  }
+
+  /* Направления, которые входят в среднюю выгоду груза: со средней ATI и весом. Если веса нет
+     ни у одного такого направления, они считаются поровну — как в rules.position_table. */
+  function positionLoads(carrier, from) {
+    const rows = positionRows(carrier, from).filter((row) => row.terms.lane.average_rub != null);
+    return rows.some((row) => row.terms.weight > 0) ? rows.filter((row) => row.terms.weight > 0) : rows;
+  }
+
+  /* Лучшее направление из города: "load" — среди грузов, "move" — среди порожних перегонов. */
+  function positionBest(carrier, from, key) {
+    let best = null;
+    for (const row of key === "load" ? positionLoads(carrier, from) : positionRows(carrier, from)) {
+      if (row.terms[key] == null) continue;
+      if (best === null || row.terms[key] > best.terms[key]) best = row;
+    }
+    return best;
+  }
+
+  function positionShift(carrier, start, dest) {
+    const share = carrier.share_pct;
+    const from = positionValue(carrier.id, start);
+    const to = positionValue(carrier.id, dest);
+    if (share <= 0 || start === dest || from == null || to == null) return 0;
+    return M.rubles(((to - from) * share) / 100);
+  }
+
+  function positionTip(carrier, item, value) {
+    const city = positionCity(item.code);
+    const load = positionBest(carrier, item.code, "load");
+    const move = positionBest(carrier, item.code, "move");
+    const estimate = positionEstimate(carrier.id, item.code);
+    return (node) => {
+      ttHead(node, `${item.name} · ${carrier.id}`);
+      ttRow(node, value == null ? "нет оценки" : rub(value), "ценность города", C.carrier);
+      if (value == null && estimate != null) {
+        ttRow(node, rub(estimate), "число пересчёта: в ценность соседей входит, решения ТК город не оценивают", C.muted);
+      }
+      if (city) {
+        ttRow(node, num(city.chance, 2), `шанс груза = min(1, вывоз ${num(city.outgoing, 0)} / ввоз ${num(city.incoming, 0)})`, C.muted);
+      }
+      if (load) {
+        ttRow(node, rub(load.terms.load), `лучший груз: ${cityName(load.to)}, средняя ${rub(load.terms.lane.average_rub)} − ${rub(load.terms.loaded)} + ${num(positions().horizon, 2)} × ценность`, C.price);
+      }
+      if (move) {
+        ttRow(node, rub(move.terms.move), `лучший перегон: ${cityName(move.to)}, −${rub(move.terms.empty)} + ${num(positions().horizon, 2)} × ценность`, C.cost);
+      }
+      ttFoot(node, `₽/км ТК: ${num(carrier.cost_rub_per_km, 2)} гружёный, ${num(carrier.empty_cost_rub_per_km, 2)} порожний · ${positions().rounds} шагов пересчёта`);
+    };
+  }
+
+  function renderPositions(c) {
+    const pos = positions();
+    const carriers = pos.carriers;
+    const selected = positionCarrier(c.carrierId);
+    const host = $("#positions");
+    host.replaceChildren();
+    if (!carriers.length) {
+      host.append(html("p", { className: "mg-empty" }, "Ценности городов нет: у ТК не задана себестоимость ₽/км."));
+      $("#pos-note").textContent = "";
+      $("#pos-formula").replaceChildren();
+      $("#pos-lanes").replaceChildren();
+      return;
+    }
+    $("#pos-note").textContent = `ожидаемая прибыль машины, которая освободилась в городе · числа прогона, страница их не пересчитывает · вес следующего рейса ${num(pos.horizon, 2)}, ${pos.rounds} шагов`;
+    const table = html("table");
+    const head = html("tr", {}, html("th", {}, "Город"));
+    for (const row of carriers) {
+      head.append(html("th", { className: row.id === selected.id ? "is-on" : null }, `${row.id}, ₽`));
+    }
+    head.append(html("th", {}, "Грузов из города"), html("th", {}, "Грузов в город"), html("th", {}, "Шанс груза p"));
+    table.append(html("thead", {}, head));
+    const body = html("tbody");
+    const order = state.data.cities.slice().sort((a, b) => {
+      const va = positionValue(selected.id, a.code);
+      const vb = positionValue(selected.id, b.code);
+      if (va == null) return vb == null ? 0 : 1;
+      if (vb == null) return -1;
+      return vb - va;
+    });
+    for (const item of order) {
+      const city = positionCity(item.code);
+      const row = html("tr", {}, html("td", {}, item.name + (item.code === c.truckCity ? " · машина здесь" : item.code === c.dest ? " · выгрузка" : "")));
+      for (const carrier of carriers) {
+        const value = positionValue(carrier.id, item.code);
+        const classes = ["pos-value"];
+        if (carrier.id === selected.id) classes.push("is-on");
+        if (value != null && value < 0) classes.push("is-bad");
+        const cell = html("td", { className: classes.join(" "), tabindex: "0" }, value == null ? "нет оценки" : rub(value));
+        const build = positionTip(carrier, item, value);
+        const tip = (event) => {
+          const rect = cell.getBoundingClientRect();
+          const x = event && event.clientX != null ? event.clientX : rect.right;
+          const y = event && event.clientY != null ? event.clientY : rect.top + rect.height / 2;
+          tooltip.show(x, y, build);
+        };
+        cell.addEventListener("pointermove", tip);
+        cell.addEventListener("focus", () => tip(null));
+        cell.addEventListener("pointerleave", () => tooltip.hide());
+        cell.addEventListener("blur", () => tooltip.hide());
+        row.append(cell);
+      }
+      row.append(
+        html("td", {}, city ? num(city.outgoing, 0) : "—"),
+        html("td", {}, city ? num(city.incoming, 0) : "—"),
+        html("td", {}, city ? num(city.chance, 2) : "—")
+      );
+      body.append(row);
+    }
+    table.append(body);
+    host.append(table);
+    renderPositionFormula(c, selected);
+    renderPositionLanes(selected);
+  }
+
+  function renderPositionFormula(c, carrier) {
+    const pos = positions();
+    const node = $("#pos-formula");
+    node.replaceChildren();
+    node.append(
+      html("b", {}, carrier.id),
+      `: ${num(carrier.cost_rub_per_km, 2)} ₽/км гружёного, ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км порожнего, учёт ценности города ${pct(carrier.share_pct, 0)} · средние ATI — тент, ${num(pos.weight_t)} т, те же, что в лестнице · веса направлений — число грузов за месяц.`
+    );
+    const start = c.truckCity;
+    const shift = positionShift(carrier, start, c.dest);
+    const from = positionValue(carrier.id, start);
+    const to = positionValue(carrier.id, c.dest);
+    node.append(html("br"));
+    if (from == null || to == null) {
+      node.append(`Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: нет — у города нет оценки.`);
+    } else if (carrier.share_pct <= 0) {
+      node.append(`Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: нет — учёт ценности города 0 %.`);
+    } else {
+      node.append(
+        `Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: ${pct(carrier.share_pct, 0)} × (${rub(to)} − ${rub(from)}) = `,
+        html("b", {}, (shift > 0 ? "+" : "") + rub(shift)),
+        shift < 0 ? " — рейс в город хуже, в прогоне он должен стоить дороже на эту сумму." : shift > 0 ? " — рейс в город лучше, в прогоне он может стоить дешевле на эту сумму." : " — города равны."
+      );
+    }
+    node.append(html("br"), "Поправка — оценка, не деньги: графики выше считают порог ТК без неё, в прогоне она входит в сравнение ставки с порогом.");
+  }
+
+  function renderPositionLanes(carrier) {
+    const host = $("#pos-lanes");
+    host.replaceChildren();
+    const horizon = positions().horizon;
+    const table = html("table");
+    table.append(
+      html(
+        "thead",
+        {},
+        html(
+          "tr",
+          {},
+          html("th", {}, "Откуда"),
+          html("th", {}, "Куда"),
+          html("th", {}, "км"),
+          html("th", {}, "Грузов за месяц"),
+          html("th", {}, "Средняя ATI"),
+          html("th", {}, "Гружёное плечо"),
+          html("th", {}, "Прибыль плеча"),
+          html("th", {}, `Груз: прибыль + ${num(horizon, 2)} × ценность`),
+          html("th", {}, "Порожнее плечо"),
+          html("th", {}, `Перегон: −порожнее + ${num(horizon, 2)} × ценность`)
+        )
+      )
+    );
+    const body = html("tbody");
+    for (const from of state.data.cities) {
+      const best = {
+        load: positionBest(carrier, from.code, "load"),
+        move: positionBest(carrier, from.code, "move"),
+      };
+      for (const row of positionRows(carrier, from.code)) {
+        const terms = row.terms;
+        const isBest = (best.load && best.load.to === row.to) || (best.move && best.move.to === row.to);
+        body.append(
+          html(
+            "tr",
+            { className: isBest ? "is-deal" : null },
+            html("td", {}, from.name),
+            html("td", {}, cityName(row.to)),
+            html("td", {}, num(terms.lane.km, 0)),
+            html("td", {}, num(terms.weight, 0)),
+            html("td", {}, terms.lane.average_rub == null ? "нет ATI" : rub(terms.lane.average_rub)),
+            html("td", {}, rub(terms.loaded)),
+            html("td", {}, terms.profit == null ? "—" : rub(terms.profit)),
+            html("td", {}, terms.load == null ? "—" : rub(terms.load)),
+            html("td", {}, rub(terms.empty)),
+            html("td", {}, terms.move == null ? "—" : rub(terms.move))
+          )
+        );
+      }
+    }
+    table.append(body);
+    host.append(table);
+  }
+
   /* ---------- круг ---------- */
 
   function roundRateKey(c, pickup, drop) {
@@ -1335,6 +1590,7 @@
     renderWaterfall(sim, c, defaultMoment(sim));
     renderChronology(sim, c);
     renderHeatmap(c);
+    renderPositions(c);
     renderRound(sim, c);
     writeQuery(c);
   }
