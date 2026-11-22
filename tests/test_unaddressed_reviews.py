@@ -246,21 +246,20 @@ def test_own_booking_releases_competing_forwarder_promises(engine):
 def test_loading_retired_speed_preserves_scenario_defaults(scenario, tmp_path, old_speed):
     scenario = replace(
         scenario,
-        cargo=replace(
-            scenario.cargo, unclaimed_raise_pct=7, unclaimed_raise_max_carrier_pct=23, unclaimed_raise_max_group_pct=47
-        ),
+        cargo=replace(scenario.cargo, unclaimed_raise_pct=7),
     )
     raw = SystemSettings.from_scenario(scenario).to_dict()
-    for key in ("unclaimed_raise_pct", "unclaimed_raise_max_carrier_pct", "unclaimed_raise_max_group_pct"):
-        raw["cargo"].pop(key)
+    raw["cargo"].pop("unclaimed_raise_pct")
+    raw["cargo"]["unclaimed_raise_max_carrier_pct"] = 23
+    raw["cargo"]["unclaimed_raise_max_group_pct"] = 47
     raw["speed"]["default_local"] = old_speed
     path = tmp_path / "legacy.json"
     path.write_text(json.dumps(raw))
     settings = load_system_settings(scenario, path)
     assert settings.default_local == scenario.speed.default_local
     assert settings.unclaimed_raise_pct == 7
-    assert settings.unclaimed_raise_max_carrier_pct == 23
-    assert settings.unclaimed_raise_max_group_pct == 47
+    assert "unclaimed_raise_max_carrier_pct" not in settings.to_dict()["cargo"]
+    assert "unclaimed_raise_max_group_pct" not in settings.to_dict()["cargo"]
 
 
 def test_combined_minimum_is_strict_even_when_the_partner_covers_the_threshold():

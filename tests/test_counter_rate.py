@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from test_phase1_sim import _cargo, _offer
+from test_unclaimed_raise import quoted_ceiling
 from tksim.agents.rules import (
     carrier_ask_too_high,
     minimum_combined_rate,
@@ -233,7 +234,7 @@ def test_unanswered_counter_blocks_the_margin_cut_and_the_deal_closes(engine: Wo
 
 
 def _rising(engine: WorldEngine, *, created_at, price: float) -> tuple[WorldSim, object]:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim = WorldSim(engine, quoted_ceiling(engine, 20_000), seed=3)
     sim._targets = lambda forwarder_id, cargo: ["ТК1"]
     cargo = _cargo(
         engine.clock.now,

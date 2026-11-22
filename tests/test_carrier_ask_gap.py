@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
+from test_unclaimed_raise import quoted_ceiling
 from tksim.agents.rules import CARRIER_ASK_OVER_PCT, carrier_ask_too_high, offer_rate
 from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
@@ -51,9 +52,7 @@ def test_ask_more_than_10pct_above_ceiling_closes_without_counter_offer(engine: 
     assert ask.counter_rate_rub > ceiling * 1.10
     assert _dialog_types(sim, ask.conversation_id) == ["ask_price", "quote"]
     assert sim.bus.conversations[ask.conversation_id].open is False
-    assert not any(
-        offer.cargo_id == cargo.cargo_id and not offer.ask_price for offer in sim.offers.values()
-    )
+    assert not any(offer.cargo_id == cargo.cargo_id and not offer.ask_price for offer in sim.offers.values())
     assert sim.negotiations[cargo.cargo_id].counters == {"ТК1": 11_200}
     assert cargo.cargo_id not in sim.deals
 
@@ -87,7 +86,7 @@ def test_ask_at_or_below_ceiling_continues_with_match(engine: WorldEngine) -> No
 def test_high_ask_later_matches_when_ceiling_catches_up(engine: WorldEngine) -> None:
     """После закрытия из‑за разрыва встречная уходит, когда потолок дорос."""
     start = engine.clock.now
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim = WorldSim(engine, quoted_ceiling(engine, 20_000), seed=3)
     sim._targets = lambda forwarder_id, cargo: ["ТК1"]
     cargo = _cargo(
         engine.clock.now,
@@ -104,9 +103,7 @@ def test_high_ask_later_matches_when_ceiling_catches_up(engine: WorldEngine) -> 
 
     sim.run_until(start + timedelta(hours=8))
     rates = [
-        offer.rate_rub
-        for offer in sim.offers.values()
-        if offer.cargo_id == cargo.cargo_id and not offer.ask_price
+        offer.rate_rub for offer in sim.offers.values() if offer.cargo_id == cargo.cargo_id and not offer.ask_price
     ]
     assert 11_200 in rates
     assert sim.deals[cargo.cargo_id].carrier_rate_rub == 11_200

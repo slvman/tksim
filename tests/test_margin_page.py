@@ -169,30 +169,39 @@ console.log(JSON.stringify(out));
 
 
 @needs_node
-@pytest.mark.parametrize("raise_pct,carrier_cap,group_cap", [(5, 20, 40), (0, 12, 25), (8, 12, 25), (8, 0, 0)])
-def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct, carrier_cap, group_cap):
+@pytest.mark.parametrize("raise_pct", [5, 0, 8])
+def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct):
     with _client(tmp_path, monkeypatch) as client:
         settings = client.get("/api/settings").json()
-        settings["cargo"].update(
-            unclaimed_raise_pct=raise_pct,
-            unclaimed_raise_max_carrier_pct=carrier_cap,
-            unclaimed_raise_max_group_pct=group_cap,
-        )
+        assert "unclaimed_raise_max_carrier_pct" not in settings["cargo"]
+        assert "unclaimed_raise_max_group_pct" not in settings["cargo"]
+        settings["cargo"]["unclaimed_raise_pct"] = raise_pct
         saved = client.post("/api/settings", json=settings)
         assert saved.status_code == 200, saved.text
         model = client.get("/api/margin-model").json()
         assert model["ladder"]["raise_pct"] == raise_pct
-        assert model["ladder"]["carrier_ceiling_delta"] == carrier_cap / 100
-        assert model["ladder"]["ceiling_delta"] == group_cap / 100
+        assert "ceiling_delta" not in model["ladder"]
+        assert "carrier_ceiling_delta" not in model["ladder"]
         lane = next(row for row in model["lanes"] if (row["from"], row["to"]) == ("msk", "kzn"))
+        assert lane["ceiling_rub"] is not None and lane["ceiling_rub"] > 10_000
         lane["average_rub"] = 10_000
         carrier = next(row for row in model["companies"] if row["id"] == "ТК1")
         carrier["cost_rub_per_km"] = 10_000 / lane["km"]
         controls = [
             dict(
-                origin="msk", dest="kzn", channel=channel, carrierId="ТК1", forwarderId="Эксп1",
-                truckCity="msk", idle0=0, away=0, stepPct=step, appearMin=480, lift=0,
-                tuning=carrier["tuning"], boardMinutes=0,
+                origin="msk",
+                dest="kzn",
+                channel=channel,
+                carrierId="ТК1",
+                forwarderId="Эксп1",
+                truckCity="msk",
+                idle0=0,
+                away=0,
+                stepPct=step,
+                appearMin=480,
+                lift=0,
+                tuning=carrier["tuning"],
+                boardMinutes=0,
             )
             for channel in ("own", "forwarder")
             for step in (0, 2.5, 5)
@@ -210,10 +219,8 @@ def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct,
         cargos = []
         for index, (control, result) in enumerate(zip(controls, results, strict=True)):
             own = control["channel"] == "own"
-            cap = carrier_cap if own else group_cap
             assert result["stepPct"] == control["stepPct"] * raise_pct / 5
-            assert result["ceiling"] == rubles(10_000 * (1 + cap / 100))
-            assert result["hasDeal"] == (raise_pct > 0 and control["stepPct"] > 0 and cap > 0)
+            assert result["ceiling"] == lane["ceiling_rub"]
             cargo = _cargo(
                 now, make_ladder(10_000, control["stepPct"]), f"C-MARGIN-{index}", owner="ТК1" if own else "Эксп1"
             )
@@ -292,7 +299,11 @@ def test_js_formulas_match_rules(tmp_path):
     calls: dict[str, list[list]] = {
         "rubles": [[v] for v in [0, 0.5, 1.5, 2.5, 41747.5, 41747.49999, 12345.678, -2.5, -0.4, 2.675, 1e-7]],
         "offerRate": [[p, m] for p in [0, 48336, 57523, 71232.4, 99999] for m in [0, 10, 15, 17.5, 35]],
-        "directionMargin": [[o, d, h, hm] for o, d, h in [("kzn", "msk", "msk"), ("msk", "kzn", "msk"), ("kzn", "sam", "msk"), ("msk", "msk", "msk")] for hm in [4, 0, -2.5, 7]],
+        "directionMargin": [
+            [o, d, h, hm]
+            for o, d, h in [("kzn", "msk", "msk"), ("msk", "kzn", "msk"), ("kzn", "sam", "msk"), ("msk", "msk", "msk")]
+            for hm in [4, 0, -2.5, 7]
+        ],
         "idleRelief": [[h, d] for h in [-5, 0, 1, 2.9, 3, 13, 24, 25, 100] for d in [0, 1, 0.5, 2.5]],
         "chainMargin": [[n, s] for n in [0, 1, 2, 3, 4] for s in [0, 3, 2.5, 5]],
         "secondLegAwayTrips": [
@@ -302,10 +313,21 @@ def test_js_formulas_match_rules(tmp_path):
             ["kzn", "msk", 2],
             ["nnov", "msk", 1],
         ],
-        "carrierMargin": [[dir_, idle, away, disc, ch] for dir_ in [4, 10, 12, 40, -1] for idle in [0, 5, 13, 30] for away in [0, 2, 5] for disc, ch in [(1, 3), (2.5, 0.5)]],
+        "carrierMargin": [
+            [dir_, idle, away, disc, ch]
+            for dir_ in [4, 10, 12, 40, -1]
+            for idle in [0, 5, 13, 30]
+            for away in [0, 2, 5]
+            for disc, ch in [(1, 3), (2.5, 0.5)]
+        ],
         "passesMargin": [[r, c, m] for r in rates for c in costs for m in margins],
         "minimumRate": [[c, m] for c in costs for m in margins],
-        "combinedMarginClears": [[ra, rb, ca, cb, t] for ra, rb in [(63960, 97774), (34780, 61691), (34780, 61690), (0, 0)] for ca, cb in [(32232, 59645), (61500, 61500), (0, 0)] for t in [5, 0, 7.5]],
+        "combinedMarginClears": [
+            [ra, rb, ca, cb, t]
+            for ra, rb in [(63960, 97774), (34780, 61691), (34780, 61690), (0, 0)]
+            for ca, cb in [(32232, 59645), (61500, 61500), (0, 0)]
+            for t in [5, 0, 7.5]
+        ],
         "roundPairAllowed": [
             [ra, rb, ca, cb, t]
             for ra, rb, ca, cb, t in [
@@ -329,8 +351,19 @@ def test_js_formulas_match_rules(tmp_path):
             [30000, 10000, 20000, 5, 20],
             [20000, 10000, 10000, 5, 1e308],
         ],
-        "minimumCombinedRate": [[21_000, 10_000, 10_000, 5]] + [[pr, c, pc, t] for pr in [0, 34780, 63960, 500000] for c in [59645, 61500, 0] for pc in [32232, 61500] for t in [5, 0, 12.5]],
-        "startingMarginPct": [[15, 20, s, ms, roll] for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)] for roll in [0, 0.37, 1]],
+        "minimumCombinedRate": [[21_000, 10_000, 10_000, 5]]
+        + [
+            [pr, c, pc, t]
+            for pr in [0, 34780, 63960, 500000]
+            for c in [59645, 61500, 0]
+            for pc in [32232, 61500]
+            for t in [5, 0, 12.5]
+        ],
+        "startingMarginPct": [
+            [15, 20, s, ms, roll]
+            for s, ms in [(42.0, 29.28), (16.6, 29.28), (None, 29.28), (30.0, None)]
+            for roll in [0, 0.37, 1]
+        ],
         "ladder": [[avg, step, list(range(0, 40, 3))] for avg, step in lanes],
         "loadedCost": [[r, km] for r in [75, 77, 79, 75.5] for km in [312, 497, 1752]],
         "emptyCost": [[rate, km] for rate in [0, 60, 63.2, 75] for km in [0, 312, 1752]],
@@ -396,6 +429,12 @@ def _ladder_row(avg: float, step: float, hours: list[int]) -> list[float]:
     return [ladder.average_rub, ladder.start_rub, ladder.ceiling_rub, *(ladder.price_after(h) for h in hours)]
 
 
+def _span(avg: float, step: float):
+    """Потолок этих кейсов — средняя × 1,4: так сняты часы сделок. Живая страница шлёт рубли ATI."""
+    average = rubles(avg)
+    return make_ladder(avg, step, ceiling_rub=rubles(average * 1.4))
+
+
 TUNING = {
     "home_direction_margin": 4.0,
     "idle_margin_discount": 1.0,
@@ -403,7 +442,13 @@ TUNING = {
     "round_trip_margin_pct": 5.0,
     "concession_step": 0.0,
 }
-POLICY = {"margin_pct": 15, "margin_floor_pct": 10, "margin_cut_after_min": 30, "margin_cut_points": 10, "next_round_hours": 2}
+POLICY = {
+    "margin_pct": 15,
+    "margin_floor_pct": 10,
+    "margin_cut_after_min": 30,
+    "margin_cut_points": 10,
+    "next_round_hours": 2,
+}
 
 
 def _input(**overrides: object) -> dict:
@@ -457,7 +502,7 @@ def test_collection_timeout_and_increasing_minimum_do_not_create_invalid_deals(t
 
 
 def _first_ceiling_hour(avg: float, step: float, counter: int) -> int:
-    ladder = make_ladder(avg, step)
+    ladder = _span(avg, step)
     hour = 0
     while offer_rate(ladder.price_after(hour), 10) < counter:
         hour += 1
@@ -469,7 +514,7 @@ def _sim_cases() -> list[dict]:
     # Москва → Нижний у ТК1: выезд из дома, 12 %. Встречная сразу укладывается в потолок.
     cost = rubles(75 * 497)
     quote = minimum_rate(cost, 12)
-    price = make_ladder(60550, 3.5).price_after(0)
+    price = _span(60550, 3.5).price_after(0)
     cases.append(
         {
             "name": "accept_quote",
@@ -477,7 +522,14 @@ def _sim_cases() -> list[dict]:
             "expect": {
                 "cost": cost,
                 "quote": {"t": 0, "rate": quote, "ceiling": offer_rate(price, 10)},
-                "deal": {"t": 0, "offerAt": 0, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote},
+                "deal": {
+                    "t": 0,
+                    "offerAt": 0,
+                    "rate": quote,
+                    "price": price,
+                    "carrier": quote - cost,
+                    "forwarder": price - quote,
+                },
                 "failure": None,
                 "cutAt": None,
             },
@@ -487,14 +539,21 @@ def _sim_cases() -> list[dict]:
     cost = rubles(75 * 820)
     quote = minimum_rate(cost, 4)
     hour = _first_ceiling_hour(50880, 3.5, quote)
-    price = make_ladder(50880, 3.5).price_after(hour)
+    price = _span(50880, 3.5).price_after(hour)
     cases.append(
         {
             "name": "wait_ladder",
             "input": _input(avg=50880, km=820, origin="kzn", dest="msk"),
             "expect": {
-                "quote": {"t": 0, "rate": quote, "ceiling": offer_rate(make_ladder(50880, 3.5).price_after(0), 10)},
-                "deal": {"t": hour, "offerAt": hour, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote},
+                "quote": {"t": 0, "rate": quote, "ceiling": offer_rate(_span(50880, 3.5).price_after(0), 10)},
+                "deal": {
+                    "t": hour,
+                    "offerAt": hour,
+                    "rate": quote,
+                    "price": price,
+                    "carrier": quote - cost,
+                    "forwarder": price - quote,
+                },
                 "cutAt": 0.5,
             },
         }
@@ -505,7 +564,14 @@ def _sim_cases() -> list[dict]:
         {
             "name": "deadhead",
             "input": _input(deadheadKm=312, idle0=6, awayTrips=1),
-            "expect": {"cost": cost, "quote": {"t": 0, "rate": minimum_rate(cost, 12 - 2 + 3), "ceiling": offer_rate(make_ladder(60550, 3.5).price_after(0), 10)}},
+            "expect": {
+                "cost": cost,
+                "quote": {
+                    "t": 0,
+                    "rate": minimum_rate(cost, 12 - 2 + 3),
+                    "ceiling": offer_rate(_span(60550, 3.5).price_after(0), 10),
+                },
+            },
         }
     )
     # Ростов → Москва у ТК2: встречная выше потолка даже при цене +40 %.
@@ -518,16 +584,28 @@ def _sim_cases() -> list[dict]:
     )
     # Свой груз ТК1 Казань → Москва: каждую минуту цена против порога машины, простой снижает порог.
     cost = rubles(75 * 820)
-    ladder = make_ladder(50880, 3.5)
+    ladder = _span(50880, 3.5)
     minute = 0
-    while not passes_margin(ladder.price_after(minute // 60), cost, carrier_margin(direction=4, idle_hours=minute / 60, away_trips=0)):
+    while not passes_margin(
+        ladder.price_after(minute // 60), cost, carrier_margin(direction=4, idle_hours=minute / 60, away_trips=0)
+    ):
         minute += 1
     price = ladder.price_after(minute // 60)
     cases.append(
         {
             "name": "own",
             "input": _input(avg=50880, km=820, origin="kzn", dest="msk", channel="own"),
-            "expect": {"quote": None, "deal": {"t": minute / 60, "offerAt": None, "rate": price, "price": price, "carrier": price - cost, "forwarder": 0}},
+            "expect": {
+                "quote": None,
+                "deal": {
+                    "t": minute / 60,
+                    "offerAt": None,
+                    "rate": price,
+                    "price": price,
+                    "carrier": price - cost,
+                    "forwarder": 0,
+                },
+            },
         }
     )
     # Появился после 17:40 — первый запрос цены утром, через 10 мин рабочего времени; простой за них тоже идёт.
@@ -539,8 +617,10 @@ def _sim_cases() -> list[dict]:
             "expect": {
                 "quote": {
                     "t": pytest.approx(morning),
-                    "rate": minimum_rate(rubles(75 * 497), carrier_margin(direction=12, idle_hours=morning, away_trips=0)),
-                    "ceiling": offer_rate(make_ladder(60550, 3.5).price_after(0), 10),
+                    "rate": minimum_rate(
+                        rubles(75 * 497), carrier_margin(direction=12, idle_hours=morning, away_trips=0)
+                    ),
+                    "ceiling": offer_rate(_span(60550, 3.5).price_after(0), 10),
                 }
             },
         }
@@ -560,7 +640,9 @@ def _sim_cases() -> list[dict]:
     cases.append(
         {
             "name": "late_at_deal",
-            "input": _input(avg=50880, km=820, origin="kzn", dest="msk", deadheadKm=1752, emptyRubPerKm=0, expireDays=3),
+            "input": _input(
+                avg=50880, km=820, origin="kzn", dest="msk", deadheadKm=1752, emptyRubPerKm=0, expireDays=3
+            ),
             "expect": {"deal": None, "failure": "late"},
         }
     )
@@ -569,41 +651,72 @@ def _sim_cases() -> list[dict]:
     cost = rubles(75 * 497)
     quote = minimum_rate(cost, 12)
     assert not passes_margin(quote, cost, carrier_margin(direction=12, idle_hours=0, away_trips=0) + 5)
-    price = make_ladder(60550, 3.5).price_after(1)
+    price = _span(60550, 3.5).price_after(1)
     cases.append(
         {
             "name": "offer_window",
             "input": _input(boardMinutes=90, policy={**POLICY, "forwarder_collect_min": 120}),
-            "expect": {"deal": {"t": 1.5, "offerAt": 0, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote}},
+            "expect": {
+                "deal": {
+                    "t": 1.5,
+                    "offerAt": 0,
+                    "rate": quote,
+                    "price": price,
+                    "carrier": quote - cost,
+                    "forwarder": price - quote,
+                }
+            },
         }
     )
     # Окно не закрывается до 18:00: опрос снят концом дня, утром ставка уходит раундом через
     # next_round_hours (2 ч), и окно идёт заново. Появился в 17:30 — до конца дня 0,5 ч.
-    price = make_ladder(60550, 3.5).price_after(3)
+    price = _span(60550, 3.5).price_after(3)
     cases.append(
         {
             "name": "offer_window_day_end",
             "input": _input(boardMinutes=30, appearMin=17 * 60 + 30),
-            "expect": {"deal": {"t": 3.0, "offerAt": 2.5, "rate": quote, "price": price, "carrier": quote - cost, "forwarder": price - quote}},
+            "expect": {
+                "deal": {
+                    "t": 3.0,
+                    "offerAt": 2.5,
+                    "rate": quote,
+                    "price": price,
+                    "carrier": quote - cost,
+                    "forwarder": price - quote,
+                }
+            },
         }
     )
     # Граница снятия: _refresh ставит expired при now >= expire_at раньше брони. Свой груз ТК1
     # Самара → Нижний, рост 2,5 %: цена впервые проходит порог ровно через 10 рабочих часов.
     cost = rubles(75 * 658)
-    ladder = make_ladder(43890, 2.5)
+    ladder = _span(43890, 2.5)
     first = next(
         minute
         for minute in range(0, 20 * 60)
-        if passes_margin(ladder.price_after(minute // 60), cost, carrier_margin(direction=10, idle_hours=minute / 60, away_trips=0))
+        if passes_margin(
+            ladder.price_after(minute // 60), cost, carrier_margin(direction=10, idle_hours=minute / 60, away_trips=0)
+        )
     )
     assert first == 10 * 60
     own = {"avg": 43890, "km": 658, "origin": "sam", "dest": "nnov", "channel": "own", "stepPct": 2.5}
-    cases.append({"name": "expiry_excluded", "input": _input(**own, expireDays=1), "expect": {"deal": None, "failure": "never"}})
+    cases.append(
+        {"name": "expiry_excluded", "input": _input(**own, expireDays=1), "expect": {"deal": None, "failure": "never"}}
+    )
     cases.append(
         {
             "name": "expiry_after",
             "input": _input(**own, expireDays=2),
-            "expect": {"deal": {"t": 10.0, "offerAt": None, "rate": ladder.price_after(10), "price": ladder.price_after(10), "carrier": ladder.price_after(10) - cost, "forwarder": 0}},
+            "expect": {
+                "deal": {
+                    "t": 10.0,
+                    "offerAt": None,
+                    "rate": ladder.price_after(10),
+                    "price": ladder.price_after(10),
+                    "carrier": ladder.price_after(10) - cost,
+                    "forwarder": 0,
+                }
+            },
         }
     )
     return cases

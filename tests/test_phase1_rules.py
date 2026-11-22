@@ -54,12 +54,15 @@ def test_ladder_step_picks_one_outcome_then_the_band() -> None:
 def test_ladder_starts_below_average_and_stops_at_the_ceiling() -> None:
     ladder = make_ladder(10_000, 5)
     assert ladder.start_rub == 9_500
-    assert ladder.ceiling_rub == 14_000
+    assert ladder.ceiling_rub == 10_000
     assert ladder.price_after(0) == 9_500
     flat = make_ladder(10_000, 0)
     assert flat.price_after(48) == 9_500
-    assert ladder.price_after(9) == 14_000
-    assert ladder.price_after(40) == 14_000
+    assert ladder.price_after(1) == 10_000
+    assert ladder.price_after(9) == 10_000
+    capped = make_ladder(10_000, 5, ceiling_rub=14_000)
+    assert capped.price_after(9) == 14_000
+    assert capped.price_after(40) == 14_000
     kopecks = make_ladder(10_000.5, 2.5)
     assert kopecks.average_rub == 10_001
     assert kopecks.start_rub == 9_501
@@ -129,6 +132,8 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     assert quote.usable_average() == per_km * quote.distance_km
     # Нижняя 65 и верхняя 119 ₽/км × 820 км — те же поля снимка, что и средняя.
     assert quote.bounds_rub() == (65 * 820, 119 * 820)
+    # Потолок роста — максимум средних (Average 74 и верх 119), не низ разброса 65.
+    assert quote.average_ceiling_rub() == 119 * 820
     lighter = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=12)
     assert lighter.source == "gap"
     assert lighter.usable_average() is None
@@ -249,7 +254,7 @@ def test_local_bus_stops_at_ten_dialogs_and_redelivers_one_message() -> None:
 def test_bad_envelope_is_ignored() -> None:
     assert parse("просто текст") is None
     assert parse("ETK/1 не json") is None
-    assert parse("ETK/1 {\"type\": \"offer\"}") is None
+    assert parse('ETK/1 {"type": "offer"}') is None
     text = render("Груз", {"run": "r", "type": "offer"})
     assert parse(text) == {"run": "r", "type": "offer"}
     assert text.splitlines()[-1].startswith("ETK/1 ")
@@ -278,12 +283,8 @@ def test_generator_visibility_and_seed(scenario: Scenario) -> None:
         for cargo in second
     ]
     other = born(12)
-    assert [
-        (cargo.origin, cargo.dest, cargo.created_at, cargo.visibility)
-        for cargo in other
-    ] != [
-        (cargo.origin, cargo.dest, cargo.created_at, cargo.visibility)
-        for cargo in first
+    assert [(cargo.origin, cargo.dest, cargo.created_at, cargo.visibility) for cargo in other] != [
+        (cargo.origin, cargo.dest, cargo.created_at, cargo.visibility) for cargo in first
     ]
     shared = 0
     companies = {company.company_id for company in scenario.companies}
@@ -319,5 +320,7 @@ def test_shared_claim_keeps_the_earliest_load_then_the_first_response() -> None:
         Claim("ТК1", later, asked),
     ]
     assert claim_winner(same_time).company_id == "ТК3"
-    assert claim_winner([Claim("ТК3", later, asked), Claim("ТК1", sooner, asked + timedelta(hours=1))]).company_id == "ТК1"
+    assert (
+        claim_winner([Claim("ТК3", later, asked), Claim("ТК1", sooner, asked + timedelta(hours=1))]).company_id == "ТК1"
+    )
     assert claim_winner([]) is None

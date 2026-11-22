@@ -19,7 +19,7 @@ from tksim.agents.rules import PositionLane, deadline_seconds, position_values
 from tksim.algorithm import Algorithm
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
-from tksim.cargo.ladder import raise_ceiling_rub, raise_step_pct, unclaimed_max_raise_pct
+from tksim.cargo.ladder import raise_step_pct
 from tksim.cargo.model import Cargo, Claim
 from tksim.ledger import LedgerEntry, ProfitLine, daily_fixed_rub, deal_profit_lines
 from tksim.money import rubles
@@ -388,28 +388,31 @@ class WorldSim:
         cargo.state = state
         self._mark_cargo(cargo, when)
 
-    def _owner_kind(self, cargo: Cargo) -> str | None:
-        if cargo.owner_company_id is None:
-            return None
-        try:
-            return self.engine.scenario.find_company(cargo.owner_company_id).kind
-        except KeyError:
-            return None
+    def _ati_price_ceiling(self, cargo: Cargo) -> int | None:
+        """Потолок роста этого груза: максимальный уровень средних ATI по его направлению.
+
+        Нет годной средней — None. Число не выдумывается, цена тогда не растёт.
+        """
+        return self.provider.quote(
+            from_city_id=cargo.origin_city_id,
+            to_city_id=cargo.dest_city_id,
+            body_type=cargo.body_type,
+            weight_t=cargo.weight_t,
+        ).average_ceiling_rub()
 
     def _unclaimed_limits(self, cargo: Cargo) -> tuple[float, float]:
-        """Процент шага и потолок в рублях. Прямой груз ТК и остальные — разные потолки."""
+        """Процент шага и потолок в рублях. Потолок один для всех грузов — средние ATI.
+
+        Средней нет — шаг 0: текущая цена остаётся, роста нет.
+        """
         ladder = cargo.ladder
         if ladder is None:
             return 0.0, 0.0
-        params = self.engine.scenario.cargo
-        step = raise_step_pct(ladder.step_pct, params.unclaimed_raise_pct)
-        cap = unclaimed_max_raise_pct(
-            shared=cargo.shared,
-            owner_kind=self._owner_kind(cargo),
-            carrier_pct=params.unclaimed_raise_max_carrier_pct,
-            group_pct=params.unclaimed_raise_max_group_pct,
-        )
-        ceiling = raise_ceiling_rub(ladder.average_rub, cap)
+        ceiling = self._ati_price_ceiling(cargo)
+        if ceiling is None:
+            held = ladder.start_rub if cargo.price_rub is None else cargo.price_rub
+            return 0.0, float(held)
+        step = raise_step_pct(ladder.step_pct, self.engine.scenario.cargo.unclaimed_raise_pct)
         return step, float(ceiling)
 
     def _apply_ladder(self, cargo: Cargo, hours: int, *, now: datetime) -> None:

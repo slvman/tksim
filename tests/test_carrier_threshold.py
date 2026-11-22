@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
+from test_unclaimed_raise import quoted_ceiling
 from tksim.agents.rules import (
     combined_margin_clears,
     minimum_combined_rate,
@@ -357,7 +358,7 @@ def test_own_cargo_waits_until_the_ladder_passes_the_carrier_threshold(engine: W
 
 
 def test_own_cargo_is_taken_in_the_ladder_run_without_a_loss(engine: WorldEngine) -> None:
-    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    sim = WorldSim(engine, quoted_ceiling(engine, 14_000), seed=3)
     now = engine.clock.now
     cargo = _cargo(
         now,

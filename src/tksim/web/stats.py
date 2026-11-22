@@ -11,7 +11,6 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from tksim.bus.local import Conversation
-from tksim.cargo.ladder import raise_ceiling_rub, unclaimed_max_raise_pct
 from tksim.sim.planner import TripPlan
 from tksim.sim.runner import WorldSim
 from tksim.sim.types import Offer
@@ -227,30 +226,18 @@ def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
     return rows
 
 
-def _ladder(sim: WorldSim) -> dict[str, int | float]:
-    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в свой потолок."""
-    params = sim.engine.scenario.cargo
+def _ladder(sim: WorldSim) -> dict[str, int]:
+    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в потолок средних ATI."""
     climbing = 0
     ceiling = 0
     for cargo in sim.cargos.values():
         if cargo.state not in {"new", "searching"} or cargo.ladder is None or cargo.price_rub is None:
             continue
         climbing += 1
-        cap_pct = unclaimed_max_raise_pct(
-            shared=cargo.shared,
-            owner_kind=sim._owner_kind(cargo),
-            carrier_pct=params.unclaimed_raise_max_carrier_pct,
-            group_pct=params.unclaimed_raise_max_group_pct,
-        )
-        cap = raise_ceiling_rub(cargo.ladder.average_rub, cap_pct)
-        if cargo.price_rub >= cap - 1:
+        cap = sim._ati_price_ceiling(cargo)
+        if cap is not None and cargo.price_rub >= cap - 1:
             ceiling += 1
-    return {
-        "live": climbing,
-        "at_ceiling": ceiling,
-        "max_raise_carrier_pct": params.unclaimed_raise_max_carrier_pct,
-        "max_raise_group_pct": params.unclaimed_raise_max_group_pct,
-    }
+    return {"live": climbing, "at_ceiling": ceiling}
 
 
 def _fleet(sim: WorldSim, now: datetime) -> dict[str, Any]:
