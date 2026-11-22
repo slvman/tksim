@@ -195,6 +195,8 @@ class CarrierAgent:
         self._waiting_offers: list[str] = []
         # Ответ «груз в силе» по номеру запроса: (подтверждён, ставка). Пока запрос и ставка те же, второй круг не нужен.
         self._answered: dict[tuple[str, str], tuple[bool, float]] = {}
+        # (ТК, груз), по которому ставка пришла в этом проходе. Другая машина ту же цену сразу не спрашивает.
+        self._rate_just_heard: set[tuple[str, str]] = set()
         # Когда по этому запросу ставка была названа. Нет метки — опрос считается свежим.
         self._rate_at: dict[tuple[str, str], datetime] = {}
         # Повторный запрос ставки перед созревшей сделкой: round_id → (ТК, запрос). Сделку по старой цифре не открывает.
@@ -1080,6 +1082,9 @@ class CarrierAgent:
                 continue
             if cargo_id in polled or self._remembered_ask_open(carrier_id, cargo_id):
                 continue
+            if (carrier_id, cargo_id) in self._rate_just_heard:
+                # Эту цену только что назвали другой машине. Сразу её не переспрашиваем.
+                continue
             average = self.world._lane_average(partner.origin, partner.dest)
             if average is None or average <= 0:
                 continue
@@ -1189,8 +1194,8 @@ class CarrierAgent:
         """Вопрос ТК в диалог запомненного груза — в поиске продолжения для машины без рейса.
 
         Без ставки: «Груз … ещё в силе? Какая ставка?». Со ставкой:
-        «Готов везти груз … за X ₽. Груз ещё в силе?» — экспедитор запоминает её как встречную
-        этой ТК и отвечает по обычным правилам.
+        «Готов везти груз … за X ₽.» — цену только что назвали, второй раз «ещё в силе?» не спрашивается.
+        Экспедитор запоминает ставку как встречную этой ТК и отвечает по обычным правилам.
         """
         reopened = not self.world._conversation_open(offer.conversation_id)
         conversation_id = self._reopen(offer)
@@ -1214,7 +1219,7 @@ class CarrierAgent:
             text = f"Груз {offer.cargo_id} ещё в силе? Какая ставка?"
         else:
             envelope["rate_rub"] = rate
-            text = f"Готов везти груз {offer.cargo_id} за {_money(rate)} ₽. Груз ещё в силе?"
+            text = f"Готов везти груз {offer.cargo_id} за {_money(rate)} ₽."
         self.world._post_message(
             conversation_id=conversation_id,
             sender=carrier_id,
@@ -3359,6 +3364,7 @@ class CarrierAgent:
             # Экспедитор уже назвал ставку. Пока запрос тот же, второй round_ask не нужен.
             self._answered[(carrier_id, inquiry.memory_offer_id)] = (True, flow.rate)
             self._stamp_rate(carrier_id, inquiry.memory_offer_id)
+            self._hear_cargo_rate(carrier_id, inquiry.memory_cargo_id)
         # Схема компании от входа «Экспедитор ответил на вопрос ТК». Во встроенной цепочке: груз в силе —
         # закрыть круг; пара не собралась, но та же ставка проходит порог одного рейса — сделка
         # предлагается, даже если новый раунд уже успел снять запрос.
@@ -3392,6 +3398,7 @@ class CarrierAgent:
         raw = envelope.get("rate_rub")
         if envelope.get("valid") and not isinstance(raw, bool) and isinstance(raw, (int, float)):
             self._rate_answers[(poll.carrier_id, poll.partner_offer_id)] = (True, float(raw))
+            self._hear_cargo_rate(poll.carrier_id, poll.partner_cargo_id)
             # Экспедитор мог назвать ставку этим ответом: по запросу цены или по снятому запросу.
             self._note_named_rate(poll.carrier_id, poll.partner_offer_id)
         elif envelope.get("valid"):
@@ -3609,7 +3616,14 @@ class CarrierAgent:
             self._answered[(carrier_id, offer_id)] = (True, float(raw))
             self._stamp_rate(carrier_id, offer_id)
             self._note_named_rate(carrier_id, offer_id)
+            offer = self.world.offers.get(offer_id)
+            if offer is not None:
+                self._hear_cargo_rate(carrier_id, offer.cargo_id)
         return True
+
+    def _hear_cargo_rate(self, carrier_id: str, cargo_id: str) -> None:
+        """Ставка груза только что пришла. До конца прохода другая машина её не переспрашивает."""
+        self._rate_just_heard.add((carrier_id, cargo_id))
 
     def _propose_confirmed_solos(self, carrier_id: str, *, except_cargo: str | None = None) -> None:
         """Подтверждённая свежая ставка, которая уже проходит порог одного рейса, не ждёт нового вопроса."""

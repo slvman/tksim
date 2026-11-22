@@ -308,7 +308,7 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
                 short = f"Ищу обратный груз. {short}"
             elif envelope.get("seek") == "next" and envelope.get("rate_rub"):
                 # Ставка экспедитора порог машины не прошла: ТК называет свою.
-                short = f"Готов везти за {_money(float(envelope['rate_rub']))} ₽. Ещё в силе?"
+                short = f"Готов везти за {_money(float(envelope['rate_rub']))} ₽."
         elif kind == "round_answer":
             rate = envelope.get("rate_rub")
             if not envelope.get("valid"):
