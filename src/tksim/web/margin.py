@@ -91,10 +91,12 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
 def _positions(sim: WorldSim) -> dict[str, Any]:
     """Ценность городов прогона и входы, по которым она посчитана.
 
-    Числа — прямо из ``WorldSim._position_values``: страница их не пересчитывает, чтобы не
+    Числа — прямо из ``WorldSim._position_table``: страница их не пересчитывает, чтобы не
     разойтись с прогоном. ``cities`` — поток грузов города и шанс найти груз, он у всех ТК
     один; ``carriers`` — ценность каждого города для этой ТК, её ₽/км и доля учёта ценности
-    из схемы. Ценности нет (``null``) у города, из которого нет ни одной средней ATI.
+    из схемы. ``values`` — то, что ТК видит в решениях: у города, из которого нет ни одной
+    средней ATI, оценки нет (``null``). ``estimates`` — числа самого пересчёта, они есть и у
+    такого города: его слагаемые нужны, чтобы объяснить ценность соседей.
     """
     scenario = sim.engine.scenario
     codes = [city.sim_code for city in scenario.cities]
@@ -117,7 +119,7 @@ def _positions(sim: WorldSim) -> dict[str, Any]:
     for company in scenario.companies:
         if company.kind != "carrier":
             continue
-        values = sim._position_values(company.company_id)
+        table, values = sim._position_table(company.company_id)
         carriers.append(
             {
                 "id": company.company_id,
@@ -125,6 +127,7 @@ def _positions(sim: WorldSim) -> dict[str, Any]:
                 "cost_rub_per_km": company.cost_rub_per_km,
                 "empty_cost_rub_per_km": company.empty_cost_rub_per_km,
                 "values": {code: values.get(code) for code in codes},
+                "estimates": {code: table.values.get(code) for code in codes},
             }
         )
     return {

@@ -33,6 +33,7 @@ from tksim.agents.rules import (
     minimum_combined_rate,
     minimum_second_leg_rate,
     position_shift,
+    position_table,
     position_values,
 )
 from tksim.algorithm import (
@@ -172,6 +173,21 @@ def test_position_values_without_averages_or_weights() -> None:
     )
     # Прибыль рейса 20 000 в обе стороны: ценность = 20 000 / (1 − 0,5).
     assert even == {"a": 40_000, "b": 40_000}
+
+
+def test_position_table_keeps_the_number_of_a_city_without_its_own_estimate() -> None:
+    """Город без своей средней ATI оценки не получает, но его число участвует в оценке соседей."""
+    lanes = {("a", "b"): _lane(1, 150_000), ("b", "a"): _lane(1, None)}
+    table = position_table(["a", "b"], lanes, horizon=0.5)
+    assert table.rated == frozenset({"a"})
+    assert set(table.values) == {"a", "b"}
+    # Публичная оценка — та же, что и была: города без средней в ней нет.
+    assert position_values(["a", "b"], lanes, horizon=0.5) == {"a": table.values["a"]}
+    # A = 50 000 + B/2, B = −80 000 + A/2: из B машина только уезжает порожняком.
+    assert table.values == {"a": 13_333, "b": -73_333}
+    # Средних нет вообще — таблицы нет.
+    empty = position_table(["a", "b"], {("a", "b"): _lane(1, None), ("b", "a"): _lane(1, None)})
+    assert empty.values == {} and empty.rated == frozenset()
 
 
 def test_position_shift_is_a_share_of_the_value_gap() -> None:

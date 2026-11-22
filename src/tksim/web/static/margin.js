@@ -1184,6 +1184,15 @@
     return value == null ? null : value;
   }
 
+  /* Число города в самом пересчёте. Есть и у города без своей оценки: в ценность соседей
+     (рейс туда и порожний перегон) оно входит, хотя решения ТК такой город не оценивают. */
+  function positionEstimate(carrierId, code) {
+    const row = positions().carriers.find((item) => item.id === carrierId);
+    if (!row) return null;
+    const value = row.estimates[code];
+    return value == null ? null : value;
+  }
+
   function positionCity(code) {
     return positions().cities.find((row) => row.code === code) || null;
   }
@@ -1193,8 +1202,8 @@
     const lane = laneOf(from, to);
     if (!lane) return null;
     const horizon = positions().horizon;
-    const value = positionValue(carrier.id, to);
-    const tail = value == null ? null : horizon * value;
+    const estimate = positionEstimate(carrier.id, to);
+    const tail = estimate == null ? null : horizon * estimate;
     const loaded = M.loadedCost(carrier.cost_rub_per_km, lane.km);
     const empty = M.emptyCost(carrier.empty_cost_rub_per_km, lane.km);
     return {
@@ -1237,9 +1246,13 @@
     const city = positionCity(item.code);
     const load = positionBest(carrier, item.code, "load", true);
     const move = positionBest(carrier, item.code, "move", false);
+    const estimate = positionEstimate(carrier.id, item.code);
     return (node) => {
       ttHead(node, `${item.name} · ${carrier.id}`);
       ttRow(node, value == null ? "нет оценки" : rub(value), "ценность города", C.carrier);
+      if (value == null && estimate != null) {
+        ttRow(node, rub(estimate), "число пересчёта: в ценность соседей входит, решения ТК город не оценивают", C.muted);
+      }
       if (city) {
         ttRow(node, num(city.chance, 2), `шанс груза = min(1, вывоз ${num(city.outgoing, 0)} / ввоз ${num(city.incoming, 0)})`, C.muted);
       }

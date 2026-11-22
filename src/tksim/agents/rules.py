@@ -321,28 +321,35 @@ class PositionLane:
     empty_cost: float
 
 
-def position_values(
+@dataclass(frozen=True, slots=True)
+class PositionTable:
+    """Пересчёт ценности городов целиком: числа по всем городам и те, у кого есть своя оценка.
+
+    ``values`` — ценность каждого города в целых рублях, в том числе города, из которого нет
+    ни одной средней ATI: своей оценки у такого города нет, но его число участвует в оценке
+    соседей — рейсом туда и порожним перегоном. ``rated`` — города хотя бы с одним направлением
+    со средней: только их ценность ТК считает известной. Средних нет вообще — таблица пустая.
+    """
+
+    values: dict[str, int]
+    rated: frozenset[str]
+
+
+def position_table(
     cities: Sequence[str],
     lanes: Mapping[tuple[str, str], PositionLane],
     *,
     horizon: float = POSITION_HORIZON,
     rounds: int = POSITION_ROUNDS,
-) -> dict[str, int]:
-    """Ценность города: ожидаемая прибыль машины, которая в нём освободилась, целые рубли.
+) -> PositionTable:
+    """Пересчёт ценности городов: то же, что ``position_values``, но со всеми числами расчёта.
 
-    С вероятностью ``p`` машина находит груз по средней ATI: прибыль рейса плюс ``horizon`` ×
-    ценность города выгрузки. Иначе едет порожняком в лучший для себя город: минус порожний
-    пробег плюс ``horizon`` × ценность того города. Груз, который хуже порожнего перегона,
-    машина не берёт. ``p`` = min(1, вывоз / ввоз) по весам направлений: из города, куда грузов
-    приходит больше, чем уходит, груз достаётся не каждой машине. Весов нет — ``p`` = 1.
-
-    Направления из города взвешены числом грузов; если веса нет ни у одного направления со
-    средней, они считаются поровну. Город, из которого нет ни одной средней ATI, в ответ
-    не входит: оценить его нечем. Средних нет вообще — ответ пустой.
+    Нужна там, где показывают слагаемые оценки: ``position_values`` прячет города без своей
+    оценки, а в расчёте соседей их числа участвуют.
     """
     names = list(cities)
     if not any(lane.rate is not None for lane in lanes.values()):
-        return {}
+        return PositionTable({}, frozenset())
     outgoing: dict[str, float] = {city: 0.0 for city in names}
     incoming: dict[str, float] = {city: 0.0 for city in names}
     for (origin, dest), lane in lanes.items():
@@ -381,7 +388,33 @@ def position_values(
             loaded = sum(weight * max(profit + horizon * values[dest], away) for weight, dest, profit in rows) / total
             fresh[city] = chance[city] * loaded + (1 - chance[city]) * away
         values = fresh
-    return {city: rubles(values[city]) for city in names if loads[city]}
+    return PositionTable(
+        {city: rubles(values[city]) for city in names},
+        frozenset(city for city in names if loads[city]),
+    )
+
+
+def position_values(
+    cities: Sequence[str],
+    lanes: Mapping[tuple[str, str], PositionLane],
+    *,
+    horizon: float = POSITION_HORIZON,
+    rounds: int = POSITION_ROUNDS,
+) -> dict[str, int]:
+    """Ценность города: ожидаемая прибыль машины, которая в нём освободилась, целые рубли.
+
+    С вероятностью ``p`` машина находит груз по средней ATI: прибыль рейса плюс ``horizon`` ×
+    ценность города выгрузки. Иначе едет порожняком в лучший для себя город: минус порожний
+    пробег плюс ``horizon`` × ценность того города. Груз, который хуже порожнего перегона,
+    машина не берёт. ``p`` = min(1, вывоз / ввоз) по весам направлений: из города, куда грузов
+    приходит больше, чем уходит, груз достаётся не каждой машине. Весов нет — ``p`` = 1.
+
+    Направления из города взвешены числом грузов; если веса нет ни у одного направления со
+    средней, они считаются поровну. Город, из которого нет ни одной средней ATI, в ответ
+    не входит: оценить его нечем. Средних нет вообще — ответ пустой.
+    """
+    table = position_table(cities, lanes, horizon=horizon, rounds=rounds)
+    return {city: value for city, value in table.values.items() if city in table.rated}
 
 
 def position_shift(start_value: int | None, dest_value: int | None, share_pct: float) -> int:

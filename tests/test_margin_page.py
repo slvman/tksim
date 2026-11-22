@@ -34,7 +34,9 @@ from tksim.algorithm import POSITION_SHARE_DEFAULT
 from tksim.cargo.ladder import make_ladder
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
+from tksim.sim.runner import WorldSim
 from tksim.web.app import create_app
+from tksim.web.margin import build_margin_model
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
 MODEL = STATIC / "margin-model.js"
@@ -620,7 +622,7 @@ const path = require("path");
 const M = require(path.join(process.argv[2], "margin-model.js"));
 const src = fs.readFileSync(path.join(process.argv[2], "margin.js"), "utf8");
 const data = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-const names = ["laneOf", "cityName", "positions", "positionCarrier", "positionValue", "positionCity", "positionTerms", "positionRows", "positionBest", "positionShift"];
+const names = ["laneOf", "cityName", "positions", "positionCarrier", "positionValue", "positionEstimate", "positionCity", "positionTerms", "positionRows", "positionBest", "positionShift"];
 const functions = names.map((name) => {
   const start = src.indexOf(`  function ${name}(`);
   if (start < 0) throw new Error(`missing ${name}`);
@@ -762,3 +764,37 @@ def test_page_city_value_inputs_match_rules(tmp_path, monkeypatch):
         )
         assert got["bestLoad"] == best_load
         assert got["bestMove"] == best_move
+
+
+@needs_node
+def test_city_without_its_own_estimate_still_explains_its_neighbours(tmp_path, engine):
+    """Город без своей средней ATI: оценки у него нет, но слагаемые соседей страница считает по нему."""
+    from test_exit_outlook import _provider
+
+    sim = WorldSim(engine, _provider(engine.scenario, below=(), origins=("msk",)), seed=3)
+    model = build_margin_model(sim)
+    carrier = next(row for row in model["positions"]["carriers"] if row["id"] == "ТК1")
+    assert carrier["values"]["msk"] is not None and carrier["values"]["kzn"] is None
+    # Число Казани в пересчёте есть: рейс туда и порожний перегон в неё им и оцениваются.
+    assert carrier["estimates"]["kzn"] is not None
+    table, values = sim._position_table("ТК1")
+    assert carrier["estimates"] == {code: table.values[code] for code in table.values}
+    assert values == {"msk": carrier["values"]["msk"]}
+
+    script = tmp_path / "positions.js"
+    script.write_text(POSITIONS_RUNNER, encoding="utf-8")
+    data = tmp_path / "positions.json"
+    cases = [{"carrier": "ТК1", "from": "msk", "to": "kzn"}]
+    data.write_text(json.dumps({"model": model, "cases": cases}), encoding="utf-8")
+    completed = subprocess.run(
+        ["node", str(script), str(STATIC), str(data)], capture_output=True, text=True, check=False, timeout=60
+    )
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr or completed.stdout)
+    got = json.loads(completed.stdout)[0]
+    lane = next(row for row in model["lanes"] if (row["from"], row["to"]) == ("msk", "kzn"))
+    tail = model["positions"]["horizon"] * carrier["estimates"]["kzn"]
+    assert got["load"] == pytest.approx(lane["average_rub"] - got["loaded"] + tail)
+    assert got["move"] == pytest.approx(-got["empty"] + tail)
+    # Поправка плеча идёт по тому, что видит ТК: у Казани оценки нет — поправки нет.
+    assert got["shift"] == 0 == sim.carrier._shift("ТК1", "msk", "kzn")

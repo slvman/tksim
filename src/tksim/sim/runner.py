@@ -15,7 +15,7 @@ from typing import Any
 from tksim.agents.carrier import CarrierAgent
 from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_scheme
 from tksim.agents.forwarder import ForwarderAgent
-from tksim.agents.rules import PositionLane, deadline_seconds, position_values
+from tksim.agents.rules import PositionLane, PositionTable, deadline_seconds, position_table
 from tksim.algorithm import Algorithm
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
@@ -135,7 +135,8 @@ class WorldSim:
         # Направления между городами: (вес потока грузов, средняя ATI или None). За прогон не меняются.
         self._position_lanes: dict[tuple[str, str], tuple[int, float | None]] | None = None
         # Ценность городов по ТК и её ₽/км гружёного и порожнего: порог ставки читает её на каждой машине.
-        self._position_cache: dict[tuple[str, float, float], dict[str, int]] = {}
+        # Рядом с таблицей пересчёта лежат готовые оценки: города без своей средней ATI из них убраны.
+        self._position_cache: dict[tuple[str, float, float], tuple[PositionTable, dict[str, int]]] = {}
         # Утро ещё не кончилось: постоянные расходы этого дня спишутся в его конце.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -1126,11 +1127,20 @@ class WorldSim:
         Города, из которого нет ни одной средней ATI, в ответе нет: оценить его нечем.
         У компании без ₽/км ответа нет.
         """
+        return self._position_table(carrier_id)[1]
+
+    def _position_table(self, carrier_id: str) -> tuple[PositionTable, dict[str, int]]:
+        """Пересчёт ценности городов этой ТК целиком и готовые оценки из него.
+
+        Таблица держит число каждого города, в том числе города без своей средней ATI: в оценке
+        соседей оно участвует. Второй элемент — то, что видит ТК в решениях: города без своей
+        оценки убраны. У компании без ₽/км и таблица, и оценки пустые.
+        """
         company = self._company(carrier_id)
         per_km = company.cost_rub_per_km
         empty_per_km = company.empty_cost_rub_per_km
         if per_km is None or empty_per_km is None:
-            return {}
+            return PositionTable({}, frozenset()), {}
         key = (carrier_id, float(per_km), float(empty_per_km))
         cached = self._position_cache.get(key)
         if cached is not None:
@@ -1145,9 +1155,10 @@ class WorldSim:
             )
             for (origin, dest), (weight, average) in self._lanes().items()
         }
-        values = position_values([city.sim_code for city in scenario.cities], lanes)
-        self._position_cache[key] = values
-        return values
+        table = position_table([city.sim_code for city in scenario.cities], lanes)
+        found = (table, {city: value for city, value in table.values.items() if city in table.rated})
+        self._position_cache[key] = found
+        return found
 
     def _lanes(self) -> dict[tuple[str, str], tuple[int, float | None]]:
         """Направления между городами сценария: (вес потока грузов, средняя ATI или None). За прогон не меняются."""
