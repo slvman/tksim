@@ -151,12 +151,14 @@ function summarizeThreshold() {
 
 function summarizeExit() {
   const share = numberAt(form, "position_value_share_pct");
+  const wait = numberAt(form, "wait_day_cost");
   setSum("#sum-exit", [
     share == null
       ? null
       : share > 0
         ? ["в ставку плеча — ", `${number(share)} %`, " разницы ценности городов"]
         : "поправки нет",
+    share != null && share > 0 && wait != null && wait > 0 ? ["сутки ожидания ", `${number(wait)} ₽`] : null,
   ]);
 }
 

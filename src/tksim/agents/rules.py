@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from tksim.money import rubles
 
@@ -328,11 +328,14 @@ class PositionTable:
     ``values`` — ценность каждого города в целых рублях, в том числе города, из которого нет
     ни одной средней ATI: своей оценки у такого города нет, но его число участвует в оценке
     соседей — рейсом туда и порожним перегоном. ``rated`` — города хотя бы с одним направлением
-    со средней: только их ценность ТК считает известной. Средних нет вообще — таблица пустая.
+    со средней: только их ценность ТК считает известной. ``aways`` — «запасной ход» тех же
+    городов: ценность машины, которая груза ждать не стала и сразу уехала порожняком в лучший
+    для себя город; не выше ценности города. Средних нет вообще — таблица пустая.
     """
 
     values: dict[str, int]
     rated: frozenset[str]
+    aways: dict[str, int] = field(default_factory=dict)
 
 
 def position_table(
@@ -370,6 +373,7 @@ def position_table(
             rows = [(1.0, dest, profit) for _weight, dest, profit in rows]
         loads[city] = [row for row in rows if row[0] > 0]
     values = {city: 0.0 for city in names}
+    aways = {city: 0.0 for city in names}
     for _ in range(max(1, rounds)):
         fresh: dict[str, float] = {}
         for city in names:
@@ -380,6 +384,7 @@ def position_table(
             ]
             # Ехать некуда — машина остаётся на месте: ни дохода, ни расхода.
             away = max(moves) if moves else 0.0
+            aways[city] = away
             rows = loads[city]
             if not rows:
                 fresh[city] = away
@@ -388,9 +393,12 @@ def position_table(
             loaded = sum(weight * max(profit + horizon * values[dest], away) for weight, dest, profit in rows) / total
             fresh[city] = chance[city] * loaded + (1 - chance[city]) * away
         values = fresh
+    totals = {city: rubles(values[city]) for city in names}
+    # Запасной ход считан по ценностям предпоследнего шага: к шестидесятому они уже не меняются.
     return PositionTable(
-        {city: rubles(values[city]) for city in names},
+        totals,
         frozenset(city for city in names if loads[city]),
+        {city: min(totals[city], rubles(aways[city])) for city in names if loads[city]},
     )
 
 
@@ -417,6 +425,25 @@ def position_values(
     return {city: value for city, value in table.values.items() if city in table.rated}
 
 
+def position_tables(
+    cities: Sequence[str],
+    lanes: Mapping[tuple[str, str], PositionLane],
+    *,
+    horizon: float = POSITION_HORIZON,
+    rounds: int = POSITION_ROUNDS,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Две таблицы по городам, целые рубли: ценность города и его «запасной ход».
+
+    Ценность города — ожидаемая прибыль машины, которая в нём освободилась. Запасной ход —
+    то же для машины, которая груза ждать не стала и сразу уехала порожняком в лучший для
+    себя город: ценность никогда не ниже него. Разница двух чисел — всё, что машина может
+    потерять на ожидании в этом городе сверх дней терпения. В обеих таблицах только города
+    со своей оценкой, как в ``position_values``.
+    """
+    table = position_table(cities, lanes, horizon=horizon, rounds=rounds)
+    return {city: value for city, value in table.values.items() if city in table.rated}, dict(table.aways)
+
+
 def position_shift(start_value: int | None, dest_value: int | None, share_pct: float) -> int:
     """Поправка плеча на ценность города: доля разницы «город выгрузки − город, где машина стоит».
 
@@ -426,6 +453,50 @@ def position_shift(start_value: int | None, dest_value: int | None, share_pct: f
     if start_value is None or dest_value is None or share_pct <= 0:
         return 0
     return rubles((dest_value - start_value) * share_pct / 100)
+
+
+def expected_wait_days(queue: float, supply_now: float, flow_per_day: float, lead_days: float) -> float:
+    """Сколько рабочих дней машина прождёт груз в городе, куда она приедет через ``lead_days``.
+
+    ``queue`` — машины, которые окажутся там без следующего рейса раньше неё; ``supply_now`` —
+    грузы из города, которые есть уже сейчас и доживут до её приезда; ``flow_per_day`` —
+    сколько новых грузов из города ждать в рабочий день.
+
+    Ожидание складывается из двух частей. Очередь: машинам впереди не хватает ``queue −
+    supply_now`` грузов, поток закрывает их за это число, делённое на поток; пока машина едет,
+    очередь расходится, и время в пути из этой части вычитается. Свой груз: когда очередь
+    разошлась, машина ждёт следующий груз — в среднем один интервал потока, и дорога его не
+    сокращает: груз, который появится раньше неё, заберут другие. Груз, оставшийся после
+    очереди, это ожидание сокращает, целый — снимает.
+
+    Потока нет, а груза не хватает — ``math.inf``: ждать нечего.
+    """
+    ahead = max(0.0, queue - supply_now)
+    own = max(0.0, 1 - max(0.0, supply_now - queue))
+    if ahead <= 0 and own <= 0:
+        return 0.0
+    if flow_per_day <= 0:
+        return math.inf
+    return max(0.0, ahead / flow_per_day - max(0.0, lead_days)) + own / flow_per_day
+
+
+# Сколько рабочих дней машина ждёт груз, прежде чем ТК считает её потерянной для этого города
+# и уводит порожняком. Уехать порожняком в ту же минуту машина не может: сначала она ждёт.
+WAIT_PATIENCE_DAYS = 6.0
+
+
+def wait_cost(days: float, day_cost: float, limit: float, *, patience_days: float = WAIT_PATIENCE_DAYS) -> int:
+    """Стоимость ожидания груза в городе, целые рубли: дни × стоимость суток, с потолком.
+
+    Потолок — машина прождала ``patience_days`` и уехала порожняком: стоимость этих дней плюс
+    ``limit``, разница «ценность города − запасной ход». Без дней терпения потолок был бы одной
+    этой разницей, а в городе-тупике она почти ноль: такой город и так оценён как «уехать
+    порожняком», и очередь в нём ничего бы не стоила — хотя на деле машины там стоят.
+    Стоимость суток не больше нуля или ждать не приходится — 0.
+    """
+    if day_cost <= 0 or days <= 0:
+        return 0
+    return rubles(min(days * day_cost, max(0.0, patience_days) * day_cost + max(0.0, limit)))
 
 
 # Шаг сравнения маршрутов по результату на машино-день. В пределах одного шага маршруты равны,

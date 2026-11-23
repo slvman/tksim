@@ -25,7 +25,7 @@ from tksim.ledger import LedgerEntry, ProfitLine, daily_fixed_rub, deal_profit_l
 from tksim.money import rubles
 from tksim.rates.provider import RateProvider
 from tksim.rates.quote import mean_spread
-from tksim.scenario import Company
+from tksim.scenario import Company, Scenario
 from tksim.sim.planner import TripPlan
 from tksim.sim.types import (
     LIVE_STATES,
@@ -137,6 +137,13 @@ class WorldSim:
         # Ценность городов по ТК и её ₽/км гружёного и порожнего: порог ставки читает её на каждой машине.
         # Рядом с таблицей пересчёта лежат готовые оценки: города без своей средней ATI из них убраны.
         self._position_cache: dict[tuple[str, float, float], tuple[PositionTable, dict[str, int]]] = {}
+        # Сценарий, по которому построен указатель компаний, и сам указатель.
+        self._companies_of: Scenario | None = None
+        self._companies_by_id: dict[str, Company] = {}
+        # Город → его доля в числе грузов по направлениям (месячная статистика). За прогон не меняется.
+        self._city_shares: dict[str, float] = {}
+        # ТК → сколько сделок она заключила за прогон: по своим сделкам ТК судит о потоке грузов.
+        self._carrier_deals: dict[str, int] = {}
         # Утро ещё не кончилось: постоянные расходы этого дня спишутся в его конце.
         self._accrue_fixed_costs()
         city_ids = {company.home_city_id for company in engine.scenario.companies} | {
@@ -731,7 +738,7 @@ class WorldSim:
         # ценности городов и то же число схемы. В деньги сделки они не входят.
         for item in bookings:
             deal = self.deals[item.plan.cargo_id]
-            deal.position_rub = self.carrier._leg_shift(deal.carrier_id, item.plan)
+            deal.position_rub = self.carrier._leg_shift(deal.carrier_id, item.plan, booked=False)
         for item in bookings:
             if item.kind == "own_fleet":
                 self.forwarder._release_others(item.plan.cargo_id, keep=None)
@@ -785,6 +792,7 @@ class WorldSim:
             vat_basis="without_vat",
             created_at=self.engine.clock.now,
         )
+        self._carrier_deals[carrier] = self._carrier_deals.get(carrier, 0) + 1
         self._link_pair(cargo.cargo_id, pair_cargo_id)
 
     def _deliver(self, cargo: Cargo, plan: TripPlan) -> None:
@@ -1163,6 +1171,11 @@ class WorldSim:
         self._position_cache[key] = found
         return found
 
+    def _position_tables(self, carrier_id: str) -> tuple[dict[str, int], dict[str, int]]:
+        """Ценность каждого города для этой ТК и его «запасной ход» — уехать порожняком сразу."""
+        table, values = self._position_table(carrier_id)
+        return values, table.aways
+
     def _lanes(self) -> dict[tuple[str, str], tuple[int, float | None]]:
         """Направления между городами сценария: (вес потока грузов, средняя ATI или None). За прогон не меняются."""
         if self._position_lanes is None:
@@ -1194,6 +1207,35 @@ class WorldSim:
         """Ценность города для этой ТК в рублях. None — оценить нечем."""
         return self._position_values(carrier_id).get(city)
 
+    def _wait_limit(self, carrier_id: str, city: str) -> int:
+        """Сколько машина этой ТК может потерять на ожидании груза в городе, ₽: ценность − запасной ход.
+
+        Дороже ждать нет смысла — проще сразу уехать порожняком. Оценки города нет — 0.
+        """
+        values, aways = self._position_tables(carrier_id)
+        if city not in values:
+            return 0
+        return max(0, values[city] - aways[city])
+
+    def _city_share(self, city: str) -> float:
+        """Доля города в числе грузов по направлениям — месячная статистика, та же, что в ценности города.
+
+        Это публичные данные рынка: сколько грузов уходит из города среди всех направлений.
+        Весов нет или города нет в статистике — 0.
+        """
+        cached = self._city_shares.get(city)
+        if cached is None:
+            directions = self.generator.directions
+            total = sum(directions.weights)
+            out = sum(
+                weight
+                for (origin, _dest), weight in zip(directions.pairs, directions.weights, strict=True)
+                if origin == city
+            )
+            cached = out / total if total > 0 else 0.0
+            self._city_shares[city] = cached
+        return cached
+
     def _empty_km(self, origin: str, dest: str) -> int:
         if origin == dest:
             return 0
@@ -1206,7 +1248,13 @@ class WorldSim:
         return [company for company in self.engine.scenario.companies if company.kind == "carrier"]
 
     def _company(self, company_id: str) -> Company:
-        return next(company for company in self.engine.scenario.companies if company.company_id == company_id)
+        # Сценарий неизменяем и при правке заменяется целиком: указатель по имени строится один раз
+        # на сценарий. Вызовов — миллионы за прогон, перебор списка на каждом был заметен.
+        scenario = self.engine.scenario
+        if self._companies_of is not scenario:
+            self._companies_of = scenario
+            self._companies_by_id = {company.company_id: company for company in scenario.companies}
+        return self._companies_by_id[company_id]
 
     def _company_trucks(self, company_id: str) -> list[TruckRuntime]:
         return [truck for truck in self.engine.trucks.values() if truck.company_id == company_id]

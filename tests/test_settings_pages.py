@@ -88,6 +88,7 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
                 "margin_min",
                 "margin_max",
                 "position_value_share_pct",
+                "wait_day_cost",
                 "hold_for_own_cargo",
             }
         )

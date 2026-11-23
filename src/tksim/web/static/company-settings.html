@@ -275,6 +275,15 @@
                   <span class="unit-input"><input id="tune-position-value-share-pct" name="tune-position-value-share-pct" type="number" min="0" step="any" data-key="position_value_share_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-wait-day-cost">Стоимость суток ожидания</label>
+                  <p class="field-hint">Поправка на скопление машин. Ценность города одна и та же для первой машины и для десятой, а груз десятой достанется нескоро. ТК считает, сколько рабочих дней машина прождёт груз в городе на момент, когда там окажется: перед ней — свои машины без следующего рейса, им достаются грузы, которые ТК уже знает, и новые — в темпе своих сделок ТК, разложенном по городам статистикой направлений. Чужих машин и общего числа грузов на рынке ТК не знает. Дни × это число вычитаются из ценности города, но не больше разницы с «уехать порожняком сразу». Рейс в город, где уже ждут свои машины, дорожает, рейс оттуда дешевеет. 0 — очередь не считается.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-wait-day-cost" name="tune-wait-day-cost" type="number" min="0" step="any" data-key="wait_day_cost" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
+                </div>
+              </div>
             </div>
           </section>
 
