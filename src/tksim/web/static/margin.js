@@ -1287,10 +1287,12 @@
     return positions().cities.find((row) => row.code === code) || null;
   }
 
-  /* Слагаемые ценности по одному направлению этой ТК: как в rules.position_values. */
+  /* Слагаемые ценности по одному направлению этой ТК: как в rules.position_values. Ставка
+     направления — средняя ATI × доля, которую ТК ждёт получить за рейс (по её сделкам). */
   function positionTerms(carrier, from, to) {
     const lane = laneOf(from, to);
     if (!lane) return null;
+    const rate = lane.average_rub == null ? null : lane.average_rub * (carrier.rate_factor ?? 1);
     const horizon = positions().horizon;
     const estimate = positionEstimate(carrier.id, to);
     const tail = estimate == null ? null : horizon * estimate;
@@ -1301,8 +1303,9 @@
       weight: lane.cargo_weight,
       loaded,
       empty,
-      profit: lane.average_rub == null ? null : lane.average_rub - loaded,
-      load: lane.average_rub == null || tail == null ? null : lane.average_rub - loaded + tail,
+      rate,
+      profit: rate == null ? null : rate - loaded,
+      load: rate == null || tail == null ? null : rate - loaded + tail,
       move: tail == null ? null : -empty + tail,
     };
   }
@@ -1359,7 +1362,7 @@
         ttRow(node, num(city.chance, 2), `шанс груза = min(1, вывоз ${num(city.outgoing, 0)} / ввоз ${num(city.incoming, 0)})`, C.muted);
       }
       if (load) {
-        ttRow(node, rub(load.terms.load), `лучший груз: ${cityName(load.to)}, средняя ${rub(load.terms.lane.average_rub)} − ${rub(load.terms.loaded)} + ${num(positions().horizon, 2)} × ценность`, C.price);
+        ttRow(node, rub(load.terms.load), `лучший груз: ${cityName(load.to)}, ожидаемая ставка ${rub(load.terms.rate)} − ${rub(load.terms.loaded)} + ${num(positions().horizon, 2)} × ценность`, C.price);
       }
       if (move) {
         ttRow(node, rub(move.terms.move), `лучший перегон: ${cityName(move.to)}, −${rub(move.terms.empty)} + ${num(positions().horizon, 2)} × ценность`, C.cost);
@@ -1438,7 +1441,7 @@
     node.replaceChildren();
     node.append(
       html("b", {}, carrier.id),
-      `: ${num(carrier.cost_rub_per_km, 2)} ₽/км гружёного, ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км порожнего, учёт ценности города ${pct(carrier.share_pct, 0)} · средние ATI — тент, ${num(pos.weight_t)} т, те же, что в лестнице · веса направлений — число грузов за месяц.`
+      `: ${num(carrier.cost_rub_per_km, 2)} ₽/км гружёного, ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км порожнего, учёт ценности города ${pct(carrier.share_pct, 0)} · ожидаемая ставка ТК — ${num(carrier.rate_factor ?? 1, 2)} средней ATI (по её сделкам в прогоне) · средние ATI — тент, ${num(pos.weight_t)} т, те же, что в лестнице · веса направлений — число грузов за месяц.`
     );
     const start = c.truckCity;
     const share = c.params.position_value_share_pct;
@@ -1459,6 +1462,10 @@
       );
     }
     node.append(html("br"), "Поправка — оценка, не деньги: порог ТК на графиках выше считается с ней, как в прогоне, а в ставку сделки и прибыль она не входит. Город ниже нуля — тупик: после брони рейса туда ТК сразу ищет обратный груз.");
+    node.append(
+      html("br"),
+      "В прогоне к ней добавляется поправка на скопление машин: стоимость ожидания груза в городе стоянки минус в городе выгрузки, по очереди своих машин ТК в этот час. Страница её не считает."
+    );
   }
 
   function renderPositionLanes(carrier) {
@@ -1478,6 +1485,7 @@
           html("th", {}, "км"),
           html("th", {}, "Грузов за месяц"),
           html("th", {}, "Средняя ATI"),
+          html("th", {}, "Ожидаемая ставка ТК"),
           html("th", {}, "Гружёное плечо"),
           html("th", {}, "Прибыль плеча"),
           html("th", {}, `Груз: прибыль + ${num(horizon, 2)} × ценность`),
@@ -1504,6 +1512,7 @@
             html("td", {}, num(terms.lane.km, 0)),
             html("td", {}, num(terms.weight, 0)),
             html("td", {}, terms.lane.average_rub == null ? "нет ATI" : rub(terms.lane.average_rub)),
+            html("td", {}, terms.rate == null ? "—" : rub(terms.rate)),
             html("td", {}, rub(terms.loaded)),
             html("td", {}, terms.profit == null ? "—" : rub(terms.profit)),
             html("td", {}, terms.load == null ? "—" : rub(terms.load)),
@@ -1563,7 +1572,7 @@
     rateInput.value = state.roundRate.get(key);
     const r2 = Math.max(0, finite(rateInput.value, startPrice));
     const thr = c.tuning.round_trip_margin_pct;
-    const lift = carrier.second_leg_profit_lift_pct == null ? 20 : carrier.second_leg_profit_lift_pct;
+    const lift = carrier.second_leg_profit_lift_pct == null ? 0 : carrier.second_leg_profit_lift_pct;
     /* В правила круга ставки входят вместе с поправками плеч. */
     const felt1 = r1 + s1;
     const felt2 = r2 + s2;

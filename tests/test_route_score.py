@@ -62,7 +62,7 @@ def _world(engine: WorldEngine, *, day_min: float = 0.0, share: float = 0.0) -> 
     document = default_document()
     document["params"]["position_value_share_pct"] = share
     document["params"]["route_day_min"] = day_min
-    _use(engine, "ТК1", document, day_norm=True)
+    _use(engine, "ТК1", document, keep=("route_day_min",))
     sim = WorldSim(engine, _provider(engine.scenario, below=()), seed=3)
     sim._targets = lambda forwarder_id, cargo: ["ТК1"]
     return sim
@@ -201,7 +201,7 @@ def test_file_saved_before_the_norm_gets_it_and_says_so() -> None:
     # Файл вовсе без чисел читается со встроенными: норма появляется и там.
     bare = {key: value for key, value in old.items() if key != "params"}
     assert parse_algorithm(upgrade_document(bare)).params.route_day_min == ROUTE_DAY_MIN_DEFAULT
-    assert len(upgrade_notes(bare)) == 1
+    assert any("«Норма круга на машино-день»" in note for note in upgrade_notes(bare))
     # Файл нынешней версии молчит.
     assert upgrade_notes(default_document()) == [] and upgrade_notes(upgraded) == []
 
@@ -288,7 +288,7 @@ def test_norm_rejects_a_round_with_half_of_the_run_empty(engine: WorldEngine) ->
     document = default_document()
     document["params"]["position_value_share_pct"] = 0.0
     document["params"]["route_day_min"] = 500
-    _use(engine, "ТК1", document, day_norm=True)
+    _use(engine, "ТК1", document, keep=("route_day_min",))
     assert not sim.carrier._round_pair("ТК1", out, rate, truck, first)
     raised = sim.carrier._min_rate("ТК1", out)
     assert rate < raised <= DIRECT
@@ -315,7 +315,7 @@ def test_norm_applies_when_a_pair_is_closed_from_memory(engine: WorldEngine) -> 
         document = default_document()
         document["params"]["position_value_share_pct"] = 0.0
         document["params"]["route_day_min"] = day_min
-        _use(engine, "ТК1", document, day_norm=True)
+        _use(engine, "ТК1", document, keep=("route_day_min",))
         again = sim.carrier._plan_memory_pair("ТК1", own, 12_000, back, 10_500, truck_id="ТК1-1", memory_first=False)
         assert (again is not None) is taken
 
@@ -334,7 +334,7 @@ def test_norm_fades_while_the_truck_waits(engine: WorldEngine) -> None:
     """Ожидание — тоже выбор: за десять рабочих часов простоя норма круга снижается до нуля."""
     document = default_document()
     document["params"].update(position_value_share_pct=0.0, route_day_min=3_000, route_day_wait_hours=10)
-    _use(engine, "ТК1", document, day_norm=True)
+    _use(engine, "ТК1", document, keep=("route_day_min",))
     sim = WorldSim(engine, _provider(engine.scenario, below=()), seed=3)
     sim._targets = lambda forwarder_id, cargo: ["ТК1"]
     truck = engine.trucks["ТК1-1"]
@@ -361,5 +361,5 @@ def test_norm_fades_while_the_truck_waits(engine: WorldEngine) -> None:
     assert sim.carrier._day_min("ТК1", busy) == 3_000
     # Срок ноль — норма от простоя не зависит.
     document["params"]["route_day_wait_hours"] = 0
-    _use(engine, "ТК1", document, day_norm=True)
+    _use(engine, "ТК1", document, keep=("route_day_min",))
     assert sim.carrier._day_min("ТК1", truck) == 3_000

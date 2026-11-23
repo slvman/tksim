@@ -96,7 +96,7 @@
               <div class="field">
                 <div class="field-text">
                   <label class="field-label" for="second-leg-lift">Прибавка второго плеча</label>
-                  <p class="field-hint" id="second-leg-hint">Процент от прибыли круга без этого плеча, в рублях той же прибыли. Ставка второго плеча должна дать прибыль круга не меньше, чем прибыль без него × (1 + процент / 100). К 10&nbsp;000 ₽ без плеча 20 % — это ещё 2&nbsp;000 ₽ сверх себестоимости плеча. Без такой прибавки плечо не берётся и не котируется в ноль.</p>
+                  <p class="field-hint" id="second-leg-hint">Дополнительное ограничение, по умолчанию 0. Второе плечо и так берётся, только если оно не хуже альтернатив — остаться ждать другой груз в городе выгрузки первого плеча или уехать оттуда порожняком: его ставка с поправкой на ценность города покрывает его себестоимость. Процент больше нуля требует ещё и прибавки: прибыль круга не меньше, чем прибыль без плеча × (1 + процент / 100).</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="second-leg-lift" name="second-leg-lift" type="number" min="0" step="any" data-key="second_leg_profit_lift_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
@@ -273,6 +273,27 @@
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="tune-position-value-share-pct" name="tune-position-value-share-pct" type="number" min="0" step="any" data-key="position_value_share_pct" data-type="float" data-carrier data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-wait-day-cost">Стоимость суток ожидания</label>
+                  <p class="field-hint">Поправка на скопление машин. Ценность города одна и та же для первой машины и для десятой, а груз десятой достанется нескоро. ТК считает, сколько рабочих дней машина прождёт груз в городе на момент, когда там окажется: перед ней — свои машины без следующего рейса, им достаются грузы, которые ТК уже знает, и новые — в темпе своих сделок ТК, разложенном по городам статистикой направлений. Чужих машин и общего числа грузов на рынке ТК не знает. Дни × это число вычитаются из ценности города, но не больше разницы с «уехать порожняком сразу». Рейс в город, где уже ждут свои машины, дорожает, рейс оттуда дешевеет. 0 — очередь не считается.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-wait-day-cost" name="tune-wait-day-cost" type="number" min="0" step="any" data-key="wait_day_cost" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-position-expected-rate">Ценность города по ожидаемой ставке ТК</label>
+                  <p class="field-hint">Средняя ATI — база цены груза, а не выручка ТК: сколько ей достаётся на деле, ТК видит только по своим сделкам. «Да» — ценность города считается по ожидаемой ставке ТК: средняя ATI × доля. Доля начинается с единицы и уточняется по своим сделкам ТК — отношению «ставка / средняя ATI направления». «Нет» — по самой средней ATI.</p>
+                </div>
+                <div class="field-control">
+                  <select id="tune-position-expected-rate" name="tune-position-expected-rate" data-key="position_expected_rate" data-type="bool" data-carrier>
+                    <option value="true">Да</option>
+                    <option value="false">Нет</option>
+                  </select>
                 </div>
               </div>
             </div>

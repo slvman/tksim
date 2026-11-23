@@ -13,11 +13,13 @@ from typing import TYPE_CHECKING, Any, TypeGuard, cast
 
 from tksim.agents.rules import (
     SECOND_LEG_PROFIT_LIFT_PCT,
+    WAIT_PATIENCE_DAYS,
     RouteScore,
     away_tail,
     carrier_margin,
     collection_minutes,
     direction_margin,
+    expected_wait_days,
     leg_covers_cost,
     minimum_combined_rate,
     minimum_day_rate,
@@ -27,6 +29,7 @@ from tksim.agents.rules import (
     position_shift,
     round_pair_allowed,
     second_leg_lifts_profit,
+    wait_cost,
 )
 from tksim.algorithm import (
     ANSWER,
@@ -46,7 +49,8 @@ from tksim.algorithm import (
 from tksim.bus.envelope import parse, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo, Claim, claim_winner
-from tksim.sim.planner import TripPlan, idle_since, plan_trip
+from tksim.money import rubles
+from tksim.sim.planner import TripPlan, idle_since, load_deadline, plan_trip
 from tksim.sim.types import LIVE_STATES, Board, Booking, Offer, _money, _reply_text
 from tksim.world.engine import Binding, TruckRuntime
 
@@ -55,6 +59,15 @@ if TYPE_CHECKING:
 
 # Сколько экспедиторов ТК спрашивает об обратном грузе на один назначенный рейс.
 RETURN_ASK_LIMIT = 3
+
+
+# Сколько своих сделок нужно ТК, чтобы судить по ним о потоке грузов. Меньше — поправки на
+# скопление машин нет: темп из трёх сделок — случайное число.
+WAIT_MIN_DEALS = 10
+
+
+def _binding_end(binding: Binding) -> datetime:
+    return binding.end
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,6 +248,18 @@ class CarrierAgent:
         self._search_opens: dict[str, datetime] = {}
         # Машина → (число законченных рейсов, грузы незаконченных): сменилось — поиск сразу.
         self._search_seen: dict[str, tuple[object, ...]] = {}
+        # ТК → (метка состояния, город погрузки → [(до какого момента груз можно погрузить, вес)]):
+        # грузы, которые ТК знает и может взять. Пересчитывается, когда сдвинулись часы или сделки.
+        self._wait_supply_cache: dict[str, tuple[tuple[object, ...], dict[str, list[tuple[datetime, float]]]]] = {}
+        # ТК → (метка состояния, [(машина, город без следующего рейса, когда)]).
+        self._fleet_free_cache: dict[str, tuple[tuple[object, ...], list[tuple[str, str, datetime | None]]]] = {}
+        # ТК → грузы, о которых она когда-либо узнала: свои, лоты на её доске, предложения экспедиторов.
+        self._seen_cargos: dict[str, set[str]] = {}
+        # (момент часов, рабочие дни от начала прогона до него).
+        self._since_start: tuple[datetime, float] | None = None
+        # Рабочие дни от нынешнего момента до момента приезда: момент часов и таблица для него.
+        self._lead_now: datetime | None = None
+        self._lead_cache: dict[datetime, float] = {}
         self._next_seq = 0
 
     def _own_and_shared(self) -> bool:
@@ -793,14 +818,201 @@ class CarrierAgent:
             share,
         )
 
-    def _leg_shift(self, carrier_id: str, plan: TripPlan) -> int:
-        """Поправка рейса по плану: от города, где машина стоит перед рейсом, до города выгрузки."""
-        return self._shift(carrier_id, plan.origin_city, plan.dest_city)
+    def _leg_shift(self, carrier_id: str, plan: TripPlan, *, booked: bool | None = None) -> int:
+        """Поправка рейса по плану: от города, где машина стоит перед рейсом, до города выгрузки.
+
+        Две части: разница ценности городов (``_shift``) и разница ожидания груза в них на момент,
+        когда машина там окажется (``_wait_shift``). У уже взятого рейса (``booked``; по умолчанию —
+        по грузу уже есть сделка) ожидание не считается: решение принято, очередь в городе
+        выезда на него больше не влияет.
+        """
+        static = self._shift(carrier_id, plan.origin_city, plan.dest_city)
+        if booked is None:
+            booked = plan.cargo_id in self.world.deals
+        return static if booked else static + self._wait_shift(carrier_id, plan)
+
+    def _wait_shift(self, carrier_id: str, plan: TripPlan) -> int:
+        """Поправка плеча на скопление машин: доля × (ожидание в городе стоянки − ожидание в городе выгрузки).
+
+        Ожидание — стоимость простоя машины без следующего рейса (``_wait_cost``): в городе стоянки
+        на момент выезда, в городе выгрузки на конец выгрузки, даже если это тот же город.
+        Плюс — машина уезжает из очереди, минус — встаёт в неё. Доля та же, что у ценности города.
+        У круга ожидание в промежуточном городе входит в оба плеча с разным знаком и сокращается.
+        Нет оценки хотя бы одного города, доля или стоимость суток не больше нуля — 0.
+        """
+        params = self.world._company(carrier_id).flow.params
+        share = params.position_value_share_pct
+        if share <= 0 or params.wait_day_cost <= 0:
+            return 0
+        values = self.world._position_values(carrier_id)
+        if plan.origin_city not in values or plan.dest_city not in values:
+            return 0
+        start = self._wait_cost(carrier_id, plan.origin_city, plan.depart_at, plan.truck_id)
+        end = self._wait_cost(carrier_id, plan.dest_city, plan.unload_end, plan.truck_id)
+        return rubles((start - end) * share / 100)
+
+    def _wait_cost(self, carrier_id: str, city: str, at: datetime, truck_id: str) -> int:
+        """Во что ТК оценивает ожидание груза машиной, которая в момент ``at`` окажется в городе без рейса, ₽.
+
+        Перед ней — свои машины без следующего рейса, которые будут в городе не позже неё: чужих
+        машин ТК не видит. Им и ей достаются грузы из города, которые ТК знает и которые доживут
+        до ``at`` (``_wait_supply``), и новые грузы по потоку из этого города (``_cargo_flow``).
+        Ожидаемые рабочие дни (``expected_wait_days``) × число схемы ``wait_day_cost``, но не больше
+        дней терпения по той же цене плюс разница «ценность города − уехать порожняком сразу»
+        (``wait_cost``). Число схемы не больше нуля, города нет в оценке или своих сделок ещё
+        мало, чтобы судить о потоке, — 0.
+        """
+        day_cost = float(self.world._company(carrier_id).flow.params.wait_day_cost)
+        if day_cost <= 0:
+            return 0
+        if self.world._position_value(carrier_id, city) is None:
+            return 0
+        limit = self.world._wait_limit(carrier_id, city)
+        flow = self._cargo_flow(carrier_id, city)
+        if flow is None:
+            return 0
+        now = self.world.engine.clock.now
+        at = max(at, now)
+        queue = sum(
+            1
+            for other_id, free_city, free_at in self._fleet_free(carrier_id)
+            if other_id != truck_id and free_city == city and (free_at is None or free_at <= at)
+        )
+        supply = sum(weight for alive_until, weight in self._wait_supply(carrier_id).get(city, ()) if alive_until >= at)
+        days = expected_wait_days(queue, supply, flow, self._lead_days(now, at))
+        return wait_cost(days, day_cost, limit)
+
+    def _cargo_flow(self, carrier_id: str, city: str) -> float | None:
+        """Сколько новых грузов из города эта ТК может ждать себе в рабочий день. None — судить пока не по чему.
+
+        ТК не знает, сколько грузов появляется на рынке и сколько машин у других ТК. Она знает
+        свой опыт: сколько сделок заключила за рабочий день с начала прогона — столько грузов
+        ей достаётся. На города этот темп раскладывается по публичной статистике направлений
+        (``WorldSim._city_share``). Пока своих сделок меньше ``WAIT_MIN_DEALS``, темп — случайное
+        число, и оценки нет.
+        """
+        world = self.world
+        deals = world._carrier_deals.get(carrier_id, 0)
+        if deals < WAIT_MIN_DEALS:
+            return None
+        days = self._lead_days_since_start()
+        if days <= 0:
+            return None
+        return deals / days * world._city_share(city)
+
+    def _lead_days_since_start(self) -> float:
+        """Рабочие дни от начала прогона до нынешнего момента: за столько ТК копила свои сделки."""
+        world = self.world
+        now = world.engine.clock.now
+        if self._since_start is None or self._since_start[0] != now:
+            days = world._elapsed(world.engine.clock.start, now) / world.engine.scenario.day_seconds
+            self._since_start = (now, days)
+        return self._since_start[1]
+
+    def _win_share(self, carrier_id: str) -> float:
+        """Какая доля грузов, о которых ТК узнала, досталась ей: её сделки к числу увиденных грузов.
+
+        Груз экспедитора и общий лот видят и другие ТК, сколько их — ТК не знает. Свой опыт
+        говорит ей, как часто такой груз достаётся именно ей. Увиденных грузов нет — 0.
+        """
+        seen = len(self._seen_cargos.get(carrier_id, ()))
+        if seen <= 0:
+            return 0.0
+        return min(1.0, self.world._carrier_deals.get(carrier_id, 0) / seen)
+
+    def _fleet_free(self, carrier_id: str) -> list[tuple[str, str, datetime | None]]:
+        """Машины ТК: (машина, город, где она окажется без следующего рейса, когда — None, если уже там).
+
+        Город и момент — конец последнего незаконченного рейса машины; у свободной — её стоянка.
+        Пересчитывается, когда сдвинулись часы, сделки или число рейсов у машин ТК.
+        """
+        world = self.world
+        now = world.engine.clock.now
+        trucks = world._company_trucks(carrier_id)
+        stamp = (now, len(world.deals), sum(len(truck.bindings) for truck in trucks))
+        cached = self._fleet_free_cache.get(carrier_id)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        rows: list[tuple[str, str, datetime | None]] = []
+        for truck in trucks:
+            last = max((binding for binding in truck.bindings if binding.end > now), key=_binding_end, default=None)
+            rows.append((truck.truck_id, truck.city if last is None else last.dest, None if last is None else last.end))
+        self._fleet_free_cache[carrier_id] = (stamp, rows)
+        return rows
+
+    def _lead_days(self, now: datetime, at: datetime) -> float:
+        """Рабочие дни от ``now`` до ``at``. Один и тот же момент спрашивают много раз за ход."""
+        if self._lead_now != now:
+            self._lead_now = now
+            self._lead_cache = {}
+        days = self._lead_cache.get(at)
+        if days is None:
+            days = self.world._elapsed(now, at) / self.world.engine.scenario.day_seconds
+            self._lead_cache[at] = days
+        return days
+
+    def _wait_supply(self, carrier_id: str) -> dict[str, list[tuple[datetime, float]]]:
+        """Грузы, которые ТК знает и считает доступными, по городам погрузки: (срок погрузки, вес).
+
+        Только то, что ТК видит сама. Свой груз и общий лот на её доске: пока они ищут машину,
+        ТК видит это прямо. Груз из памяти предложений экспедиторов: ТК знает о нём из запроса,
+        срок погрузки назван там же («погрузка до…»). Забрал ли его кто-то другой, ей не сообщают:
+        груз считается доступным до срока погрузки, если ТК не взяла его сама.
+
+        Свой груз достаётся ТК целиком — вес 1. Лот и груз экспедитора видят и другие ТК — вес
+        равен доле увиденных грузов, которая по опыту достаётся ей (``_win_share``).
+        """
+        world = self.world
+        remembered = self.memory.get(carrier_id, {})
+        seen = self._seen_cargos.setdefault(carrier_id, set())
+        stamp = (world.engine.clock.now, len(world.deals), len(world.cargos), len(remembered), len(seen))
+        cached = self._wait_supply_cache.get(carrier_id)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        rows: list[tuple[str, datetime, bool]] = []
+        for cargo in world.cargos.values():
+            direct = self._seen_directly(carrier_id, cargo)
+            if not direct and cargo.cargo_id not in remembered:
+                continue
+            seen.add(cargo.cargo_id)
+            if direct:
+                # Свой груз и лот на своей доске: ищет ли он ещё машину, ТК видит сама.
+                if not self._cargo_free(cargo, world.deals):
+                    continue
+            else:
+                deal = world.deals.get(cargo.cargo_id)
+                if deal is not None and deal.carrier_id == carrier_id:
+                    continue
+            rows.append((cargo.origin, load_deadline(world.engine, cargo), direct and not cargo.shared))
+        share = self._win_share(carrier_id)
+        found: dict[str, list[tuple[datetime, float]]] = {}
+        for origin, alive_until, own in rows:
+            found.setdefault(origin, []).append((alive_until, 1.0 if own else share))
+        self._wait_supply_cache[carrier_id] = (
+            (world.engine.clock.now, len(world.deals), len(world.cargos), len(remembered), len(seen)),
+            found,
+        )
+        return found
+
+    def _wait_gain_limit(self, carrier_id: str, city: str) -> int:
+        """Наибольшая прибавка к поправке плеча из этого города за счёт ожидания: для отсева до плана."""
+        params = self.world._company(carrier_id).flow.params
+        if params.position_value_share_pct <= 0 or params.wait_day_cost <= 0:
+            return 0
+        if self.world._position_value(carrier_id, city) is None:
+            return 0
+        highest = WAIT_PATIENCE_DAYS * params.wait_day_cost + self.world._wait_limit(carrier_id, city)
+        return rubles(highest * params.position_value_share_pct / 100)
 
     def _best_start_shift(self, carrier_id: str, dest: str) -> int:
-        """Наибольшая поправка первого плеча в ``dest`` среди машин ТК: для отсева до выбора машины."""
+        """Наибольшая поправка первого плеча в ``dest`` среди машин ТК: для отсева до выбора машины.
+
+        Ожидание в городе стоянки берётся наибольшим возможным, в городе выгрузки — нулевым:
+        точная поправка плеча не выше этой.
+        """
         shifts = [
-            self._shift(carrier_id, self._free_city(truck), dest) for truck in self.world._company_trucks(carrier_id)
+            self._shift(carrier_id, city, dest) + self._wait_gain_limit(carrier_id, city)
+            for city in {self._free_city(truck) for truck in self.world._company_trucks(carrier_id)}
         ]
         return max(shifts, default=0)
 
@@ -2239,9 +2451,13 @@ class CarrierAgent:
         return self._posted_rate(offer.carrier_id, partner)
 
     def _second_leg_lifts(self, offer: Offer) -> bool:
-        """Прибыль круга с этим вторым плечом не меньше прибыли без него × (1 + прибавка / 100).
+        """Второе плечо не хуже альтернатив: круг с ним не хуже, чем без него.
 
-        Прибавка — настройка ТК. Плана пары нет — плечо не берётся.
+        Ставка второго плеча с поправкой покрывает его себестоимость. Поправка — разница ценности
+        городов за вычетом ожидания груза, а ценность города, где машина осталась бы без этого
+        плеча, уже учитывает другой груз оттуда, ожидание в очереди своих машин и порожний выезд.
+        Прибавка больше нуля (настройка ТК, по умолчанию 0) — дополнительное ограничение: прибыль
+        круга не меньше прибыли без плеча × (1 + прибавка / 100). Плана пары нет — плечо не берётся.
         Проверки не ставят бронь: её ставит только окончательное подтверждение.
         """
         leg = self._executable_round(offer)
@@ -2326,7 +2542,11 @@ class CarrierAgent:
         return offer_plan
 
     def _pair_limits(self, carrier_id: str) -> tuple[float, float]:
-        """Порог общей маржи круга и прибавка прибыли второго плеча, в процентах."""
+        """Порог общей маржи круга и дополнительная прибавка прибыли второго плеча, в процентах.
+
+        Прибавка — настройка ТК, по умолчанию 0: второе плечо тогда проверяется только сравнением
+        с альтернативами (его ставка с поправкой покрывает его себестоимость).
+        """
         company = self.world._company(carrier_id)
         lift = company.second_leg_profit_lift_pct
         return company.tuning.round_trip_margin_pct, SECOND_LEG_PROFIT_LIFT_PCT if lift is None else float(lift)
@@ -2396,6 +2616,8 @@ class CarrierAgent:
         Поправка второго плеча на ценность города от машины не зависит: это путь между
         городами выгрузки двух грузов. Поправка первого зависит от того, где машина стоит;
         здесь берётся наибольшая среди машин ТК, чтобы не отсечь пару, которая с ней проходит.
+        Поправка на скопление машин до плана неизвестна: у каждого плеча берётся наибольшая
+        возможная прибавка за выезд из города, где оно начинается.
         """
         return self._travel_pair_allowed(
             new_rate,
@@ -2406,7 +2628,8 @@ class CarrierAgent:
             threshold=threshold,
             lift=0,
             new_shift=self._best_start_shift(carrier_id, new_cargo.dest),
-            partner_shift=self._shift(carrier_id, new_cargo.dest, partner.dest),
+            partner_shift=self._shift(carrier_id, new_cargo.dest, partner.dest)
+            + self._wait_gain_limit(carrier_id, new_cargo.dest),
         ) or self._travel_pair_allowed(
             partner_rate,
             partner_cost,
@@ -2416,7 +2639,8 @@ class CarrierAgent:
             threshold=threshold,
             lift=0,
             new_shift=self._best_start_shift(carrier_id, partner.dest),
-            partner_shift=self._shift(carrier_id, partner.dest, new_cargo.dest),
+            partner_shift=self._shift(carrier_id, partner.dest, new_cargo.dest)
+            + self._wait_gain_limit(carrier_id, partner.dest),
         )
 
     def _round_pair(
@@ -2457,6 +2681,9 @@ class CarrierAgent:
         new_shift = self._leg_shift(carrier_id, plan)
         floor = self._day_min(carrier_id, truck)
         for partner_rate, partner_cost, partner, booked, partner_shift in self._partner_quotes(carrier_id, cargo, plan):
+            # У ещё не взятого партнёра поправка на скопление машин известна только с его планом.
+            # До плана — наибольшая возможная и без прибавки прибыли: так отсев не теряет пару.
+            gain = 0 if booked else self._wait_gain_limit(carrier_id, plan.dest_city)
             if not self._travel_pair_allowed(
                 rate,
                 cost,
@@ -2464,9 +2691,9 @@ class CarrierAgent:
                 partner_cost,
                 booked=booked,
                 threshold=threshold,
-                lift=lift,
+                lift=0 if gain else lift,
                 new_shift=new_shift,
-                partner_shift=partner_shift,
+                partner_shift=partner_shift + gain,
             ):
                 continue
             if booked:
@@ -2476,6 +2703,18 @@ class CarrierAgent:
             else:
                 second = self._second_plan(truck, plan, partner)
                 if second is None:
+                    continue
+                if gain and not self._travel_pair_allowed(
+                    rate,
+                    cost,
+                    partner_rate,
+                    partner_cost,
+                    booked=False,
+                    threshold=threshold,
+                    lift=lift,
+                    new_shift=new_shift,
+                    partner_shift=self._leg_shift(carrier_id, second),
+                ):
                     continue
                 legs = [(plan, rate, cost), (second, partner_rate, partner_cost)]
                 since = self._free_at(truck)
@@ -3269,7 +3508,10 @@ class CarrierAgent:
     ) -> bool:
         """Грубая маржа до плана: порожний от города освобождения и от выгрузки первого плеча.
 
-        Километры совпадают с планом. Срок снятия груза здесь не проверяется.
+        Километры совпадают с планом. Срок снятия груза здесь не проверяется. Поправка на скопление
+        машин до плана неизвестна: пока она включена, у каждого плеча берётся наибольшая возможная
+        прибавка за выезд из его города, а прибавка прибыли второго плеча не проверяется — точный
+        расчёт делает ``_plan_memory_pair``.
         """
         first_origin = memory_cargo.origin if memory_first else new_cargo.origin
         first_dest = memory_cargo.dest if memory_first else new_cargo.dest
@@ -3284,13 +3526,15 @@ class CarrierAgent:
         second_empty = self.world._empty_cost(carrier_id, self._deadhead_km(first_dest, second_origin))
         if first_empty is None or second_empty is None:
             return False
+        first_gain = self._wait_gain_limit(carrier_id, start)
+        second_gain = self._wait_gain_limit(carrier_id, first_dest)
         return round_pair_allowed(
-            first_rate + self._shift(carrier_id, start, first_dest),
-            second_rate + self._shift(carrier_id, first_dest, second_dest),
+            first_rate + self._shift(carrier_id, start, first_dest) + first_gain,
+            second_rate + self._shift(carrier_id, first_dest, second_dest) + second_gain,
             first_loaded + first_empty,
             second_loaded + second_empty,
             threshold_pct=threshold,
-            lift_pct=lift,
+            lift_pct=0 if first_gain or second_gain else lift,
         )
 
     def _deadhead_km(self, origin: str, dest: str) -> int:

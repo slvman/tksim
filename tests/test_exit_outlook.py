@@ -244,12 +244,18 @@ def test_no_shift_when_one_end_of_the_leg_has_no_estimate(engine: WorldEngine) -
 
 
 def test_committed_snapshot_marks_the_cities_trucks_get_stuck_in(tmp_path: Path) -> None:
-    """Снимок ATI 2026-11-01 и ₽/км сценария: ценность ниже нуля у южных городов и Самары, Москва — лучший город."""
+    """Снимок ATI 2026-11-01 и ₽/км сценария: ценность ниже нуля у южных городов и Самары, Москва — лучший город.
+
+    Во встроенной схеме ценность города считается по ожидаемой ставке ТК, но пока своих сделок
+    нет, ожидаемая ставка — сама средняя ATI.
+    """
     scenario = load_scenario()
     world = WorldEngine(scenario, seed=7, db_path=tmp_path / "sim.sqlite")
     try:
         sim = WorldSim(world, SnapshotRateProvider.from_path(SNAPSHOT), seed=7)
         for carrier in ("ТК1", "ТК2", "ТК3"):
+            assert sim._company(carrier).flow.params.position_expected_rate is True
+            assert sim._rate_factor(carrier) == 1
             values = sim._position_values(carrier)
             assert len(values) == 9
             losing = {city for city, value in values.items() if value < 0}
@@ -862,9 +868,9 @@ def test_trip_out_of_a_worse_city_may_run_below_its_cost(engine: WorldEngine) ->
     assert sim.deals["C-OWN"].carrier_rate_rub == DIRECT + gap
     home = _back(engine.clock.now, price_rub=20_000)
     sim.add_cargo(home)
-    # Без поправки второе плечо стоит 10 240 ₽: себестоимость 10 000 ₽ и 20 % к 1 200 ₽ прибыли первого.
+    # Без поправки второе плечо стоит 10 000 ₽ — свою себестоимость: так оно не хуже альтернатив.
     # Взятый рейс входит в круг без своей надбавки, новое плечо — со скидкой на ту же сумму.
-    floor = 10_240 - gap
+    floor = 10_000 - gap
     assert floor < 10_000
     assert sim.carrier._shift("ТК1", "kzn", "msk") == gap
     assert sim.carrier._min_rate("ТК1", home) == floor
@@ -886,7 +892,7 @@ def test_without_the_share_the_next_trip_still_covers_its_cost(engine: WorldEngi
     home = _back(engine.clock.now, price_rub=20_000)
     sim.add_cargo(home)
     assert sim.carrier._shift("ТК1", "kzn", "msk") == 0
-    assert sim.carrier._min_rate("ТК1", home) == 10_240
+    assert sim.carrier._min_rate("ТК1", home) == 10_000
 
 
 def test_round_back_to_the_same_city_holds_with_a_return_leg_below_cost(engine: WorldEngine, tmp_path: Path) -> None:
@@ -1064,7 +1070,7 @@ def test_shift_follows_the_current_share_of_the_scheme(engine: WorldEngine) -> N
     assert sim.deals["C-OWN"].position_rub == 0
     home = _back(engine.clock.now, price_rub=20_000)
     sim.add_cargo(home)
-    assert sim.carrier._min_rate("ТК1", home) == 10_240
+    assert sim.carrier._min_rate("ТК1", home) == 10_000
     # Так число меняет и дневной агент: схема компании заменяется, пока рейс ещё идёт.
     _use(engine, "ТК1", _share(100))
     gap = _gap(sim)
@@ -1074,7 +1080,7 @@ def test_shift_follows_the_current_share_of_the_scheme(engine: WorldEngine) -> N
     direct = 10_700 - gap
     assert sim.carrier._min_rate("ТК1", home) == min(by_round, direct)
     _use(engine, "ТК1", _share(0))
-    assert sim.carrier._min_rate("ТК1", home) == 10_240
+    assert sim.carrier._min_rate("ТК1", home) == 10_000
 
 
 def test_search_skips_return_cargo_into_another_losing_city(engine: WorldEngine) -> None:

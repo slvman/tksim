@@ -96,8 +96,9 @@ def _positions(sim: WorldSim) -> dict[str, Any]:
 
     Числа — прямо из ``WorldSim._position_table``: страница их не пересчитывает, чтобы не
     разойтись с прогоном. ``cities`` — поток грузов города и шанс найти груз, он у всех ТК
-    один; ``carriers`` — ценность каждого города для этой ТК, её ₽/км и доля учёта ценности
-    из схемы. ``values`` — то, что ТК видит в решениях: у города, из которого нет ни одной
+    один; ``carriers`` — ценность каждого города для этой ТК, её ₽/км, доля учёта ценности
+    из схемы и ``rate_factor`` — какую долю средней ATI ТК ждёт получить за рейс: по ней, а не
+    по самой средней, посчитаны числа. ``values`` — то, что ТК видит в решениях: у города, из которого нет ни одной
     средней ATI, оценки нет (``null``). ``estimates`` — числа самого пересчёта, они есть и у
     такого города: его слагаемые нужны, чтобы объяснить ценность соседей.
     """
@@ -129,6 +130,7 @@ def _positions(sim: WorldSim) -> dict[str, Any]:
                 "share_pct": company.flow.params.position_value_share_pct,
                 "cost_rub_per_km": company.cost_rub_per_km,
                 "empty_cost_rub_per_km": company.empty_cost_rub_per_km,
+                "rate_factor": sim._rate_factor(company.company_id),
                 "values": {code: values.get(code) for code in codes},
                 "estimates": {code: table.values.get(code) for code in codes},
             }

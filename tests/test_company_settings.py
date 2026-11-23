@@ -63,7 +63,7 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert carrier["home"] == "msk"
         assert carrier["cost_rub_per_km"] == 75
         assert carrier["empty_cost_rub_per_km"] == 60
-        assert carrier["second_leg_profit_lift_pct"] == 20
+        assert carrier["second_leg_profit_lift_pct"] == 0
         assert carrier["rate_refresh_hours"] == 1
         assert carrier["fleet_size"] == 5
         assert carrier["fixed_cost_rub_per_month"] == 600_000
@@ -78,7 +78,9 @@ def test_company_page_reads_scenario_defaults(tmp_path: Path) -> None:
         assert "Себестоимость порожнего пробега" in page.text
         assert "Прибавка второго плеча" in page.text
         assert "Опрос перед сделкой" in page.text
-        assert "ещё 2" in page.text and "000 ₽" in page.text
+        # Прибавка — дополнительное ограничение: основное правило второго плеча — сравнение с альтернативами.
+        assert "Дополнительное ограничение, по умолчанию 0." in page.text
+        assert "не хуже альтернатив" in page.text
         forwarder_page = client.get("/company/Эксп1/settings").text
         assert 'id="sec-fleet" data-for="carrier"' in forwarder_page
         assert 'id="sec-margin" data-for="forwarder"' in forwarder_page
@@ -219,7 +221,7 @@ def test_legacy_company_overlay_keeps_new_settings_from_scenario(tmp_path: Path)
     restored = load_company_overlay(scenario, path).find_company("ТК1")
     assert restored.policy.delivery_rating_increment == 0.5
     assert restored.empty_cost_rub_per_km == 60
-    assert restored.second_leg_profit_lift_pct == 20
+    assert restored.second_leg_profit_lift_pct == 0
     assert restored.rate_refresh_hours == 6
     assert restored.policy.margin_pct == 18
 

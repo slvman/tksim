@@ -41,6 +41,20 @@ def position_value_off(isolated_user_settings: None, tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture
+def wait_cost_off(isolated_user_settings: None, tmp_path: Path) -> Path:
+    """Тест прежней механики: в схеме ТК «по умолчанию» поправка на скопление машин выключена явно.
+
+    Поправку проверяет ``test_wait_cost.py``. Здесь она сдвигала бы порог и с ним порядок реплик,
+    на котором тест смотрит другое: состояния брони в журнале и карточке груза.
+    """
+    document = default_document()
+    document["params"]["wait_day_cost"] = 0.0
+    path = tmp_path / "carrier_algorithms.json"
+    path.write_text(json.dumps({"default": document, "companies": {}}, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item: pytest.Item):
     def _alarm(signum: int, frame: object) -> None:
@@ -62,25 +76,50 @@ LOGIC_RUB_PER_KM = 10_000 / 830
 LOGIC_EMPTY_RUB_PER_KM = 0.8 * LOGIC_RUB_PER_KM
 
 
-def logic_flow(flow: Algorithm) -> Algorithm:
-    """Схема ТК для тестов логики: норма круга на машино-день выключена явно.
+# Числа схемы ТК в боевых рублях (тысячи ₽ в сутки) и ожидаемая ставка ТК вместо средней ATI:
+# в условной экономике тестов логики выключены. Значение — «выключено» для этого числа.
+BATTLE_NUMBERS: dict[str, float | bool] = {
+    "route_day_min": 0.0,
+    "wait_day_cost": 0.0,
+    "position_expected_rate": False,
+}
 
-    Встроенная норма задана в боевых рублях (тысячи ₽ в сутки), а круг в условной экономике
-    приносит одну-две тысячи: с нормой не прошёл бы ни один. Саму норму проверяет
-    ``test_route_score.py`` — там она задаётся числом.
+
+def logic_flow(flow: Algorithm, keep: tuple[str, ...] = ()) -> Algorithm:
+    """Схема ТК для тестов логики: норма круга, стоимость суток ожидания и ожидаемая ставка выключены явно.
+
+    Норма и стоимость ожидания заданы в боевых рублях, а круг в условной экономике приносит
+    одну-две тысячи: с нормой не прошёл бы ни один, а ожидание перевесило бы ценность города.
+    Ценность города тесты логики считают по самой средней ATI: с ожидаемой ставкой все их числа
+    сдвинулись бы на долю, которая к проверяемому правилу не относится. Норму проверяет
+    ``test_route_score.py``, поправку на скопление машин — ``test_wait_cost.py``, ожидаемую
+    ставку — ``test_expected_rate.py``: там число задаёт сам тест, и его имя стоит в ``keep``.
     """
-    return replace(flow, params=replace(flow.params, route_day_min=0.0))
+    off = {name: value for name, value in BATTLE_NUMBERS.items() if name not in keep}
+    return replace(flow, params=replace(flow.params, **off))
 
 
 # Встроенная схема ТК в условной экономике: её и держит ТК, которой тест схему не менял.
 LOGIC_ALGORITHM = logic_flow(DEFAULT_ALGORITHM)
 
 
+def with_second_leg_lift(engine: WorldEngine, carrier_id: str, pct: float = 20.0) -> None:
+    """У одной ТК включена «Прибавка второго плеча» — дополнительное ограничение, по умолчанию 0."""
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(
+            replace(company, second_leg_profit_lift_pct=pct) if company.company_id == carrier_id else company
+            for company in engine.scenario.companies
+        ),
+    )
+
+
 def home_start(scenario: Scenario) -> Scenario:
     """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽.
 
     Порожний километр — те же 80 % логической ставки, уже абсолютными ₽/км у каждой ТК.
-    Норма круга на машино-день — тоже боевые рубли, в условной экономике она выключена.
+    Норма круга и стоимость суток ожидания — тоже боевые рубли, в условной экономике они выключены;
+    ценность города там считается по самой средней ATI.
     """
     companies = tuple(
         replace(

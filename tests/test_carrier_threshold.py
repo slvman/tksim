@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from conftest import with_second_leg_lift
 from test_phase1_sim import _cargo
 from test_unclaimed_raise import quoted_ceiling
 from tksim.agents.rules import (
@@ -74,9 +75,11 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     """Уже прибыльный рейс не дополняется ставкой в себестоимость второго плеча.
 
     Исходящее плечо круга может быть ниже себестоимости. Обратное — нет.
-    Ставка в себестоимость прибыль круга не растит: нужно ещё 20 % прибыли первого плеча.
-    Плечо с этой прибавкой, даже ниже порога одной машины, круг берёт.
+    У ТК2 включена дополнительная прибавка 20 %: ставка в себестоимость прибыль круга не растит,
+    нужно ещё 20 % прибыли первого плеча. Плечо с этой прибавкой, даже ниже порога одной машины,
+    круг берёт. Без прибавки (встроенное значение 0) хватает покрытия себестоимости.
     """
+    lift = 20.0
     assert combined_margin_clears(7_001, 14_000, 10_000, 10_000)
     assert round_pair_allowed(7_001, 14_000, 10_000, 10_000)
     assert not round_pair_allowed(14_000, 7_001, 10_000, 10_000)
@@ -84,6 +87,7 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     assert not round_pair_allowed(10_500, 10_500, 10_000, 10_000)
     assert minimum_combined_rate(14_000, 10_000, 10_000) == 7_001
 
+    with_second_leg_lift(engine, "ТК2", lift)
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     cargo = _cargo(now)
@@ -98,11 +102,16 @@ def test_live_plus_trip_is_not_extended_by_a_loss(engine: WorldEngine) -> None:
     assert floor < second
     assert not round_pair_allowed(back_rate, floor, partner, second)
     assert partner < back_rate
-    lifted = minimum_second_leg_rate(back_rate, second, partner)
+    # Встроенное правило: второе плечо не хуже альтернатив — не ниже своей себестоимости.
+    assert minimum_second_leg_rate(back_rate, second, partner) == second
+    assert round_pair_allowed(back_rate, second, partner, second)
+    assert not round_pair_allowed(back_rate, second - 1, partner, second)
+    # Дополнительная прибавка поднимает планку выше себестоимости.
+    lifted = minimum_second_leg_rate(back_rate, second, partner, lift_pct=lift)
     assert lifted > second
-    assert not round_pair_allowed(back_rate, second, partner, second)
-    assert round_pair_allowed(back_rate, lifted, partner, second)
-    assert not round_pair_allowed(back_rate, lifted - 1, partner, second)
+    assert not round_pair_allowed(back_rate, second, partner, second, lift_pct=lift)
+    assert round_pair_allowed(back_rate, lifted, partner, second, lift_pct=lift)
+    assert not round_pair_allowed(back_rate, lifted - 1, partner, second, lift_pct=lift)
 
     assert sim._decide("ТК2", cargo, floor) == ("low_rate", None)
     assert sim._decide("ТК2", cargo, second) == ("low_rate", None)
@@ -136,7 +145,9 @@ def test_second_leg_quote_names_the_lift_when_it_beats_the_direct_rate(engine: W
     """Прибыль первого плеча скромная: круг дешевле прямой ставки, но уже не в ноль.
 
     Прибавка 20 % от 4 000 ₽ — 800 ₽. Ставка второго плеча на 800 ₽ выше себестоимости.
+    Прибавка — дополнительное ограничение ТК, здесь оно включено.
     """
+    with_second_leg_lift(engine, "ТК2", 20.0)
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     cargo = _cargo(now)
@@ -152,7 +163,7 @@ def test_second_leg_quote_names_the_lift_when_it_beats_the_direct_rate(engine: W
     assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=back_rate, offer_id=None)
     second = sim._trip_cost(cargo, "ТК2", 0)
     assert second == 10_000
-    lifted = minimum_second_leg_rate(back_rate, second, partner)
+    lifted = minimum_second_leg_rate(back_rate, second, partner, lift_pct=20.0)
     direct = minimum_rate(second, sim.carrier._negotiated_margin("ТК2", cargo, engine.trucks[truck.truck_id]))
     assert second < lifted < direct
     assert lifted - second == 800

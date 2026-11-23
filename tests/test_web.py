@@ -5,6 +5,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tksim.labels import label
@@ -1128,6 +1129,7 @@ def test_search_row_precedes_offers_in_journal_and_cargo_card(tmp_path):
                 assert len({row["sim_at"] for row in rows}) == 1
 
 
+@pytest.mark.usefixtures("wait_cost_off")
 def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
     from test_phase1_sim import _cargo
     from tksim.sim.runner import _money, _when

@@ -57,11 +57,9 @@ def _relink(document: dict[str, Any], source: str, port: str, target: str) -> No
     document["edges"].append({"from": source, "port": port, "to": target})
 
 
-def _use(engine: WorldEngine, carrier_id: str, document: dict[str, Any], *, day_norm: bool = False) -> Algorithm:
-    """Схема теста у одной ТК. Норма круга на машино-день выключена, пока тест не задаёт её сам (``day_norm``)."""
-    algorithm = parse_algorithm(document)
-    if not day_norm:
-        algorithm = logic_flow(algorithm)
+def _use(engine: WorldEngine, carrier_id: str, document: dict[str, Any], *, keep: tuple[str, ...] = ()) -> Algorithm:
+    """Схема теста у одной ТК. Числа в боевых рублях выключены, кроме тех, что тест задаёт сам (``keep``)."""
+    algorithm = logic_flow(parse_algorithm(document), keep)
     engine.scenario = with_company_algorithm(engine.scenario, carrier_id, algorithm)
     return algorithm
 
