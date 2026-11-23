@@ -510,6 +510,24 @@ def wait_cost(days: float, day_cost: float, limit: float, *, patience_days: floa
     return rubles(min(days * day_cost, max(0.0, patience_days) * day_cost + max(0.0, limit)))
 
 
+# Сколько сделок «весит» исходная оценка ожидаемой ставки — сама средняя ATI: после стольких
+# своих сделок средняя и факт влияют поровну.
+RATE_PRIOR_DEALS = 20.0
+
+
+def expected_rate_factor(deals: int, ratio_sum: float, *, prior_deals: float = RATE_PRIOR_DEALS) -> float:
+    """Ожидаемая ставка ТК как доля средней ATI: средняя, уточнённая своими сделками.
+
+    ``ratio_sum`` — сумма отношений «ставка ТК / средняя ATI направления» по ``deals`` сделкам.
+    Исходная оценка — сама средняя (доля 1): как устроена цена груза и сколько берёт
+    экспедитор, ТК не знает. Средняя весит как ``prior_deals`` сделок: первые сделки долю
+    почти не сдвигают, после сотни от исходной оценки мало что остаётся.
+    """
+    if deals <= 0:
+        return 1.0
+    return (prior_deals + ratio_sum) / (prior_deals + deals)
+
+
 # Шаг сравнения маршрутов по результату на машино-день. В пределах одного шага маршруты равны,
 # и выбирает доля порожнего пробега.
 ROUTE_DAY_STEP = 500

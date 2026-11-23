@@ -244,12 +244,18 @@ def test_no_shift_when_one_end_of_the_leg_has_no_estimate(engine: WorldEngine) -
 
 
 def test_committed_snapshot_marks_the_cities_trucks_get_stuck_in(tmp_path: Path) -> None:
-    """Снимок ATI 2026-11-01 и ₽/км сценария: ценность ниже нуля у южных городов и Самары, Москва — лучший город."""
+    """Снимок ATI 2026-11-01 и ₽/км сценария: ценность ниже нуля у южных городов и Самары, Москва — лучший город.
+
+    Во встроенной схеме ценность города считается по ожидаемой ставке ТК, но пока своих сделок
+    нет, ожидаемая ставка — сама средняя ATI.
+    """
     scenario = load_scenario()
     world = WorldEngine(scenario, seed=7, db_path=tmp_path / "sim.sqlite")
     try:
         sim = WorldSim(world, SnapshotRateProvider.from_path(SNAPSHOT), seed=7)
         for carrier in ("ТК1", "ТК2", "ТК3"):
+            assert sim._company(carrier).flow.params.position_expected_rate is True
+            assert sim._rate_factor(carrier) == 1
             values = sim._position_values(carrier)
             assert len(values) == 9
             losing = {city for city, value in values.items() if value < 0}

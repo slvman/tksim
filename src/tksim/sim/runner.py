@@ -15,7 +15,13 @@ from typing import Any
 from tksim.agents.carrier import CarrierAgent
 from tksim.agents.daily import DailyParameterAgent, ParameterDay, apply_scheme
 from tksim.agents.forwarder import ForwarderAgent
-from tksim.agents.rules import PositionLane, PositionTable, deadline_seconds, position_table
+from tksim.agents.rules import (
+    PositionLane,
+    PositionTable,
+    deadline_seconds,
+    expected_rate_factor,
+    position_table,
+)
 from tksim.algorithm import Algorithm
 from tksim.bus.local import BusMessage, LocalBus
 from tksim.cargo.generator import CargoGenerator
@@ -136,7 +142,13 @@ class WorldSim:
         self._position_lanes: dict[tuple[str, str], tuple[int, float | None]] | None = None
         # Ценность городов по ТК и её ₽/км гружёного и порожнего: порог ставки читает её на каждой машине.
         # Рядом с таблицей пересчёта лежат готовые оценки: города без своей средней ATI из них убраны.
-        self._position_cache: dict[tuple[str, float, float], tuple[PositionTable, dict[str, int]]] = {}
+        # Последнее число ключа — доля средней ATI, которую ТК ждёт получить за рейс.
+        self._position_cache: dict[tuple[str, float, float, float], tuple[PositionTable, dict[str, int]]] = {}
+        # ТК → (число сделок, сумма отношений «ставка ТК / средняя ATI направления»): по ним ТК
+        # уточняет, какую долю средней она на самом деле получает.
+        self._rate_seen: dict[str, tuple[int, float]] = {}
+        # ТК → (число сделок, доля средней ATI): пересчёт только после новой сделки.
+        self._rate_factors: dict[str, tuple[int, float]] = {}
         # Сценарий, по которому построен указатель компаний, и сам указатель.
         self._companies_of: Scenario | None = None
         self._companies_by_id: dict[str, Company] = {}
@@ -793,6 +805,7 @@ class WorldSim:
             created_at=self.engine.clock.now,
         )
         self._carrier_deals[carrier] = self._carrier_deals.get(carrier, 0) + 1
+        self._note_deal_rate(self.deals[cargo.cargo_id], cargo)
         self._link_pair(cargo.cargo_id, pair_cargo_id)
 
     def _deliver(self, cargo: Cargo, plan: TripPlan) -> None:
@@ -1152,7 +1165,8 @@ class WorldSim:
         empty_per_km = company.empty_cost_rub_per_km
         if per_km is None or empty_per_km is None:
             return PositionTable({}, frozenset()), {}
-        key = (carrier_id, float(per_km), float(empty_per_km))
+        factor = self._rate_factor(carrier_id)
+        key = (carrier_id, float(per_km), float(empty_per_km), factor)
         cached = self._position_cache.get(key)
         if cached is not None:
             return cached
@@ -1160,7 +1174,7 @@ class WorldSim:
         lanes = {
             (origin, dest): PositionLane(
                 weight=float(weight),
-                rate=average,
+                rate=None if average is None else average * factor,
                 loaded_cost=float(rubles(per_km * scenario.lane(origin, dest).km)),
                 empty_cost=float(rubles(empty_per_km * scenario.lane(origin, dest).km)),
             )
@@ -1175,6 +1189,35 @@ class WorldSim:
         """Ценность каждого города для этой ТК и его «запасной ход» — уехать порожняком сразу."""
         table, values = self._position_table(carrier_id)
         return values, table.aways
+
+    def _rate_factor(self, carrier_id: str) -> float:
+        """Какую долю средней ATI эта ТК ждёт получить за рейс; шаг — сотая.
+
+        Средняя ATI — база цены груза, а не выручка ТК. Как устроена цена и сколько берёт
+        экспедитор, ТК не знает. Она начинает с самой средней и уточняет долю по своим сделкам:
+        отношение «ставка ТК / средняя ATI направления» (``expected_rate_factor``). Флаг схемы
+        «Ценность города по ожидаемой ставке ТК» выключен — 1: ценность города считается по самой
+        средней.
+        """
+        if not self._company(carrier_id).flow.params.position_expected_rate:
+            return 1.0
+        deals, ratio_sum = self._rate_seen.get(carrier_id, (0, 0.0))
+        cached = self._rate_factors.get(carrier_id)
+        if cached is not None and cached[0] == deals:
+            return cached[1]
+        factor = round(expected_rate_factor(deals, ratio_sum), 2)
+        self._rate_factors[carrier_id] = (deals, factor)
+        return factor
+
+    def _note_deal_rate(self, deal: Deal, cargo: Cargo) -> None:
+        """Сделка ТК — наблюдение для ожидаемой ставки: какую долю средней ATI она получила."""
+        if deal.carrier_rate_rub is None:
+            return
+        average = self._lane_average(cargo.origin, cargo.dest)
+        if average is None or average <= 0:
+            return
+        deals, ratio_sum = self._rate_seen.get(deal.carrier_id, (0, 0.0))
+        self._rate_seen[deal.carrier_id] = (deals + 1, ratio_sum + float(deal.carrier_rate_rub) / average)
 
     def _lanes(self) -> dict[tuple[str, str], tuple[int, float | None]]:
         """Направления между городами сценария: (вес потока грузов, средняя ATI или None). За прогон не меняются."""

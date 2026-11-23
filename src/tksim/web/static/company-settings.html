@@ -284,6 +284,18 @@
                   <span class="unit-input"><input id="tune-wait-day-cost" name="tune-wait-day-cost" type="number" min="0" step="any" data-key="wait_day_cost" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-position-expected-rate">Ценность города по ожидаемой ставке ТК</label>
+                  <p class="field-hint">Средняя ATI — база цены груза, а не выручка ТК: сколько ей достаётся на деле, ТК видит только по своим сделкам. «Да» — ценность города считается по ожидаемой ставке ТК: средняя ATI × доля. Доля начинается с единицы и уточняется по своим сделкам ТК — отношению «ставка / средняя ATI направления». «Нет» — по самой средней ATI.</p>
+                </div>
+                <div class="field-control">
+                  <select id="tune-position-expected-rate" name="tune-position-expected-rate" data-key="position_expected_rate" data-type="bool" data-carrier>
+                    <option value="true">Да</option>
+                    <option value="false">Нет</option>
+                  </select>
+                </div>
+              </div>
             </div>
           </section>
 
