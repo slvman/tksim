@@ -1,5 +1,7 @@
-/* Страница «Маржа»: контролы, ставки во времени, разложение маржи, ход торга, карта направлений,
- * ценность городов, круг.
+/* Страница «Маржа»: контролы, ставки во времени, разложение порога, ход торга, ценность городов,
+ * карта направлений, круг с оценкой маршрута на машино-день.
+ * Порог ТК везде — с поправкой на ценность города, как в прогоне: ТК сравнивает ставку + поправку с порогом
+ * машины и называет порог − поправку. Поправка — оценка, не деньги: прибыль сторон считается без неё.
  * Формулы — margin-model.js (зеркало rules.py). Данные — /api/margin-model или window.__MARGIN_DATA__. */
 "use strict";
 
@@ -28,8 +30,9 @@
     { key: "price", name: "Цена заказчика (лестница)", short: "Цена", color: C.price, channels: ["forwarder", "own"] },
     { key: "ceiling", name: "Потолок экспедитора = цена × (1 − пол маржи)", short: "Потолок эксп.", color: C.forwarder, channels: ["forwarder"] },
     { key: "round", name: "Ставка раунда = цена × (1 − маржа)", short: "Ставка раунда", color: C.forwarder, dash: "6 4", channels: ["forwarder"] },
-    { key: "threshold", name: "Порог ТК = себестоимость × (1 + маржа машины)", short: "Порог ТК", color: C.carrier, channels: ["forwarder", "own"] },
-    { key: "instant", name: "«Готов» сразу = порог + 5 п. п.", short: "«Готов» сразу", color: C.carrier, dash: "6 4", channels: ["forwarder"] },
+    { key: "threshold", name: "Порог ТК = порог машины − поправка на ценность города (встречная экспедитору)", short: "Порог ТК", color: C.carrier, channels: ["forwarder", "own"] },
+    { key: "base", name: "Порог машины = себестоимость × (1 + маржа машины), без поправки", short: "Без поправки", color: C.carrier, dash: "2 3", channels: ["forwarder", "own"], shiftOnly: true },
+    { key: "instant", name: "«Готов» сразу = порог машины + 5 п. п. − поправка", short: "«Готов» сразу", color: C.carrier, dash: "6 4", channels: ["forwarder"] },
     { key: "cost", name: "Себестоимость рейса", short: "Себестоимость", color: C.cost, channels: ["forwarder", "own"] },
   ];
 
@@ -55,6 +58,10 @@
     if (value == null || !Number.isFinite(Number(value))) return "—";
     const n = Math.round(Number(value));
     return (n < 0 ? "−" : "") + Math.abs(n).toLocaleString("ru-RU") + NB + "₽";
+  }
+  function signedRub(value) {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    return (Number(value) > 0 ? "+" : "") + rub(value);
   }
   function pct(value, digits = 1) {
     if (value == null || !Number.isFinite(value)) return "—";
@@ -276,6 +283,10 @@
     $("#t-chain").value = tuning.chain_surcharge;
     $("#t-round").value = tuning.round_trip_margin_pct;
     $("#t-concession").value = tuning.concession_step;
+    const params = company($("#f-carrier").value).params || {};
+    $("#t-share").value = params.position_value_share_pct ?? 0;
+    $("#t-day").value = params.route_day_min ?? 0;
+    $("#t-wait").value = params.route_day_wait_hours ?? 0;
     /* Окно вариантов в прогоне случайное: carrier_offer_window_min..max этой ТК. По умолчанию — середина. */
     const policy = company($("#f-carrier").value).policy;
     $("#f-board").value = Math.round((policy.carrier_offer_window_min + policy.carrier_offer_window_max) / 2);
@@ -289,6 +300,7 @@
   function readControls() {
     const origin = $("#f-origin").value;
     const live = company($("#f-carrier").value).tuning;
+    const liveParams = company($("#f-carrier").value).params || {};
     return {
       origin,
       dest: $("#f-dest").value,
@@ -308,6 +320,12 @@
         chain_surcharge: finite($("#t-chain").value, live.chain_surcharge),
         round_trip_margin_pct: finite($("#t-round").value, live.round_trip_margin_pct),
         concession_step: finite($("#t-concession").value, live.concession_step),
+      },
+      /* Числа схемы, которыми прогон правит порог и круг поверх пяти параметров. */
+      params: {
+        position_value_share_pct: Math.max(0, finite($("#t-share").value, liveParams.position_value_share_pct ?? 0)),
+        route_day_min: Math.max(0, finite($("#t-day").value, liveParams.route_day_min ?? 0)),
+        route_day_wait_hours: Math.max(0, finite($("#t-wait").value, liveParams.route_day_wait_hours ?? 0)),
       },
     };
   }
@@ -341,6 +359,7 @@
       awayTrips: c.away,
       ...ladderInput(c),
       ceilingRub: lane.ceiling_rub,
+      shift: legShift(c, truckCity, dest),
       ladderStepHours: d.cargo.ladder_step_hours,
       channel: c.channel,
       policy,
@@ -400,6 +419,7 @@
       host.append(kpi("Цена заказчика на старте", sim.ladder ? rub(sim.ladder.start) : "—", avg ? `средняя ATI ${rub(avg)}` : "нет данных ATI"));
       host.append(kpi("Себестоимость рейса", rub(sim.cost), `гружёный ${rub(sim.loaded)} + порожний ${rub(sim.empty)}`));
       if (sim.quote) host.append(kpi("Встречная ТК", rub(sim.quote.rate), `потолок экспедитора тогда ${rub(sim.quote.ceiling)}`, { color: C.carrier }));
+      host.append(shiftKpi(sim, c));
       return;
     }
     host.append(kpi("Сделка", wall(sim, deal.t), deal.t < 1e-9 ? "сразу после запроса" : `через ${duration(deal.t)} рабочего времени`));
@@ -412,6 +432,7 @@
       )
     );
     host.append(kpi("Ставка ТК", rub(deal.rate), c.channel === "own" ? "свой груз: ставка = цена груза" : `встречная ТК в ${wall(sim, sim.quote.t)}`, { color: C.carrier }));
+    host.append(shiftKpi(sim, c));
     if (c.channel === "forwarder") {
       host.append(kpi("Маржа экспедитора", rub(deal.forwarderProfit), `${pct((deal.forwarderProfit / deal.price) * 100)} цены`, { color: C.forwarder }));
     }
@@ -428,6 +449,26 @@
     if (c.channel === "forwarder") parts.push(`эксп. ${need(deal.forwarderProfit, fwdDay)}`);
     parts.push(`ТК ${need(deal.carrierProfit, tkDay)}`);
     host.append(kpi("Таких сделок на фикс. расходы дня", parts.join(" · "), `${rub(tkDay)} в день у ${c.carrierId}${c.channel === "forwarder" ? `, ${rub(fwdDay)} у ${c.forwarderId}` : ""}`));
+  }
+
+  /* Поправка выбранного плеча: доля × (ценность города выгрузки − ценность города, где машина стоит). */
+  function shiftKpi(sim, c) {
+    const label = "Поправка на ценность города";
+    const share = c.params.position_value_share_pct;
+    const from = positionValue(c.carrierId, c.truckCity);
+    const to = positionValue(c.carrierId, c.dest);
+    if (share <= 0) return kpi(label, "нет", "учёт ценности города 0 %: порог ТК только от себестоимости");
+    if (from == null || to == null) return kpi(label, "нет", `у ${cityName(from == null ? c.truckCity : c.dest)} нет оценки: нет средних ATI из него`);
+    if (c.truckCity === c.dest) return kpi(label, "0 ₽", "машина вернётся в тот же город");
+    const s = sim.shift;
+    const node = kpi(
+      label,
+      signedRub(s),
+      `${pct(share, 0)} × (${cityName(c.dest)} ${rub(to)} − ${cityName(c.truckCity)} ${rub(from)}) · ${s < 0 ? "рейс в город хуже: ТК просит дороже на эту сумму" : s > 0 ? "рейс в город лучше: ТК согласна дешевле на эту сумму" : "города равны"}`,
+      { color: C.carrier, warn: s < 0 }
+    );
+    node.querySelector(".k-value").classList.add("is-shift");
+    return node;
   }
 
   function fixedPerDay(companyId, t, sim) {
@@ -449,14 +490,18 @@
     return ticks;
   }
 
-  function visibleSeries(channel) {
-    return SERIES.filter((item) => item.channels.includes(channel) && !state.hidden.has(item.key));
+  /* Линии канала; «порог машины без поправки» показывается, только когда поправка есть. */
+  function channelSeries(channel, sim) {
+    return SERIES.filter((item) => item.channels.includes(channel) && (!item.shiftOnly || (sim && sim.shift)));
+  }
+  function visibleSeries(channel, sim) {
+    return channelSeries(channel, sim).filter((item) => !state.hidden.has(item.key));
   }
 
-  function renderLegend(c) {
+  function renderLegend(sim, c) {
     const host = $("#timeline-legend");
     host.replaceChildren();
-    for (const item of SERIES.filter((entry) => entry.channels.includes(c.channel))) {
+    for (const item of channelSeries(c.channel, sim)) {
       const on = !state.hidden.has(item.key);
       const button = html("button", { type: "button", "aria-pressed": on ? "true" : "false", title: on ? "Скрыть линию" : "Показать линию" });
       button.append(html("span", { className: item.dash ? "key dash" : "key", style: { borderTopColor: item.color } }), item.name);
@@ -479,7 +524,7 @@
       host.append(html("p", { className: "mg-empty" }, failureText(sim, c)));
       return;
     }
-    const series = visibleSeries(c.channel);
+    const series = visibleSeries(c.channel, sim);
     const width = Math.max(560, host.clientWidth);
     const height = 380;
     const m = { l: 64, r: 128, t: 36, b: 30 };
@@ -516,7 +561,7 @@
       viewBox: `0 0 ${width} ${height}`,
       role: "img",
       tabindex: 0,
-      "aria-label": "Ставки во времени: цена заказчика, потолок экспедитора, порог ТК и себестоимость. Стрелки влево и вправо двигают курсор по часам.",
+      "aria-label": "Ставки во времени: цена заказчика, потолок экспедитора, порог ТК с поправкой на ценность города и себестоимость. Стрелки влево и вправо двигают курсор по часам.",
     });
 
     /* «Поздно»: окна погрузки нет, но подгон должен доехать до снятия груза. */
@@ -668,7 +713,7 @@
           if (v != null) ttRow(node, rub(v), item.short, item.color, item.dash);
         }
         const mg = sample.margin;
-        ttFoot(node, `маржа машины ${pts(mg.margin)} · простой ${num(sample.idle, 1)}${NB}ч`);
+        ttFoot(node, `маржа машины ${pts(mg.margin)} · простой ${num(sample.idle, 1)}${NB}ч${sim.shift ? ` · поправка на ценность города ${signedRub(sim.shift)}` : ""}`);
         if (sample.t > sim.latestDeal) ttFoot(node, "подгон уже не доедет до снятия груза");
       });
       renderWaterfall(sim, c, sample.t);
@@ -712,7 +757,7 @@
   function renderTable(sim, c) {
     const host = $("#timeline-table");
     host.replaceChildren();
-    const series = SERIES.filter((item) => item.channels.includes(c.channel));
+    const series = channelSeries(c.channel, sim);
     const table = html("table");
     const head = html("tr", {}, html("th", {}, "Время"), html("th", {}, "С появления"));
     for (const item of series) head.append(html("th", {}, item.short));
@@ -791,7 +836,10 @@
     table.append(body);
     host.append(table);
     if (deal.carrierProfit < 0) {
-      host.append(html("p", { className: "mg-warn" }, `Ставка ниже себестоимости на ${rub(-deal.carrierProfit)}: шаг уступки больше маржи машины. Полоса показывает только положительные части.`));
+      const why = deal.shift > 0
+        ? `рейс ведёт в город лучше, и поправка на ценность города ${signedRub(deal.shift)} покрыла разницу — оценка ТК ${rub(deal.decision)} не ниже порога машины`
+        : "шаг уступки больше маржи машины";
+      host.append(html("p", { className: "mg-warn" }, `Ставка ниже себестоимости на ${rub(-deal.carrierProfit)}: ${why}. Полоса показывает только положительные части.`));
     }
     const fwdDay = fixedPerDay(c.forwarderId, deal.t, sim);
     const tkDay = fixedPerDay(c.carrierId, deal.t, sim);
@@ -879,15 +927,22 @@
       root.append(label);
     });
     host.append(root);
-    const threshold = M.minimumRate(sim.cost, mg.margin);
+    const base = M.minimumRate(sim.cost, mg.margin);
     const formula = $("#waterfall-formula");
     formula.replaceChildren(
-      "Порог = себестоимость ",
+      "Порог машины = себестоимость ",
       html("b", {}, rub(sim.cost)),
       ` × (1 + ${num(mg.margin, 2)} / 100) → `,
-      html("b", {}, rub(threshold))
+      html("b", {}, rub(base))
     );
-    if (c.channel === "forwarder") formula.append(` · «Готов» сразу от ${rub(M.minimumRate(sim.cost, mg.margin + M.INSTANT_MARGIN_EXTRA))}`);
+    if (sim.shift) {
+      formula.append(
+        ` · поправка на ценность города ${signedRub(sim.shift)} → порог ТК = ${rub(base)} ${sim.shift < 0 ? "+" : "−"} ${rub(Math.abs(sim.shift))} = `,
+        html("b", {}, rub(sim.threshold(t)))
+      );
+    }
+    if (c.channel === "forwarder") formula.append(` · «Готов» сразу от ${rub(sim.instant(t))}`);
+    formula.append(html("br"), "Ставка проходит, если ставка + поправка ≥ порога машины. Поправка — оценка, не деньги: в прибыль ТК она не входит.");
   }
 
   /* ---------- ход торга ---------- */
@@ -910,7 +965,7 @@
         C.price,
         `Появился ${cityName(c.origin)} → ${cityName(c.dest)}, цена ${rub(ladder.start)}`,
         ladder.stepPct > 0
-          ? `средняя ATI ${rub(ladder.average)} − 5 %; каждые ${num(d.cargo.ladder_step_hours)} ч + ${rub(perStep)} (${num(ladder.stepPct, 2)} % средней) до ${rub(ladder.ceiling)} (+${num(ladderInput(c).ceilingDelta * 100)} %)`
+          ? `средняя ATI ${rub(ladder.average)} − 5 %; каждые ${num(d.cargo.ladder_step_hours)} ч + ${rub(perStep)} (${num(ladder.stepPct, 2)} % средней) до потолка ${rub(ladder.ceiling)} (${pct(((ladder.ceiling - ladder.average) / ladder.average) * 100, 1)} к средней, максимум уровней ATI)`
           : `средняя ATI ${rub(ladder.average)} − 5 %; шаг лестницы 0 % — цена не растёт`
       );
     } else {
@@ -939,7 +994,10 @@
     const mg = q.margin;
     const parts = [`направление ${num(mg.direction)}`, `простой ${signed(-mg.relief)}`, `цепочка ${signed(mg.chain)}`];
     if (mg.concession) parts.push(`уступка ${signed(-mg.concession)}`);
-    step(items, t1, "ТК", C.carrier, `«Готов от ${rub(q.rate)}»`, `себестоимость ${rub(sim.cost)} × (1 + ${num(mg.margin, 2)} %); маржа машины: ${parts.join(", ")}`);
+    const shiftNote = sim.shift
+      ? `; поправка на ценность города ${signedRub(sim.shift)}: ${cityName(c.dest)} ${sim.shift < 0 ? "хуже" : "лучше"}, чем ${cityName(c.truckCity)}, — ставка ${sim.shift < 0 ? "дороже" : "дешевле"} на ${rub(Math.abs(sim.shift))}`
+      : "";
+    step(items, t1, "ТК", C.carrier, `«Готов от ${rub(q.rate)}»`, `порог машины = себестоимость ${rub(sim.cost)} × (1 + ${num(mg.margin, 2)} %) = ${rub(sim.base(t1))}; маржа машины: ${parts.join(", ")}${shiftNote}`);
     if (q.accepted) {
       step(items, t1, "Экспедитор", C.forwarder, `${rub(q.rate)} ≤ потолка ${rub(q.ceiling)} — ставка ровно ${rub(q.rate)}`, `потолок = цена ${rub(q.price)} × (1 − ${num(sim.floor)} %); своя ставка раунда была бы ${rub(M.offerRate(q.price, sim.startMargin))}`);
     } else {
@@ -978,7 +1036,7 @@
     }
     for (const wait of sim.waits) {
       if (wait.kind === "requote") {
-        step(items, wait.t, "ТК", C.carrier, `Новая встречная: ${rub(wait.rate)}`, "Прежняя ставка больше не проходит текущий порог машины");
+        step(items, wait.t, "ТК", C.carrier, `Новая встречная: ${rub(wait.rate)}`, "Прежняя ставка с поправкой больше не проходит текущий порог машины");
       } else {
         step(items, wait.t, "Система", C.muted,
           wait.kind === "timeout" ? "Ответ не пришёл вовремя — опрос снят" : `${d.day.end} — опрос снят концом дня`,
@@ -994,7 +1052,7 @@
         step(items, offerAt, "Экспедитор", C.forwarder, `Ставка снова: ${rub(sim.deal.rate)}`, `повторных попыток: ${sim.deal.retries}`);
       }
       if (sim.deal.instant) {
-        step(items, at, "ТК", C.carrier, "«Готов, машина …» — сразу", `ставка ≥ порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)})`);
+        step(items, at, "ТК", C.carrier, "«Готов, машина …» — сразу", `ставка${sim.shift ? " с поправкой" : ""} ≥ порога машины + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)})`);
       } else {
         step(
           items,
@@ -1002,7 +1060,7 @@
           "ТК",
           C.carrier,
           `«Готов» — после окна вариантов, ${duration(at - offerAt)}`,
-          `ставка ниже порога + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)}): ТК собирает запросы и берёт по грузу самый дорогой; в прогоне окно случайное, ${carrierPolicy.carrier_offer_window_min}–${carrierPolicy.carrier_offer_window_max} мин, одно на ТК`
+          `ставка${sim.shift ? " с поправкой" : ""} ниже порога машины + ${M.INSTANT_MARGIN_EXTRA} п. п. (${rub(instant)}): ТК собирает запросы и берёт по грузу самый дорогой; в прогоне окно случайное, ${carrierPolicy.carrier_offer_window_min}–${carrierPolicy.carrier_offer_window_max} мин, одно на ТК`
         );
       }
       step(
@@ -1013,6 +1071,7 @@
         "Предложение сделки → «Подтверждаю перевозку» → «Рейс назначен»",
         `ответа ждёт ${policy.forwarder_deal_wait_min} мин; ТК может молчать до ${company(c.carrierId).policy.carrier_stall_max_min} мин, если по этой машине идёт диалог выгоднее`
       );
+      exitStep(items, sim, c);
       step(
         items,
         at,
@@ -1028,6 +1087,20 @@
     return items;
   }
 
+  /* «Выезд из города выгрузки окупается?» — проверка схемы перед согласием на одиночный рейс. */
+  function exitStep(items, sim, c) {
+    const value = positionValue(c.carrierId, c.dest);
+    if (!sim.deal || value == null || value >= 0) return;
+    step(
+      items,
+      sim.deal.t,
+      "ТК",
+      C.carrier,
+      `Выезд из ${cityName(c.dest)} не окупается — ищет обратный груз`,
+      `ценность города ${rub(value)} ниже нуля: как только рейс назначен, ТК спрашивает экспедиторов о грузах из ${cityName(c.dest)} в города лучше — «ещё в силе? какая ставка?»`
+    );
+  }
+
   function ownChronology(items, sim, c) {
     if (!sim.ladder) {
       if (sim.deal) step(items, 0, "ТК", C.carrier, "Везёт своим парком сразу, с нулевой ценой", `убыток — себестоимость ${rub(sim.cost)}`, "is-final");
@@ -1037,12 +1110,13 @@
     const t0 = sim.threshold(0);
     const p0 = sim.price(0);
     if (!sim.deal || sim.deal.t > 1e-9) {
-      step(items, 0, "ТК", C.carrier, `Порог машины ${rub(t0)} выше цены ${rub(p0)} — груз ждёт`, "без A2A: каждый проход сравнивает цену с порогом машины, шаг уступки не вычитается");
+      step(items, 0, "ТК", C.carrier, `Порог ТК ${rub(t0)} выше цены ${rub(p0)} — груз ждёт`, `без A2A: каждый проход сравнивает цену${sim.shift ? ` с поправкой ${signedRub(sim.shift)}` : ""} с порогом машины${sim.shift ? ` ${rub(sim.base(0))}` : ""}, шаг уступки не вычитается`);
     }
     if (sim.deal) {
       const at = sim.deal.t;
       const mg = sim.marginAt(at);
-      step(items, at, "ТК", C.carrier, `Цена ${rub(sim.deal.price)} ≥ порога ${rub(sim.threshold(at))} — везёт своим парком`, `маржа машины ${pts(mg.margin)}: направление ${num(mg.direction)}, простой ${signed(-mg.relief)} (${num(c.idle0 + at, 1)} ч), цепочка ${signed(mg.chain)}`);
+      step(items, at, "ТК", C.carrier, `Цена ${rub(sim.deal.price)} ≥ порога ТК ${rub(sim.threshold(at))} — везёт своим парком`, `маржа машины ${pts(mg.margin)}: направление ${num(mg.direction)}, простой ${signed(-mg.relief)} (${num(c.idle0 + at, 1)} ч), цепочка ${signed(mg.chain)}${sim.shift ? `; порог машины ${rub(sim.base(at))}, поправка на ценность города ${signedRub(sim.shift)}` : ""}`);
+      exitStep(items, sim, c);
       step(items, at, "Итог", null, `ТК ${rub(sim.deal.carrierProfit)} (${pct((sim.deal.carrierProfit / sim.cost) * 100)} к себестоимости)`, "общий лот разыгрывается так же: побеждает самая ранняя погрузка среди ТК, у которых цена проходит порог", "is-final");
     } else {
       step(items, sim.failure.t, "Итог", null, failureText(sim, c), null, "is-bad");
@@ -1066,10 +1140,19 @@
 
   /* ---------- карта направлений ---------- */
 
+  /* Расходящаяся шкала поправки: оранжевый — рейс в город хуже (дороже), зелёный — в город лучше (дешевле). */
+  const DIVERGE = ["#b4571f", "#d98c4a", "#2a3644", "#2f8f6d", "#1b6a50"];
+  const DIVERGE_INK = ["#ffffff", "#0b0b0b", "#e7eef4", "#ffffff", "#ffffff"];
   const BINS = {
     hours: { edges: [0, 1, 3, 6, 10, 20], labels: ["0 ч", "1–2", "3–5", "6–9", "10–19", "20+ ч"] },
     forwarder: { edges: [-Infinity, 5, 10, 15, 20, 25], labels: ["< 5 %", "5–10", "10–15", "15–20", "20–25", "25+ %"] },
     carrier: { edges: [-Infinity, 5, 10, 15, 20, 25], labels: ["< 5 %", "5–10", "10–15", "15–20", "20–25", "25+ %"] },
+    shift: {
+      edges: [-Infinity, -20000, -5000, 5000, 20000],
+      labels: ["дороже на 20+ тыс.", "дороже на 5–20 тыс.", "в пределах ±5 тыс.", "дешевле на 5–20 тыс.", "дешевле на 20+ тыс."],
+      ramp: DIVERGE,
+      ink: DIVERGE_INK,
+    },
   };
 
   function binOf(metric, value) {
@@ -1080,6 +1163,7 @@
   }
 
   function cellValue(metric, sim) {
+    if (metric === "shift") return sim.shift;
     if (!sim.deal) return null;
     if (metric === "hours") return sim.deal.t;
     if (metric === "forwarder") return (sim.deal.forwarderProfit / sim.deal.price) * 100;
@@ -1088,6 +1172,7 @@
 
   function cellText(metric, value) {
     if (metric === "hours") return value < 1e-9 ? "0" : num(value, value < 10 ? 1 : 0);
+    if (metric === "shift") return (value > 0 ? "+" : value < 0 ? "−" : "") + num(Math.abs(value) / 1000, 0);
     return num(value, 0);
   }
 
@@ -1098,6 +1183,8 @@
     select.querySelector('option[value="forwarder"]').disabled = c.channel === "own";
     if (c.channel === "own" && select.value === "forwarder") select.value = "carrier";
     const metric = select.value;
+    const ramp = BINS[metric].ramp || RAMP;
+    const ink = BINS[metric].ink || RAMP_INK;
     const cities = state.data.cities;
     $("#heatmap-note").textContent = `${c.carrierId}, машина в городе погрузки, простой ${num(c.idle0)} ч, рейсов не домой ${c.away}, рост ${num(ladderInput(c).stepPct, 2)} % за ${num(state.data.cargo.ladder_step_hours)} ч, параметры — как выше · клик — открыть направление`;
     host.append(html("div", { className: "hm-corner" }, "откуда ↓ куда →"));
@@ -1119,8 +1206,8 @@
           cell.textContent = sim.failure && sim.failure.kind === "late" ? "поздно" : sim.failure && sim.failure.kind === "gap" ? "нет ATI" : "—";
         } else {
           const bin = binOf(metric, value);
-          cell.style.background = RAMP[bin];
-          cell.style.color = RAMP_INK[bin];
+          cell.style.background = ramp[bin];
+          cell.style.color = ink[bin];
           cell.textContent = cellText(metric, value);
         }
         if (from.code === c.origin && to.code === c.dest) cell.classList.add("is-on");
@@ -1134,6 +1221,7 @@
             ttRow(node, rub(sim.cost), "себестоимость", C.cost);
             const ask = sim.quote ? sim.quote.rate : sim.threshold(0);
             ttRow(node, rub(ask), sim.ladder ? `порог ТК (${pct((ask / sim.ladder.average) * 100, 0)} средней)` : "порог ТК", C.carrier);
+            if (sim.shift) ttRow(node, signedRub(sim.shift), `поправка на ценность города, порог машины ${rub(sim.base(sim.quote ? sim.quote.t : 0))}`, C.muted);
             if (sim.deal) {
               ttRow(node, duration(sim.deal.t), sim.deal.t < 1e-9 ? "сделка без ожидания" : "ожидание сделки", null);
               if (c.channel === "forwarder") ttRow(node, rub(sim.deal.forwarderProfit), `экспедитор, ${pct((sim.deal.forwarderProfit / sim.deal.price) * 100)}`, C.forwarder);
@@ -1160,10 +1248,12 @@
     const legend = $("#heatmap-legend");
     legend.replaceChildren();
     BINS[metric].labels.forEach((text, i) => {
-      legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: RAMP[i] } }), text));
+      legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: ramp[i] } }), text));
     });
-    legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: "#243140" } }), "— сделки нет"));
-    legend.append(html("span", { className: "item" }, metric === "hours" ? "больше часов ожидания — светлее" : "больше маржа — светлее"));
+    if (metric !== "shift") legend.append(html("span", { className: "item" }, html("span", { className: "swatch", style: { background: "#243140" } }), "— сделки нет"));
+    legend.append(
+      html("span", { className: "item" }, metric === "hours" ? "больше часов ожидания — светлее" : metric === "shift" ? "тыс. ₽; минус — рейс в город хуже, ТК просит дороже" : "больше маржа — светлее")
+    );
   }
 
   /* ---------- ценность городов ---------- */
@@ -1241,12 +1331,17 @@
     return best;
   }
 
-  function positionShift(carrier, start, dest) {
-    const share = carrier.share_pct;
-    const from = positionValue(carrier.id, start);
-    const to = positionValue(carrier.id, dest);
-    if (share <= 0 || start === dest || from == null || to == null) return 0;
-    return M.rubles(((to - from) * share) / 100);
+  /* Поправка плеча по ценностям прогона; доля — из прогона или, для «что если», со страницы. */
+  function positionShift(carrier, start, dest, share = carrier.share_pct) {
+    if (start === dest) return 0;
+    return M.positionShift(positionValue(carrier.id, start), positionValue(carrier.id, dest), share);
+  }
+
+  /* Поправка плеча выбранной ТК с долей со страницы: от города, где машина стоит, до выгрузки. */
+  function legShift(c, start, dest) {
+    const carrier = positions().carriers.find((row) => row.id === c.carrierId);
+    if (!carrier) return 0;
+    return positionShift(carrier, start, dest, c.params.position_value_share_pct);
   }
 
   function positionTip(carrier, item, value) {
@@ -1346,22 +1441,24 @@
       `: ${num(carrier.cost_rub_per_km, 2)} ₽/км гружёного, ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км порожнего, учёт ценности города ${pct(carrier.share_pct, 0)} · средние ATI — тент, ${num(pos.weight_t)} т, те же, что в лестнице · веса направлений — число грузов за месяц.`
     );
     const start = c.truckCity;
-    const shift = positionShift(carrier, start, c.dest);
+    const share = c.params.position_value_share_pct;
+    const shift = positionShift(carrier, start, c.dest, share);
     const from = positionValue(carrier.id, start);
     const to = positionValue(carrier.id, c.dest);
+    const shareNote = Math.abs(share - carrier.share_pct) > 1e-9 ? ` (на странице; в прогоне ${pct(carrier.share_pct, 0)})` : "";
     node.append(html("br"));
     if (from == null || to == null) {
       node.append(`Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: нет — у города нет оценки.`);
-    } else if (carrier.share_pct <= 0) {
-      node.append(`Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: нет — учёт ценности города 0 %.`);
+    } else if (share <= 0) {
+      node.append(`Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: нет — учёт ценности города 0 %${shareNote}.`);
     } else {
       node.append(
-        `Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: ${pct(carrier.share_pct, 0)} × (${rub(to)} − ${rub(from)}) = `,
-        html("b", {}, (shift > 0 ? "+" : "") + rub(shift)),
-        shift < 0 ? " — рейс в город хуже, в прогоне он должен стоить дороже на эту сумму." : shift > 0 ? " — рейс в город лучше, в прогоне он может стоить дешевле на эту сумму." : " — города равны."
+        `Поправка выбранного рейса ${cityName(start)} → ${cityName(c.dest)}: ${pct(share, 0)}${shareNote} × (${rub(to)} − ${rub(from)}) = `,
+        html("b", {}, signedRub(shift)),
+        shift < 0 ? " — рейс в город хуже, ТК просит дороже на эту сумму." : shift > 0 ? " — рейс в город лучше, ТК согласна дешевле на эту сумму." : " — города равны."
       );
     }
-    node.append(html("br"), "Поправка — оценка, не деньги: графики выше считают порог ТК без неё, в прогоне она входит в сравнение ставки с порогом.");
+    node.append(html("br"), "Поправка — оценка, не деньги: порог ТК на графиках выше считается с ней, как в прогоне, а в ставку сделки и прибыль она не входит. Город ниже нуля — тупик: после брони рейса туда ТК сразу ищет обратный груз.");
   }
 
   function renderPositionLanes(carrier) {
@@ -1443,15 +1540,23 @@
     const dropOk = prevDrop && prevDrop !== pickup && [...destSelect.options].some((item) => item.value === prevDrop);
     destSelect.value = dropOk ? prevDrop : c.origin !== pickup ? c.origin : destSelect.options[0].value;
     const drop = destSelect.value;
+    const d = state.data;
     const carrier = company(c.carrierId);
     const lane = laneOf(pickup, drop);
+    const lane1 = laneOf(c.origin, c.dest);
+    const negotiate = c.channel === "forwarder";
+    /* Первое плечо — этот груз: ставка, себестоимость и поправка из расчёта выше. */
     const c1 = sim.cost;
     const r1 = sim.deal ? sim.deal.rate : sim.quote ? sim.quote.rate : sim.threshold(0);
+    const s1 = sim.shift;
+    /* Второе плечо: машина стоит в городе выгрузки первого, поправка — от него до выгрузки второго. */
+    const s2 = legShift(c, unload, drop);
     const deadheadKm = kmBetween(unload, pickup);
+    const km2 = lane ? lane.km : 0;
     const loaded2 = lane ? M.loadedCost(carrier.cost_rub_per_km, lane.km) : 0;
     const empty2 = M.emptyCost(carrier.empty_cost_rub_per_km, deadheadKm);
     const c2 = loaded2 + empty2;
-    const startPrice = lane && lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, state.data.ladder.start_delta).start : c2;
+    const startPrice = lane && lane.average_rub != null ? M.makeLadder(lane.average_rub, 0, d.ladder.start_delta).start : c2;
     const key = roundRateKey(c, pickup, drop);
     const rateInput = $("#rt-rate");
     if (!state.roundRate.has(key)) state.roundRate.set(key, startPrice);
@@ -1459,33 +1564,57 @@
     const r2 = Math.max(0, finite(rateInput.value, startPrice));
     const thr = c.tuning.round_trip_margin_pct;
     const lift = carrier.second_leg_profit_lift_pct == null ? 20 : carrier.second_leg_profit_lift_pct;
-    const pairMin = M.minimumSecondLegRate(r1, c2, c1, thr, lift);
+    /* В правила круга ставки входят вместе с поправками плеч. */
+    const felt1 = r1 + s1;
+    const felt2 = r2 + s2;
+    const pairMin = Math.max(0, M.minimumSecondLegRate(felt1, c2, c1, thr, lift) - s2);
+    /* Маршрут целиком: от момента, когда ТК называет ставку (машина свободна), до конца выгрузки второго. */
+    const since = sim.quote ? sim.quote.t : sim.deal ? sim.deal.t : 0;
+    const legOpts = { speedKmh: d.movement.speed_kmh, dwellHours: d.movement.load_unload_hours };
+    const leg1 = M.planLeg(sim.clock, since, { deadheadKm: kmBetween(c.truckCity, c.origin), loadedKm: lane1 ? lane1.km : 0, ...legOpts });
+    const leg2 = M.planLeg(sim.clock, leg1.unloadEnd, { deadheadKm, loadedKm: km2, ...legOpts });
+    const days = Math.max(0, (sim.clock.calendarHours(leg2.unloadEnd, true) - sim.clock.calendarHours(since)) / 24);
+    const idleAt = c.idle0 + since;
+    const norm = M.dayNorm(c.params.route_day_min, c.params.route_day_wait_hours, idleAt);
+    const dayFloor = Math.max(0, M.minimumDayRate(c2, felt1 - c1, days, norm) - s2);
+    const named = Math.max(pairMin, dayFloor);
     const away = M.secondLegAwayTrips(unload, carrier.home, c.away);
-    const m2 = M.truckMargin({ origin: pickup, dest: drop, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");
-    const single = M.minimumRate(c2, m2.margin);
-    const combined = ((r1 + r2 - c1 - c2) / (c1 + c2)) * 100;
-    const mathClears = M.combinedMarginClears(r1, r2, c1, c2, thr);
-    const covers = r2 + 1e-6 >= c2;
-    const without = r1 - c1;
+    const m2 = M.truckMargin({ origin: pickup, dest: drop, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, negotiate);
+    const single = Math.max(0, M.minimumRate(c2, m2.margin) - s2);
+    const combined = ((felt1 + felt2 - c1 - c2) / (c1 + c2)) * 100;
+    const mathClears = M.combinedMarginClears(felt1, felt2, c1, c2, thr);
+    const covers = felt2 + 1e-6 >= c2;
+    const without = felt1 - c1;
     const needProfit = without * (1 + lift / 100);
-    const roundProfit = r1 + r2 - c1 - c2;
+    const roundProfit = felt1 + felt2 - c1 - c2;
     const lifts = roundProfit + 1e-6 >= needProfit;
-    const clears = M.roundPairAllowed(r1, r2, c1, c2, thr, lift);
+    const rulesOk = M.roundPairAllowed(felt1, felt2, c1, c2, thr, lift);
+    const score = M.routeScore({
+      moneyRub: r1 + r2 - c1 - c2,
+      positionRub: s1 + s2,
+      days,
+      emptyKm: leg1.deadheadKm + deadheadKm,
+      loadedKm: leg1.loadedKm + km2,
+    });
+    const normOk = score.clears(norm);
+    const clears = rulesOk && normOk;
     const emptyNote = deadheadKm
       ? `порожний до второго плеча ${num(deadheadKm, 0)} км × ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км = ${rub(empty2)}, он в себестоимости и в прибыли`
       : `погрузка в ${cityName(unload)}, порожнего до второго плеча нет`;
-    $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}; ${emptyNote}`;
+    const shiftNote1 = s1 ? `, поправка ${signedRub(s1)}` : "";
+    $("#round-note").textContent = `первое плечо — этот груз: ставка ${rub(r1)}${sim.deal ? "" : " (порог ТК, сделки нет)"}, себестоимость ${rub(c1)}${shiftNote1}; ${emptyNote}`;
 
     const host = $("#roundtrip");
     host.replaceChildren();
     const rows = [
       { name: "Себестоимость второго плеча", value: c2, color: C.cost },
-      { name: `Минимум второго плеча (+${num(lift)} % к прибыли)`, value: pairMin, color: C.carrier },
-      { name: "Порог одного рейса", value: single, color: C.carrier },
+      { name: `Минимум по правилам круга (+${num(lift)} % к прибыли)`, value: pairMin, color: C.carrier },
     ];
+    if (norm > 0) rows.push({ name: `Минимум по норме ${compactRub(norm)} ₽ на машино-день`, value: dayFloor, color: C.amber });
+    rows.push({ name: "Порог одного рейса", value: single, color: C.carrier });
     const width = Math.max(420, host.clientWidth);
     const rowH = 30;
-    const m = { l: 230, r: 120, t: 22, b: 24 };
+    const m = { l: 250, r: 120, t: 22, b: 24 };
     const height = m.t + m.b + rows.length * rowH;
     const iw = width - m.l - m.r;
     const hi = Math.max(r2, ...rows.map((row) => row.value)) * 1.05 || 1;
@@ -1511,15 +1640,25 @@
     host.append(root);
 
     const text = $("#roundtrip-text");
+    const withShift = (rate, shift) => (shift ? `${rub(rate)} ${shift < 0 ? "−" : "+"} ${rub(Math.abs(shift))}` : rub(rate));
     text.replaceChildren(
       "Общая маржа пары = (",
-      html("b", {}, rub(r1)),
+      html("b", {}, withShift(r1, s1)),
       " + ",
-      html("b", {}, rub(r2)),
+      html("b", {}, withShift(r2, s2)),
       ` − ${rub(c1)} − ${rub(c2)}) / ${rub(c1 + c2)} = `,
       html("b", {}, pct(combined, 2)),
-      clears ? ` > ${num(thr)} % — пара проходит.` : mathClears && !covers ? ` > ${num(thr)} %, но обратное плечо ниже своей себестоимости — пару не берём.` : mathClears && covers && !lifts ? ` > ${num(thr)} % и плечо на себестоимости, но прибыль круга ${rub(roundProfit)} меньше ${rub(needProfit)} — пару не берём.` : ` — не больше ${num(thr)} %, пары нет.`
+      clears
+        ? ` > ${num(thr)} % — пара проходит.`
+        : rulesOk && !normOk
+          ? ` > ${num(thr)} % и правила круга пройдены, но маршрут даёт ${rub(score.dayRub)} на машино-день при норме ${rub(norm)} — пару не берём.`
+          : mathClears && !covers
+            ? ` > ${num(thr)} %, но обратное плечо с поправкой ниже своей себестоимости — пару не берём.`
+            : mathClears && covers && !lifts
+              ? ` > ${num(thr)} % и плечо на себестоимости, но прибыль круга ${rub(roundProfit)} меньше ${rub(needProfit)} — пару не берём.`
+              : ` — не больше ${num(thr)} %, пары нет.`
     );
+    if (s1 || s2) text.append(" Ставки плеч входят в правила круга вместе с поправками на ценность города; деньги ТК считаются без них.");
     if (empty2 > 0) {
       text.append(
         ` Себестоимость второго плеча ${rub(c2)} = гружёное ${rub(loaded2)} + порожний до погрузки ${rub(empty2)}. Прибыль второго плеча ${rub(r2 - c2)} уже без этого пробега.`
@@ -1531,7 +1670,33 @@
         ` К ${rub(without)} прибыли без второго плеча ${num(lift)} % — это ещё ${rub(needProfit - without)}: ставка не останавливается на себестоимости.`
       );
     }
-    if (clears && r2 < single) text.append(` Одним рейсом второе плечо не прошло бы: порог ${rub(single)} (маржа машины ${pts(m2.margin)}).`);
+    text.append(
+      ` ТК назовёт за второе плечо `,
+      html("b", {}, rub(named)),
+      named <= 0 ? " — поправка покрыла правила целиком, подойдёт любая ставка." : dayFloor > pairMin ? " — держит норма на машино-день, а не правила круга." : norm > 0 ? " — держат правила круга, норма ниже." : " — по правилам круга, нормы нет."
+    );
+    if (clears && r2 < single) text.append(` Одним рейсом второе плечо не прошло бы: порог ТК ${rub(single)} (маржа машины ${pts(m2.margin)}).`);
+
+    /* Маршрут целиком: по нему ТК выбирает между кругами и проверяет норму. */
+    const route = $("#roundtrip-route");
+    const totalKm = score.emptyKm + score.loadedKm;
+    const cell = (label, value, sub, bad) => {
+      const node = html("span", {}, html("b", { className: bad ? "is-bad" : null }, value), label);
+      if (sub) node.append(html("small", {}, sub));
+      return node;
+    };
+    const normNote = c.params.route_day_min > 0
+      ? norm < c.params.route_day_min - 1e-9
+        ? `норма ${rub(c.params.route_day_min)} × (1 − ${num(idleAt, 1)} ч / ${num(c.params.route_day_wait_hours)} ч простоя) = ${rub(norm)}`
+        : `норма ${rub(norm)}${c.params.route_day_wait_hours > 0 ? `, снижается за ${num(c.params.route_day_wait_hours)} ч простоя` : ""}`
+      : "нормы нет";
+    route.replaceChildren(
+      cell("деньги маршрута", rub(score.moneyRub), "ставки − себестоимость обоих плеч и подгонов"),
+      cell("поправка на ценность города", signedRub(score.positionRub), `конец маршрута ${cityName(drop)}, старт ${cityName(c.truckCity)}`),
+      cell("машино-дней", num(score.days, 1), `${wall(sim, since)} → ${wall(sim, leg2.unloadEnd)}, календарных суток`),
+      cell("на машино-день", rub(score.dayRub), normNote, !normOk),
+      cell("порожний пробег", pct(score.emptyShare * 100, 0), `${num(score.emptyKm, 0)} из ${num(totalKm, 0)} км`)
+    );
   }
 
   /* ---------- сборка ---------- */
@@ -1562,8 +1727,9 @@
       html("b", {}, `${num(carrier.cost_rub_per_km, 2)} ₽/км`),
       ` · дом ${cityName(carrier.home)} · рейс ${directionText(c.origin, c.dest, carrier.home)} · порожний пробег ${deadhead} км × ${num(carrier.empty_cost_rub_per_km, 2)} ₽/км`
     );
-    const live = carrier.tuning;
-    const changed = Object.keys(live).some((key) => Math.abs(live[key] - c.tuning[key]) > 1e-9);
+    const live = { ...carrier.tuning, ...(carrier.params || {}) };
+    const mine = { ...c.tuning, ...c.params };
+    const changed = Object.keys(live).some((key) => Math.abs(live[key] - mine[key]) > 1e-9);
     $("#t-note").textContent = changed
       ? "Числа изменены только на этой странице — прогон их не видит."
       : `Текущие числа ${carrier.id} в прогоне.${carrier.id === "ТК1" ? " Их может переписать дневной агент в 18:00." : ""}`;
@@ -1583,7 +1749,7 @@
     const sim = M.simulate(buildInput(c, c.origin, c.dest));
     state.sim = sim;
     renderKpis(sim, c);
-    renderLegend(c);
+    renderLegend(sim, c);
     renderTimeline(sim, c);
     renderTable(sim, c);
     renderSplit(sim, c);
