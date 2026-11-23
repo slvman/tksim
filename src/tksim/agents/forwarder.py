@@ -318,6 +318,11 @@ class ForwarderAgent:
         if valid and (offer.rate_rub or not offer.ask_price):
             named = float(offer.rate_rub)
         cargo_id = str(envelope.get("cargo_id") or offer.cargo_id)
+        # «Готов везти за X» — не новый вопрос. Ставку уже назвали ответом на поиск
+        # продолжения или обратный груз: второе «в силе» с тем же числом не уходит.
+        # Опрос ``rate:`` и вопрос без ставки сюда не попадают.
+        if named is not None and self._rate_already_told(offer, envelope, named):
+            return
         fields: dict[str, Any] = {
             "round_id": envelope.get("round_id"),
             "offer_id": offer.offer_id,
@@ -339,6 +344,36 @@ class ForwarderAgent:
             text=render(text, answer),
             envelope=answer,
         )
+
+    def _rate_already_told(self, offer: Offer, envelope: dict[str, Any], named: float) -> bool:
+        """Эту ставку уже назвал ответ «в силе» на ``next:`` или ``return:``, а сейчас не вопрос.
+
+        «Готов везти за X» несёт ставку ТК и не спрашивает «ещё в силе?» снова. Повтор того же
+        числа — то же сообщение, что уже ушло. Вопрос без ставки ответ получает: это новый вопрос.
+        Опрос ``rate:`` тоже не глушится: тот ответ сделку по опрошенному грузу не открывает.
+        """
+        raw = envelope.get("rate_rub")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+            return False
+        round_id = envelope.get("round_id")
+        if not isinstance(round_id, str) or not round_id.startswith(("next:", "return:")):
+            return False
+        if not offer.conversation_id:
+            return False
+        for message in reversed(self.world.bus.messages_in(offer.conversation_id)):
+            env = message.envelope
+            if message.sender != offer.forwarder_id or env is None:
+                continue
+            if env.get("type") != "round_answer":
+                return False
+            prior_id = env.get("round_id")
+            if not isinstance(prior_id, str) or not prior_id.startswith(("next:", "return:")):
+                return False
+            prior = env.get("rate_rub")
+            if isinstance(prior, bool) or not isinstance(prior, (int, float)):
+                return False
+            return int(prior) == int(named)
+        return False
 
     def _asked_rate(self, forwarder_id: str, carrier_id: str, cargo: Cargo) -> int | None:
         """Ставка экспедитора для этой ТК, пока в диалоге был только запрос цены.

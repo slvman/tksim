@@ -3,7 +3,9 @@
  * Формулы повторяют src/tksim/agents/rules.py и src/tksim/cargo/ladder.py один в один:
  * тест tests/test_margin_page.py гоняет их через node и сверяет с Python.
  * simulate() проигрывает один груз и одну машину одной ТК по правилам торга
- * (src/tksim/agents/forwarder.py, carrier.py) в рабочем времени симуляции.
+ * (src/tksim/agents/forwarder.py, carrier.py) в рабочем времени симуляции, вместе с поправкой
+ * на ценность города. planLeg() и routeScore() — план плеча и оценка маршрута на машино-день
+ * (sim/planner.py, rules.RouteScore) для калькулятора круга.
  */
 (function (root) {
   "use strict";
@@ -130,6 +132,70 @@
     return candidate;
   }
 
+  /* --- ценность города и маршрут целиком (rules.position_shift, RouteScore, minimum_day_rate) --- */
+
+  /** Поправка плеча на ценность города: доля разницы «город выгрузки − город, где машина стоит».
+   *  Плюс — рейс в город лучше, ставка может быть ниже; минус — в город хуже, ставка должна быть выше.
+   *  Оценки нет хотя бы у одного города или доля не больше нуля — 0. */
+  function positionShift(startValue, destValue, sharePct) {
+    if (startValue == null || destValue == null || sharePct <= 0) return 0;
+    return rubles(((destValue - startValue) * sharePct) / 100);
+  }
+
+  const ROUTE_DAY_STEP = 500;
+  const ROUTE_EMPTY_STEP = 0.05;
+
+  /* round() Python: половина — к чётному. */
+  function roundHalfEven(value) {
+    const floor = Math.floor(value);
+    const frac = value - floor;
+    if (frac > 0.5) return floor + 1;
+    if (frac < 0.5) return floor;
+    return floor % 2 === 0 ? floor : floor + 1;
+  }
+
+  /** Оценка маршрута одной машины целиком: деньги, поправка на ценность конечного города,
+   *  машино-дни (календарные сутки), порожний и гружёный пробег. Как rules.RouteScore. */
+  function routeScore({ moneyRub, positionRub, days, emptyKm, loadedKm }) {
+    const resultRub = moneyRub + positionRub;
+    const dayRub = days <= 0 ? resultRub : resultRub / days;
+    const total = emptyKm + loadedKm;
+    const emptyShare = total <= 0 ? 0 : emptyKm / total;
+    return {
+      moneyRub,
+      positionRub,
+      days,
+      emptyKm,
+      loadedKm,
+      resultRub,
+      dayRub,
+      emptyShare,
+      /* Маршрут даёт не меньше нормы на машино-день. Ровно норма проходит; норма не больше нуля выключена. */
+      clears(floorRubPerDay) {
+        if (floorRubPerDay <= 0) return true;
+        return resultRub + 1e-6 >= floorRubPerDay * days;
+      },
+      /* Ключ выбора: больше на машино-день шагами по 500 ₽, затем меньше доля порожнего шагами по 5 пунктов. */
+      rank() {
+        return [-Math.floor(dayRub / ROUTE_DAY_STEP), roundHalfEven(emptyShare / ROUTE_EMPTY_STEP)];
+      },
+    };
+  }
+
+  /** Наименьшая ставка плеча (уже с поправкой этого плеча), при которой маршрут даёт норму на машино-день.
+   *  otherResult — результат остального маршрута: ставка другого плеча с поправкой минус его себестоимость. */
+  function minimumDayRate(cost, otherResult, days, floorRubPerDay) {
+    if (floorRubPerDay <= 0) return 0;
+    return Math.max(0, Math.ceil(cost + floorRubPerDay * days - otherResult - 1e-9));
+  }
+
+  /** Норма круга для свободной машины: снижается линейно с рабочими часами простоя и за waitHours
+   *  доходит до нуля (carrier._day_min). Ноль часов — норма от простоя не зависит. */
+  function dayNorm(norm, waitHours, idleHours) {
+    if (norm <= 0 || waitHours <= 0) return norm;
+    return norm * Math.max(0, 1 - Math.max(0, idleHours) / waitHours);
+  }
+
   /* --- ladder.py --- */
 
   function makeLadder(averageRub, stepPct, startDelta = -0.05, ceilingDelta = 0, ceilingRub) {
@@ -177,10 +243,17 @@
       if (inDay < 0) inDay = 0;
       return { day, inDay };
     }
+    /* Момент ровно на границе дня, до которого машина доехала, — это 18:00 прошлого дня, не утро:
+     * add_work с остатком ровно до конца дня возвращает конец дня. Старт в t = 0 границей не считается. */
+    function atDayEnd(t) {
+      const { day, inDay } = split(t);
+      return day > 0 && inDay < eps && t > eps;
+    }
     return {
       dayHours,
       offset,
       split,
+      atDayEnd,
       /* Можно ли открыть диалог: до конца дня больше dialog_cutoff_min. */
       dialogsAllowed(t) {
         const { inDay } = split(t);
@@ -191,12 +264,50 @@
         const { day } = split(t);
         return (day + 1) * dayHours - offset;
       },
-      /* Минуты от полуночи и номер дня для подписи. */
-      wall(t) {
-        const { day, inDay } = split(t);
+      /* Минуты от полуночи и номер дня для подписи. На границе дня, если dayEnd,
+       * это 18:00 прошлого дня — тот же смысл, что у calendarHours. */
+      wall(t, dayEnd = false) {
+        let { day, inDay } = split(t);
+        if (dayEnd && atDayEnd(t)) {
+          day -= 1;
+          inDay = dayHours;
+        }
         return { day, minutes: Math.round(dayStartMin + inDay * 60) };
       },
+      /* Рабочих часов до конца этих суток. */
+      room(t) {
+        const { inDay } = split(t);
+        return Math.max(0, dayHours - inDay);
+      },
+      /* Календарные часы от полуночи дня появления: ночи возвращаются. Момент на границе дня
+       * читается как 18:00 прошлого дня, если atDayEnd, иначе как 08:00 следующего. */
+      calendarHours(t, dayEnd = false) {
+        let { day, inDay } = split(t);
+        if (dayEnd && atDayEnd(t)) {
+          day -= 1;
+          inDay = dayHours;
+        }
+        return day * 24 + dayStartMin / 60 + inDay;
+      },
     };
+  }
+
+  /** План плеча в рабочих часах с момента, когда машина свободна (sim/planner.plan_trip):
+   *  порожний подгон, стоянка на погрузке целиком в одни сутки (не влезает — утром), путь,
+   *  разгрузка в те же сутки, что приезд (окно короче — кончается концом дня; приезд ровно
+   *  в конец дня — разгружать негде, стоянка кончается тут же, как в same_day_unload). */
+  function planLeg(clock, freeAt, { deadheadKm, loadedKm, speedKmh, dwellHours }) {
+    const speed = Number(speedKmh);
+    const kmh = Number.isFinite(speed) && speed > 0 ? speed : 70;
+    const dwell = Math.min(Math.max(0, Number(dwellHours) || 0), clock.dayHours);
+    const arrivePickup = freeAt + Math.max(0, deadheadKm) / kmh;
+    let loadStart = arrivePickup;
+    if (dwell > 0 && clock.room(loadStart) + 1e-9 < dwell) loadStart = clock.nextMorning(loadStart);
+    const loadEnd = loadStart + dwell;
+    const arriveDest = loadEnd + Math.max(0, loadedKm) / kmh;
+    const unloadRoom = clock.atDayEnd(arriveDest) ? 0 : clock.room(arriveDest);
+    const unloadEnd = arriveDest + (dwell > 0 ? Math.min(dwell, unloadRoom) : 0);
+    return { freeAt, arrivePickup, loadStart, loadEnd, arriveDest, unloadEnd, deadheadKm, loadedKm };
   }
 
   function truckMargin(input, idleHours, negotiate) {
@@ -228,6 +339,11 @@
    * цена не растёт. Поле не передано — потолок считается как средняя × (1 + ceilingDelta);
    * по умолчанию delta 0, то есть сама средняя.
    *
+   * shift — поправка плеча на ценность города (rules.position_shift), ₽; по умолчанию 0.
+   * ТК сравнивает с порогом машины оценку = ставка + поправка, а называет порог − поправка,
+   * не ниже нуля (carrier._rate_plans, _direct_rate_detail). Поправка — оценка, не деньги:
+   * в ставку сделки и прибыль она не входит.
+   *
    * boardMinutes — окно вариантов ТК: если ставка не проходит мгновенное «Готов», ТК отвечает,
    * когда окно закроется (в прогоне длина случайная, carrier_offer_window_min..max).
    * Груз снимается в момент horizon: _refresh ставит expired при now >= expire_at раньше,
@@ -249,6 +365,7 @@
     const deadheadHours = input.deadheadKm > 0 ? input.deadheadKm / kmh : 0;
     const latestDeal = horizon - deadheadHours;
     const negotiate = input.channel === "forwarder";
+    const shift = Number(input.shift) || 0;
     const floor = input.policy.margin_floor_pct;
     const stepH = input.ladderStepHours;
     const ceilingRub = Object.prototype.hasOwnProperty.call(input, "ceilingRub") ? input.ceilingRub : undefined;
@@ -262,8 +379,11 @@
 
     const price = (t) => (ladder ? ladderPrice(ladder, Math.floor((t + 1e-9) / stepH)) : null);
     const marginAt = (t) => truckMargin(input, input.idle0 + t, negotiate);
-    const threshold = (t) => minimumRate(cost, marginAt(t).margin);
-    const instant = (t) => minimumRate(cost, marginAt(t).margin + INSTANT_MARGIN_EXTRA);
+    /* Порог машины без поправки и то, что ТК называет и с чем сравнивает ставку: порог − поправка. */
+    const base = (t) => minimumRate(cost, marginAt(t).margin);
+    const threshold = (t) => Math.max(0, base(t) - shift);
+    const instant = (t) => Math.max(0, minimumRate(cost, marginAt(t).margin + INSTANT_MARGIN_EXTRA) - shift);
+    const clears = (rate, margin) => passesMargin(rate + shift, cost, margin);
     const fits = (t) => t <= latestDeal + 1e-9;
     const open = (t) => t < horizon - 1e-9;
     const boardHours = Math.max(0, Number(input.boardMinutes) || 0) / 60;
@@ -309,7 +429,7 @@
             at = (Math.floor((at + 1e-9) / stepH) + 1) * stepH;
             continue;
           }
-          const now = passesMargin(rate, cost, marginAt(at).margin + INSTANT_MARGIN_EXTRA);
+          const now = clears(rate, marginAt(at).margin + INSTANT_MARGIN_EXTRA);
           const ready = now ? at : at + boardHours;
           const close = clock.nextMorning(at);
           const timeout = at + collectHours;
@@ -322,7 +442,7 @@
           if (now || ready < clock.nextMorning(at) - 1e-9) {
             if (!open(ready)) return { failure: { kind: "expired", t: horizon } };
             if (!fits(ready)) return { failure: { kind: "late", t: ready } };
-            if (!passesMargin(rate, cost, marginAt(ready).margin)) {
+            if (!clears(rate, marginAt(ready).margin)) {
               at = ready;
               retries += 1;
               continue;
@@ -376,7 +496,7 @@
       for (let minute = 0; minute < Math.round(horizon * 60); minute += 1) {
         const t = minute / 60;
         if (!fits(t)) break;
-        if (passesMargin(price(t), cost, marginAt(t).margin)) {
+        if (clears(price(t), marginAt(t).margin)) {
           found = t;
           break;
         }
@@ -384,7 +504,7 @@
       if (found === null) {
         const lastFit = Math.min(horizon, Math.max(0, latestDeal));
         const last = Math.max(0, horizon - 1 / 60);
-        const reachable = passesMargin(price(last), cost, marginAt(last).margin);
+        const reachable = clears(price(last), marginAt(last).margin);
         failure = latestDeal < horizon && reachable ? { kind: "late", t: lastFit } : { kind: "never", t: horizon };
       } else {
         deal = { t: found, rate: price(found), price: price(found), instant: true };
@@ -397,6 +517,9 @@
       deal.carrierProfit = deal.rate - cost;
       deal.forwarderProfit = negotiate ? deal.price - deal.rate : 0;
       deal.margin = marginAt(deal.t);
+      /* Оценка, по которой ТК приняла ставку: деньги плюс поправка за положение машины. */
+      deal.shift = shift;
+      deal.decision = deal.rate + shift;
     }
 
     /* Ставка раунда экспедитора: цена × (1 − маржа). Снижение маржи — один раз, через
@@ -421,8 +544,9 @@
         price: price(t),
         ceiling: ladder ? offerRate(price(t), floor) : null,
         round: roundRate(t),
-        threshold: minimumRate(cost, m.margin),
-        instant: minimumRate(cost, m.margin + INSTANT_MARGIN_EXTRA),
+        threshold: threshold(t),
+        base: base(t),
+        instant: instant(t),
         cost,
         margin: m,
         idle: input.idle0 + t,
@@ -439,6 +563,7 @@
       cost,
       loaded,
       empty,
+      shift,
       deadheadHours,
       latestDeal,
       quote,
@@ -453,6 +578,7 @@
       marginAt,
       price,
       threshold,
+      base,
       instant,
     };
   }
@@ -474,6 +600,13 @@
     roundPairAllowed,
     minimumCombinedRate,
     minimumSecondLegRate,
+    positionShift,
+    ROUTE_DAY_STEP,
+    ROUTE_EMPTY_STEP,
+    routeScore,
+    minimumDayRate,
+    dayNorm,
+    planLeg,
     makeLadder,
     ladderPrice,
     loadedCost,

@@ -63,7 +63,7 @@ body.margin-page { overflow: hidden; }
   gap: 8px 12px;
   align-items: end;
 }
-.mg-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.mg-grid-params { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .mg-grid-round { grid-template-columns: repeat(4, minmax(0, 220px)); margin: 4px 0 6px; }
 .mg-grid label, .mg-inline {
   display: flex;
@@ -244,6 +244,23 @@ body.margin-page { overflow: hidden; }
   font-variant-numeric: tabular-nums;
 }
 .mg-empty { color: var(--muted); margin: 6px 0; }
+
+/* Маршрут целиком под калькулятором круга: деньги, поправка, машино-дни, результат на день. */
+.mg-route {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--mg-grid);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.mg-route > span { display: inline-flex; flex-direction: column; min-width: 0; }
+.mg-route b { color: var(--text); font-weight: 600; font-size: 14px; }
+.mg-route b.is-bad { color: var(--amber); }
+.mg-kpi .k-value.is-shift { font-size: 18px; }
 .mg-warn { color: var(--amber); margin: 6px 0 0; font-size: 12px; }
 
 .mg-formula { margin: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -324,6 +341,6 @@ body.margin-page { overflow: hidden; }
 @media (max-width: 1100px) {
   .mg-controls { grid-template-columns: 1fr; }
   .mg-row { grid-template-columns: 1fr; }
-  .mg-grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mg-grid-params { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mg-grid-round { grid-template-columns: 1fr; }
 }

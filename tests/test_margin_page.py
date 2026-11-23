@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,10 @@ from test_unclaimed_raise import _cargo
 from tksim.agents.rules import (
     POSITION_HORIZON,
     POSITION_ROUNDS,
+    ROUTE_DAY_STEP,
+    ROUTE_EMPTY_STEP,
     PositionLane,
+    RouteScore,
     away_tail,
     carrier_margin,
     chain_margin,
@@ -23,6 +26,7 @@ from tksim.agents.rules import (
     direction_margin,
     idle_relief,
     minimum_combined_rate,
+    minimum_day_rate,
     minimum_rate,
     minimum_second_leg_rate,
     offer_rate,
@@ -32,13 +36,14 @@ from tksim.agents.rules import (
     round_pair_allowed,
     starting_margin_pct,
 )
-from tksim.algorithm import POSITION_SHARE_DEFAULT
+from tksim.algorithm import POSITION_SHARE_DEFAULT, ROUTE_DAY_MIN_DEFAULT, ROUTE_DAY_WAIT_DEFAULT
 from tksim.cargo.ladder import make_ladder
 from tksim.money import rubles
 from tksim.rates.snapshot import open_default_provider
 from tksim.sim.runner import WorldSim
 from tksim.web.app import create_app
 from tksim.web.margin import build_margin_model
+from tksim.world.movement import add_work, movement_seconds, same_day_load, same_day_unload, work_between
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
 MODEL = STATIC / "margin-model.js"
@@ -129,8 +134,18 @@ def test_margin_model_carries_live_inputs(tmp_path, monkeypatch):
         "idle_cap": 8.0,
         "chain_cap": 9.0,
         "margin_cap": 30.0,
+        "route_day_step": ROUTE_DAY_STEP,
+        "route_empty_step": ROUTE_EMPTY_STEP,
     }
     assert model["mean_spread_rub_per_km"] == pytest.approx(client.app.state.session.sim._mean_spread)
+    # Числа схемы, которыми прогон правит порог и круг: у ТК есть, у экспедитора нет.
+    for row in carriers.values():
+        assert row["params"] == {
+            "position_value_share_pct": POSITION_SHARE_DEFAULT,
+            "route_day_min": ROUTE_DAY_MIN_DEFAULT,
+            "route_day_wait_hours": ROUTE_DAY_WAIT_DEFAULT,
+        }
+    assert forwarder["params"] is None
 
 
 def test_margin_model_follows_company_settings(tmp_path, monkeypatch):
@@ -155,7 +170,7 @@ const path = require("path");
 const M = require(path.join(process.argv[2], "margin-model.js"));
 const src = fs.readFileSync(path.join(process.argv[2], "margin.js"), "utf8");
 const data = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-const names = ["parseHHMM", "company", "laneOf", "kmBetween", "liftEligible", "ladderInput", "buildInput"];
+const names = ["parseHHMM", "company", "laneOf", "kmBetween", "liftEligible", "ladderInput", "buildInput", "positions", "positionValue", "positionShift", "legShift"];
 const functions = names.map((name) => {
   const start = src.indexOf(`  function ${name}(`);
   if (start < 0) throw new Error(`missing ${name}`);
@@ -163,13 +178,17 @@ const functions = names.map((name) => {
 }).join("\n");
 const state = { data: data.model, lanes: new Map(data.model.lanes.map((lane) => [`${lane.from}>${lane.to}`, lane])) };
 const out = data.controls.map((controls) => {
-  const input = vm.runInNewContext(functions + "\nbuildInput(controls, controls.origin, controls.dest)", { state, controls });
+  const input = vm.runInNewContext(functions + "\nbuildInput(controls, controls.origin, controls.dest)", { state, controls, M });
   const sim = M.simulate(input);
   return {
     stepPct: input.stepPct,
+    shift: input.shift,
     ceiling: sim.ladder.ceiling,
     prices: Array.from({ length: 9 }, (_, hour) => sim.price(hour)),
     hasDeal: sim.deal !== null,
+    quote: sim.quote && sim.quote.rate,
+    threshold0: sim.threshold(0),
+    base0: sim.base(0),
   };
 });
 console.log(JSON.stringify(out));
@@ -209,6 +228,7 @@ def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct)
                 appearMin=480,
                 lift=0,
                 tuning=carrier["tuning"],
+                params=carrier["params"],
                 boardMinutes=0,
             )
             for channel in ("own", "forwarder")
@@ -225,10 +245,18 @@ def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct)
         session = client.app.state.session
         now = session.engine.clock.now
         cargos = []
+        values = next(row for row in model["positions"]["carriers"] if row["id"] == "ТК1")["values"]
+        shift = position_shift(values["msk"], values["kzn"], carrier["params"]["position_value_share_pct"])
+        assert shift < 0, "Казань хуже Москвы: рейс туда у ТК1 дороже на поправку"
         for index, (control, result) in enumerate(zip(controls, results, strict=True)):
             own = control["channel"] == "own"
             assert result["stepPct"] == control["stepPct"] * raise_pct / 5
             assert result["ceiling"] == lane["ceiling_rub"]
+            # Порог ТК на странице — с поправкой на ценность города, как в прогоне: порог машины − поправка.
+            assert result["shift"] == shift
+            assert result["threshold0"] == max(0, result["base0"] - shift)
+            if not own:
+                assert result["quote"] is None or result["quote"] >= result["threshold0"]
             cargo = _cargo(
                 now, make_ladder(10_000, control["stepPct"]), f"C-MARGIN-{index}", owner="ТК1" if own else "Эксп1"
             )
@@ -260,6 +288,19 @@ for (const [name, rows] of Object.entries(cases.calls)) {
       case "roundPairAllowed": return M.roundPairAllowed(...args);
       case "minimumCombinedRate": return M.minimumCombinedRate(...args);
       case "minimumSecondLegRate": return M.minimumSecondLegRate(...args);
+      case "positionShift": return M.positionShift(...args);
+      case "minimumDayRate": return M.minimumDayRate(...args);
+      case "routeScore": {
+        const score = M.routeScore({ moneyRub: args[0], positionRub: args[1], days: args[2], emptyKm: args[3], loadedKm: args[4] });
+        return [score.resultRub, score.dayRub, score.emptyShare, score.clears(args[5]), ...score.rank()];
+      }
+      case "dayNorm": return M.dayNorm(...args);
+      case "planLeg": {
+        const clock = M.makeClock({ dayStartMin: 480, dayEndMin: 1080, cutoffMin: 20, appearMin: args[0] });
+        const leg = M.planLeg(clock, args[1], { deadheadKm: args[2], loadedKm: args[3], speedKmh: args[4], dwellHours: args[5] });
+        const end = clock.wall(leg.unloadEnd, true);
+        return [leg.arrivePickup, leg.loadStart, leg.loadEnd, leg.arriveDest, leg.unloadEnd, clock.calendarHours(leg.unloadEnd, true), end.day, end.minutes];
+      }
       case "startingMarginPct": return M.startingMarginPct({ desired: args[0], liftMax: args[1], spread: args[2], meanSpread: args[3], roll: args[4] });
       case "ladder": {
         const ladder = M.makeLadder(args[0], args[1]);
@@ -279,6 +320,8 @@ out.sims = cases.sims.map((input) => {
     deal: sim.deal && { t: sim.deal.t, offerAt: sim.deal.offerAt ?? null, rate: sim.deal.rate, price: sim.deal.price, carrier: sim.deal.carrierProfit, forwarder: sim.deal.forwarderProfit },
     failure: sim.failure && sim.failure.kind,
     cutAt: sim.cutAt,
+    shift: sim.shift,
+    base0: sim.base(0),
   };
 });
 console.log(JSON.stringify(out));
@@ -375,6 +418,41 @@ def test_js_formulas_match_rules(tmp_path):
         "ladder": [[avg, step, list(range(0, 40, 3))] for avg, step in lanes],
         "loadedCost": [[r, km] for r in [75, 77, 79, 75.5] for km in [312, 497, 1752]],
         "emptyCost": [[rate, km] for rate in [0, 60, 63.2, 75] for km in [0, 312, 1752]],
+        "positionShift": [
+            [start, dest, share]
+            for start, dest in [
+                (40_353, -24_759),
+                (-24_759, 40_353),
+                (4_448, 4_448),
+                (None, 40_353),
+                (40_353, None),
+                (1, 2),
+            ]
+            for share in [100, 50, 33.3, 0, -10]
+        ],
+        "minimumDayRate": [
+            [cost, other, days, floor]
+            for cost in [10_000, 61_500.0]
+            for other in [-5_000, 0, 4_000, 40_000]
+            for days in [0, 1.5, 2.5, 6.0]
+            for floor in [0, 3_000, 5_000]
+        ],
+        "routeScore": [
+            [money, position, days, empty, loaded, floor]
+            for money, position in [(20_000, -5_000), (12_345, 0), (-3_000, 9_000), (0, 0)]
+            for days in [0, 1.0, 2.5, 6.3]
+            for empty, loaded in [(600, 1_400), (0, 1_000), (0, 0), (250, 750)]
+            for floor in [0, 5_000]
+        ],
+        "dayNorm": [[norm, wait, idle] for norm in [0, 5_000] for wait in [0, 20] for idle in [-1, 0, 5, 20, 33]],
+        # Приезд ровно в конец дня: (0, 560) с 08:00, (0, 280) с 12:00, (0, 1260) — через полный день.
+        "planLeg": [
+            [appear, free, dead, loaded, 70, dwell]
+            for appear in [480, 720]
+            for free in [0, 3.5, 10, 12.25]
+            for dead, loaded in [(0, 560), (0, 280), (0, 1260), (0, 0), (140, 420), (700, 1050), (210, 350)]
+            for dwell in [0, 2]
+        ],
     }
     sims = _sim_cases()
     result = _run_model(tmp_path, {"calls": calls, "sims": [case["input"] for case in sims]})
@@ -419,9 +497,20 @@ def test_js_formulas_match_rules(tmp_path):
         "ladder": [_ladder_row(avg, step, hours) for avg, step, hours in calls["ladder"]],
         "loadedCost": [rubles(r * km) for r, km in calls["loadedCost"]],
         "emptyCost": [0 if km <= 0 else rubles(rate * km) for rate, km in calls["emptyCost"]],
+        "positionShift": [position_shift(*args) for args in calls["positionShift"]],
+        "minimumDayRate": [minimum_day_rate(*args) for args in calls["minimumDayRate"]],
+        "routeScore": [_route_row(*args) for args in calls["routeScore"]],
+        "dayNorm": [_day_norm(*args) for args in calls["dayNorm"]],
     }
     for name, values in expected.items():
         assert result[name] == values, name
+    # План плеча — как add_work / same_day_load / same_day_unload прогона, с точностью до секунд пути.
+    for args, got in zip(calls["planLeg"], result["planLeg"], strict=True):
+        assert got == pytest.approx(_plan_leg_py(*args), abs=1e-3), args
+    # Приезд ровно в 18:00 (08:00 + 2 ч погрузки + 560 км): разгружать негде, конец плеча — 18:00 того же дня.
+    boundary = result["planLeg"][calls["planLeg"].index([480, 0, 0, 560, 70, 2])]
+    assert boundary[3] == pytest.approx(10) and boundary[4] == pytest.approx(10) and boundary[5] == pytest.approx(18)
+    assert boundary[6] == pytest.approx(0) and boundary[7] == pytest.approx(18 * 60)
     # Дом msk, первое плечо msk → kzn, хвост до него 0: цепочка второго — 1, маржа 15, не 12.
     assert result["secondLegAwayTrips"][0] == 1
     assert carrier_margin(direction=12, idle_hours=0, away_trips=1) == 15
@@ -430,6 +519,45 @@ def test_js_formulas_match_rules(tmp_path):
     for case, got in zip(sims, result["sims"], strict=True):
         for key, value in case["expect"].items():
             assert got[key] == (pytest.approx(value) if isinstance(value, float) else value), (case["name"], key, got)
+
+
+def _route_row(money: float, position: float, days: float, empty: int, loaded: int, floor: float) -> list:
+    score = RouteScore(money_rub=money, position_rub=position, days=days, empty_km=empty, loaded_km=loaded)
+    return [score.result_rub, score.day_rub, score.empty_share, score.clears(floor), *score.rank()]
+
+
+def _plan_leg_py(
+    appear_min: int, free_at: float, dead_km: int, loaded_km: int, speed: int, dwell: float
+) -> list[float]:
+    """План плеча прогона (``plan_trip``) в рабочих часах с появления груза.
+
+    Дальше — календарный час конца разгрузки, номер дня от появления и минуты от полуночи.
+    Граница дня — 18:00 дня приезда, не 08:00 следующего.
+    """
+    day = {"day_start": time(8), "day_end": time(18)}
+    appear = datetime(2025, 11, 3, appear_min // 60, appear_min % 60)
+    free = add_work(appear, free_at * 3600, **day)
+    arrive_pickup = add_work(free, movement_seconds(dead_km, speed), **day)
+    load_start, load_end = same_day_load(arrive_pickup, dwell * 3600, **day)
+    arrive_dest = add_work(load_end, movement_seconds(loaded_km, speed), **day)
+    unload_end = same_day_unload(arrive_dest, dwell * 3600, **day)
+    hours = [
+        work_between(appear, m, **day) / 3600 for m in (arrive_pickup, load_start, load_end, arrive_dest, unload_end)
+    ]
+    midnight = appear.replace(hour=0, minute=0)
+    return [
+        *hours,
+        (unload_end - midnight).total_seconds() / 3600,
+        (unload_end.date() - appear.date()).days,
+        unload_end.hour * 60 + unload_end.minute,
+    ]
+
+
+def _day_norm(norm: float, wait: float, idle: float) -> float:
+    """Норма круга свободной машины, как в ``CarrierAgent._day_min``: линейно к нулю за ``wait`` часов простоя."""
+    if norm <= 0 or wait <= 0:
+        return norm
+    return norm * max(0.0, 1 - max(0.0, idle) / wait)
 
 
 def _ladder_row(avg: float, step: float, hours: list[int]) -> list[float]:
@@ -543,6 +671,46 @@ def _sim_cases() -> list[dict]:
             },
         }
     )
+    # Та же сделка с поправкой на ценность города: рейс в город хуже на 4 849 ₽ — ТК называет порог
+    # машины плюс поправку, экспедитор платит её, и прибыль ТК больше ровно на эти деньги.
+    shift = -4_849
+    cases.append(
+        {
+            "name": "accept_quote_shift",
+            "input": _input(shift=shift),
+            "expect": {
+                "shift": shift,
+                "base0": quote,
+                "quote": {"t": 0, "rate": quote - shift, "ceiling": offer_rate(price, 10)},
+                "deal": {
+                    "t": 0,
+                    "offerAt": 0,
+                    "rate": quote - shift,
+                    "price": price,
+                    "carrier": quote - shift - cost,
+                    "forwarder": price - (quote - shift),
+                },
+            },
+        }
+    )
+    # Рейс в город лучше: поправка больше порога машины — ТК согласна везти за 0 ₽, и экспедитор берёт.
+    cases.append(
+        {
+            "name": "accept_quote_zero",
+            "input": _input(shift=quote + 10),
+            "expect": {
+                "quote": {"t": 0, "rate": 0, "ceiling": offer_rate(price, 10)},
+                "deal": {
+                    "t": 0,
+                    "offerAt": 0,
+                    "rate": 0,
+                    "price": price,
+                    "carrier": -cost,
+                    "forwarder": price,
+                },
+            },
+        }
+    )
     # Казань → Москва у ТК1: домой, 4 %. Встречная выше потолка — ждём, пока цена дорастёт.
     cost = rubles(75 * 820)
     quote = minimum_rate(cost, 4)
@@ -605,6 +773,32 @@ def _sim_cases() -> list[dict]:
             "input": _input(avg=50880, km=820, origin="kzn", dest="msk", channel="own"),
             "expect": {
                 "quote": None,
+                "deal": {
+                    "t": minute / 60,
+                    "offerAt": None,
+                    "rate": price,
+                    "price": price,
+                    "carrier": price - cost,
+                    "forwarder": 0,
+                },
+            },
+        }
+    )
+    # Свой груз с поправкой: цена + поправка против порога машины — рейс в город лучше проходит раньше.
+    minute = 0
+    while not passes_margin(
+        ladder.price_after(minute // 60) + 3_000,
+        cost,
+        carrier_margin(direction=4, idle_hours=minute / 60, away_trips=0),
+    ):
+        minute += 1
+    price = ladder.price_after(minute // 60)
+    cases.append(
+        {
+            "name": "own_shift",
+            "input": _input(avg=50880, km=820, origin="kzn", dest="msk", channel="own", shift=3_000),
+            "expect": {
+                "shift": 3_000,
                 "deal": {
                     "t": minute / 60,
                     "offerAt": None,
@@ -960,7 +1154,9 @@ def test_best_load_falls_back_to_even_weights_like_the_calculation(tmp_path):
     script = tmp_path / "positions.js"
     script.write_text(POSITIONS_RUNNER, encoding="utf-8")
     data = tmp_path / "positions.json"
-    data.write_text(json.dumps({"model": model, "cases": [{"carrier": "ТК1", "from": "a", "to": "b"}]}), encoding="utf-8")
+    data.write_text(
+        json.dumps({"model": model, "cases": [{"carrier": "ТК1", "from": "a", "to": "b"}]}), encoding="utf-8"
+    )
     completed = subprocess.run(
         ["node", str(script), str(STATIC), str(data)], capture_output=True, text=True, check=False, timeout=60
     )
