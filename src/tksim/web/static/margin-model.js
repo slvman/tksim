@@ -264,9 +264,14 @@
         const { day } = split(t);
         return (day + 1) * dayHours - offset;
       },
-      /* Минуты от полуночи и номер дня для подписи. */
-      wall(t) {
-        const { day, inDay } = split(t);
+      /* Минуты от полуночи и номер дня для подписи. На границе дня, если dayEnd,
+       * это 18:00 прошлого дня — тот же смысл, что у calendarHours. */
+      wall(t, dayEnd = false) {
+        let { day, inDay } = split(t);
+        if (dayEnd && atDayEnd(t)) {
+          day -= 1;
+          inDay = dayHours;
+        }
         return { day, minutes: Math.round(dayStartMin + inDay * 60) };
       },
       /* Рабочих часов до конца этих суток. */

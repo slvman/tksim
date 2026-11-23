@@ -107,8 +107,8 @@
     const date = new Date(Date.UTC(y, mo - 1, d + dayIndex));
     return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
   }
-  function wall(sim, t) {
-    const { day, minutes } = sim.clock.wall(t);
+  function wall(sim, t, dayEnd = false) {
+    const { day, minutes } = sim.clock.wall(t, dayEnd);
     return `${dayLabel(day)} ${hhmm(minutes)}`;
   }
   function parseHHMM(text) {
@@ -1693,7 +1693,7 @@
     route.replaceChildren(
       cell("деньги маршрута", rub(score.moneyRub), "ставки − себестоимость обоих плеч и подгонов"),
       cell("поправка на ценность города", signedRub(score.positionRub), `конец маршрута ${cityName(drop)}, старт ${cityName(c.truckCity)}`),
-      cell("машино-дней", num(score.days, 1), `${wall(sim, since)} → ${wall(sim, leg2.unloadEnd)}, календарных суток`),
+      cell("машино-дней", num(score.days, 1), `${wall(sim, since)} → ${wall(sim, leg2.unloadEnd, true)}, календарных суток`),
       cell("на машино-день", rub(score.dayRub), normNote, !normOk),
       cell("порожний пробег", pct(score.emptyShare * 100, 0), `${num(score.emptyKm, 0)} из ${num(totalKm, 0)} км`)
     );

@@ -298,7 +298,8 @@ for (const [name, rows] of Object.entries(cases.calls)) {
       case "planLeg": {
         const clock = M.makeClock({ dayStartMin: 480, dayEndMin: 1080, cutoffMin: 20, appearMin: args[0] });
         const leg = M.planLeg(clock, args[1], { deadheadKm: args[2], loadedKm: args[3], speedKmh: args[4], dwellHours: args[5] });
-        return [leg.arrivePickup, leg.loadStart, leg.loadEnd, leg.arriveDest, leg.unloadEnd, clock.calendarHours(leg.unloadEnd, true)];
+        const end = clock.wall(leg.unloadEnd, true);
+        return [leg.arrivePickup, leg.loadStart, leg.loadEnd, leg.arriveDest, leg.unloadEnd, clock.calendarHours(leg.unloadEnd, true), end.day, end.minutes];
       }
       case "startingMarginPct": return M.startingMarginPct({ desired: args[0], liftMax: args[1], spread: args[2], meanSpread: args[3], roll: args[4] });
       case "ladder": {
@@ -509,6 +510,7 @@ def test_js_formulas_match_rules(tmp_path):
     # Приезд ровно в 18:00 (08:00 + 2 ч погрузки + 560 км): разгружать негде, конец плеча — 18:00 того же дня.
     boundary = result["planLeg"][calls["planLeg"].index([480, 0, 0, 560, 70, 2])]
     assert boundary[3] == pytest.approx(10) and boundary[4] == pytest.approx(10) and boundary[5] == pytest.approx(18)
+    assert boundary[6] == pytest.approx(0) and boundary[7] == pytest.approx(18 * 60)
     # Дом msk, первое плечо msk → kzn, хвост до него 0: цепочка второго — 1, маржа 15, не 12.
     assert result["secondLegAwayTrips"][0] == 1
     assert carrier_margin(direction=12, idle_hours=0, away_trips=1) == 15
@@ -527,7 +529,11 @@ def _route_row(money: float, position: float, days: float, empty: int, loaded: i
 def _plan_leg_py(
     appear_min: int, free_at: float, dead_km: int, loaded_km: int, speed: int, dwell: float
 ) -> list[float]:
-    """План плеча прогона (``plan_trip``) в рабочих часах с появления груза и календарный час конца разгрузки."""
+    """План плеча прогона (``plan_trip``) в рабочих часах с появления груза.
+
+    Дальше — календарный час конца разгрузки, номер дня от появления и минуты от полуночи.
+    Граница дня — 18:00 дня приезда, не 08:00 следующего.
+    """
     day = {"day_start": time(8), "day_end": time(18)}
     appear = datetime(2025, 11, 3, appear_min // 60, appear_min % 60)
     free = add_work(appear, free_at * 3600, **day)
@@ -539,7 +545,12 @@ def _plan_leg_py(
         work_between(appear, m, **day) / 3600 for m in (arrive_pickup, load_start, load_end, arrive_dest, unload_end)
     ]
     midnight = appear.replace(hour=0, minute=0)
-    return [*hours, (unload_end - midnight).total_seconds() / 3600]
+    return [
+        *hours,
+        (unload_end - midnight).total_seconds() / 3600,
+        (unload_end.date() - appear.date()).days,
+        unload_end.hour * 60 + unload_end.minute,
+    ]
 
 
 def _day_norm(norm: float, wait: float, idle: float) -> float:
