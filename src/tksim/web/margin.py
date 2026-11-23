@@ -3,7 +3,9 @@
 Страница сама ничего не решает за агентов: она повторяет формулы ``tksim.agents.rules`` и лестницы
 в ``static/margin-model.js`` и рисует их во времени. Здесь — только входы этих формул: города,
 километры сценария, средние ATI и разброс по направлениям, веса направлений, ₽/км и параметры
-компаний, рабочий день. Ценность городов — исключение: её страница берёт готовой из прогона.
+компаний, рабочий день. У ТК вместе с пятью числами порога идут три числа схемы, по которым прогон
+правит порог и круг: учёт ценности города, норма круга на машино-день и её снижение за простой.
+Ценность городов — исключение: её страница берёт готовой из прогона.
 """
 
 from __future__ import annotations
@@ -78,6 +80,8 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
             "idle_cap": rules.idle_relief(1e9, per_three_hours=1.0),
             "chain_cap": rules.chain_margin(10**6, per_trip=1.0),
             "margin_cap": rules.carrier_margin(direction=1e9, idle_hours=0, away_trips=0),
+            "route_day_step": rules.ROUTE_DAY_STEP,
+            "route_empty_step": rules.ROUTE_EMPTY_STEP,
         },
         "mean_spread_rub_per_km": sim._mean_spread,
         "cities": [{"code": city.sim_code, "name": city.name} for city in scenario.cities],
@@ -165,4 +169,18 @@ def _company(company: Company) -> dict[str, Any]:
             "max_open_trips": policy.max_open_trips,
         },
         "tuning": company.tuning.as_dict(),
+        "params": _params(company),
+    }
+
+
+def _params(company: Company) -> dict[str, float] | None:
+    """Числа схемы ТК, которые входят в порог и круг помимо пяти параметров: учёт ценности города,
+    норма круга на машино-день и за сколько часов простоя она сходит в ноль. У экспедитора их нет."""
+    if company.kind != "carrier":
+        return None
+    params = company.flow.params
+    return {
+        "position_value_share_pct": float(params.position_value_share_pct),
+        "route_day_min": float(params.route_day_min),
+        "route_day_wait_hours": float(params.route_day_wait_hours),
     }
