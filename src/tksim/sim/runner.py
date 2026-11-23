@@ -714,6 +714,15 @@ class WorldSim:
             key in self.deals or self.cargos[key].state not in {"new", "searching"} for key in ids
         ):
             return "no_truck"
+        # Оценки всех рейсов фиксируем до изменения очереди, доступных грузов и опыта ТК.
+        # В деньги сделки они не входят. Неизвестную машину отклонит assign_many.
+        shifts = {
+            item.plan.cargo_id: self.carrier._leg_shift(
+                self.engine.trucks[item.plan.truck_id].company_id, item.plan, booked=False
+            )
+            for item in bookings
+            if item.plan.truck_id in self.engine.trucks
+        }
         result = self.engine.assign_many(
             [
                 (
@@ -746,11 +755,9 @@ class WorldSim:
                 offer_id=item.offer_id,
                 pair_cargo_id=item.pair_cargo_id,
             )
-        # Поправки за положение машины — у всех рейсов этой брони из одного расчёта: те же
-        # ценности городов и то же число схемы. В деньги сделки они не входят.
         for item in bookings:
             deal = self.deals[item.plan.cargo_id]
-            deal.position_rub = self.carrier._leg_shift(deal.carrier_id, item.plan, booked=False)
+            deal.position_rub = shifts[item.plan.cargo_id]
         for item in bookings:
             if item.kind == "own_fleet":
                 self.forwarder._release_others(item.plan.cargo_id, keep=None)

@@ -88,7 +88,10 @@ def test_own_deals_refine_the_factor_and_the_city_values(engine: WorldEngine) ->
         sim.add_cargo(cargo)
         plan = plan_trip(engine, truck, cargo)
         assert plan is not None
+        shift = sim.carrier._leg_shift("ТК1", plan)
         assert sim._commit(plan, kind="carriage", customer="Эксп1", rate=average / 2, offer_id=None)
+        # Сделка уточняет ожидаемую ставку, но хранит оценку, сделанную до этого уточнения.
+        assert sim.deals[cargo.cargo_id].position_rub == shift
     assert sim._rate_seen["ТК1"] == (3, pytest.approx(1.5))
     factor = sim._rate_factor("ТК1")
     assert factor == round(expected_rate_factor(3, 1.5), 2) < 1

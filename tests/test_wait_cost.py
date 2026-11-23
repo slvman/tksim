@@ -43,6 +43,7 @@ from tksim.algorithm import (
 from tksim.money import rubles
 from tksim.sim.planner import plan_trip
 from tksim.sim.runner import WorldSim
+from tksim.sim.types import Booking
 from tksim.world.engine import Binding, WorldEngine
 
 # Стоимость суток ожидания в тестах: условная экономика, ценность городов — тысячи рублей.
@@ -311,6 +312,35 @@ def test_leg_shift_adds_the_wait_at_both_ends_to_the_value_gap(engine: WorldEngi
     assert carrier._leg_shift("ТК1", plan) == 0
 
 
+@pytest.mark.parametrize("share", [100.0, 50.0])
+def test_return_to_start_city_accounts_for_wait_at_different_times(engine: WorldEngine, share: float) -> None:
+    """Порожняя подача за обратным грузом меняет ожидание даже при возвращении в тот же город."""
+    sim = _world(engine, share=share)
+    truck = sim._company_trucks("ТК1")[0]
+    cargo = _back(engine.clock.now)
+    sim.add_cargo(cargo)
+    plan = plan_trip(engine, truck, cargo)
+    assert plan is not None and plan.deadhead_km > 0
+    assert plan.origin_city == plan.dest_city == "msk"
+    carrier = sim.carrier
+    leave = carrier._wait_cost("ТК1", "msk", plan.depart_at, truck.truck_id)
+    back = carrier._wait_cost("ТК1", "msk", plan.unload_end, truck.truck_id)
+    # За время пути московская очередь успевает сократиться.
+    assert leave > back > 0
+    shift = rubles((leave - back) * share / 100)
+    assert carrier._wait_shift("ТК1", plan) == shift
+    assert carrier._leg_shift("ТК1", plan) == shift
+    assert carrier._leg_shift("ТК1", plan, booked=True) == 0
+    detail = carrier._min_rate_detail("ТК1", cargo)
+    assert detail is not None and not detail["via_round"]
+    assert detail["position_rub"] == shift
+    named = detail["rate_rub"]
+    assert carrier._decide("ТК1", cargo, named)[0] is None
+    assert carrier._decide("ТК1", cargo, named - 1)[0] == "low_rate"
+    _scheme(engine, day_cost=0, share=share)
+    assert carrier._min_rate("ТК1", cargo) == named + shift
+
+
 def test_trip_into_a_city_where_own_trucks_wait_costs_more(engine: WorldEngine) -> None:
     """Затор не переезжает: чем больше своих машин ждёт груз в городе выгрузки, тем дороже рейс туда."""
     sim = _world(engine)
@@ -351,6 +381,28 @@ def test_booked_trip_keeps_only_the_value_gap(engine: WorldEngine) -> None:
     assert sim.carrier._leg_shift("ТК1", stored) == static
 
 
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_booking_keeps_wait_shifts_from_before_any_assignment(engine: WorldEngine, batch_size: int) -> None:
+    """Бронь меняет очередь, запас своих грузов и темп сделок, но не записанную оценку рейса."""
+    sim = _world(engine)
+    bookings = []
+    for index, truck in enumerate(sim._company_trucks("ТК1")[:batch_size]):
+        cargo = _flat(
+            engine.clock.now, cargo_id=f"C-OWN-{index}", owner_company_id="ТК1", visibility=("ТК1",), price_rub=20_000
+        )
+        sim.add_cargo(cargo)
+        plan = plan_trip(engine, truck, cargo)
+        assert plan is not None
+        bookings.append(Booking(plan, "own_fleet", "ТК1", None, None))
+    before = {item.plan.cargo_id: sim.carrier._leg_shift("ТК1", item.plan) for item in bookings}
+    assert sim._try_commit_many(bookings) is None
+    assert sim._carrier_deals["ТК1"] == DEALS + batch_size
+    # Повторный расчёт уже видит назначенные машины и грузы: сохранять его в сделку нельзя.
+    after = {item.plan.cargo_id: sim.carrier._leg_shift("ТК1", item.plan, booked=False) for item in bookings}
+    assert after != before
+    assert {cargo_id: deal.position_rub for cargo_id, deal in sim.deals.items()} == before
+
+
 def test_wait_in_the_middle_of_a_round_cancels(engine: WorldEngine) -> None:
     """У круга очередь в промежуточном городе входит в оба плеча с разным знаком."""
     sim = _world(engine)
@@ -374,8 +426,13 @@ def test_wait_in_the_middle_of_a_round_cancels(engine: WorldEngine) -> None:
     assert carrier._wait_shift("ТК1", first) == leave - middle
     assert carrier._wait_shift("ТК1", second) == middle - back
     # Сумма поправок круга: ценность города сокращается целиком, от ожидания остаются концы маршрута.
-    total = carrier._leg_shift("ТК1", first) + carrier._leg_shift("ТК1", second)
-    assert total == leave - back
+    shifts = [carrier._leg_shift("ТК1", plan) for plan in (first, second)]
+    assert sum(shifts) == leave - back
+    assert sim._try_commit_many([
+        Booking(first, "carriage", "Эксп1", out.price_rub, None, home.cargo_id),
+        Booking(second, "carriage", "Эксп1", home.price_rub, None, out.cargo_id),
+    ]) is None
+    assert [sim.deals[plan.cargo_id].position_rub for plan in (first, second)] == shifts
 
 
 def test_named_rate_with_the_wait_is_the_lowest_rate_the_carrier_accepts(engine: WorldEngine) -> None:
