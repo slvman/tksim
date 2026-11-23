@@ -1568,8 +1568,10 @@
     const felt1 = r1 + s1;
     const felt2 = r2 + s2;
     const pairMin = Math.max(0, M.minimumSecondLegRate(felt1, c2, c1, thr, lift) - s2);
-    /* Маршрут целиком: от момента, когда ТК называет ставку (машина свободна), до конца выгрузки второго. */
-    const since = sim.quote ? sim.quote.t : sim.deal ? sim.deal.t : 0;
+    /* Маршрут целиком — до конца выгрузки второго плеча. Начало — момент сделки: на нём ТК заново
+     * проверяет круг и строит план от свободной машины (dependent_pair_cargo, since = _free_at).
+     * Сделки нет — момент, когда ТК назвала ставку. */
+    const since = sim.deal ? sim.deal.t : sim.quote ? sim.quote.t : 0;
     const legOpts = { speedKmh: d.movement.speed_kmh, dwellHours: d.movement.load_unload_hours };
     const leg1 = M.planLeg(sim.clock, since, { deadheadKm: kmBetween(c.truckCity, c.origin), loadedKm: lane1 ? lane1.km : 0, ...legOpts });
     const leg2 = M.planLeg(sim.clock, leg1.unloadEnd, { deadheadKm, loadedKm: km2, ...legOpts });
@@ -1693,7 +1695,7 @@
     route.replaceChildren(
       cell("деньги маршрута", rub(score.moneyRub), "ставки − себестоимость обоих плеч и подгонов"),
       cell("поправка на ценность города", signedRub(score.positionRub), `конец маршрута ${cityName(drop)}, старт ${cityName(c.truckCity)}`),
-      cell("машино-дней", num(score.days, 1), `${wall(sim, since)} → ${wall(sim, leg2.unloadEnd, true)}, календарных суток`),
+      cell("машино-дней", num(score.days, 1), `${sim.deal ? "сделка" : "ставка"} ${wall(sim, since)} → ${wall(sim, leg2.unloadEnd, true)}, календарных суток`),
       cell("на машино-день", rub(score.dayRub), normNote, !normOk),
       cell("порожний пробег", pct(score.emptyShare * 100, 0), `${num(score.emptyKm, 0)} из ${num(totalKm, 0)} км`)
     );
