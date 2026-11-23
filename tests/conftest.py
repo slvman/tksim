@@ -96,6 +96,17 @@ def logic_flow(flow: Algorithm, keep: tuple[str, ...] = ()) -> Algorithm:
 LOGIC_ALGORITHM = logic_flow(DEFAULT_ALGORITHM)
 
 
+def with_second_leg_lift(engine: WorldEngine, carrier_id: str, pct: float = 20.0) -> None:
+    """У одной ТК включена «Прибавка второго плеча» — дополнительное ограничение, по умолчанию 0."""
+    engine.scenario = replace(
+        engine.scenario,
+        companies=tuple(
+            replace(company, second_leg_profit_lift_pct=pct) if company.company_id == carrier_id else company
+            for company in engine.scenario.companies
+        ),
+    )
+
+
 def home_start(scenario: Scenario) -> Scenario:
     """Машины в доме ТК; у ТК в тестах логики одна ₽/км, Москва—Казань стоит 10 000 ₽.
 

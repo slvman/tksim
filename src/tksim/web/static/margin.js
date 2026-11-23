@@ -1462,7 +1462,7 @@
     rateInput.value = state.roundRate.get(key);
     const r2 = Math.max(0, finite(rateInput.value, startPrice));
     const thr = c.tuning.round_trip_margin_pct;
-    const lift = carrier.second_leg_profit_lift_pct == null ? 20 : carrier.second_leg_profit_lift_pct;
+    const lift = carrier.second_leg_profit_lift_pct == null ? 0 : carrier.second_leg_profit_lift_pct;
     const pairMin = M.minimumSecondLegRate(r1, c2, c1, thr, lift);
     const away = M.secondLegAwayTrips(unload, carrier.home, c.away);
     const m2 = M.truckMargin({ origin: pickup, dest: drop, home: carrier.home, tuning: c.tuning, awayTrips: away }, c.idle0, c.channel === "forwarder");

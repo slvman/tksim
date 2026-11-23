@@ -381,6 +381,34 @@ def apply_company_patch(scenario: Scenario, company_id: str, patch: CompanyPatch
     return updated
 
 
+def overlay_notes(path: Path) -> list[str]:
+    """Что в сохранённых настройках компаний расходится со встроенным поведением, словами для человека.
+
+    Сейчас одно: «Прибавка второго плеча» больше нуля. Во встроенных настройках её нет — второе
+    плечо проверяется сравнением с альтернативами; сохранённый процент действует сверх этого.
+    Файл чтение не меняет: строка появляется при каждом старте, пока в нём стоит процент.
+    """
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    notes: list[str] = []
+    for company_id, payload in raw.items():
+        lift = payload.get("second_leg_profit_lift_pct") if isinstance(payload, dict) else None
+        if isinstance(lift, (int, float)) and not isinstance(lift, bool) and lift > 0:
+            notes.append(
+                f"Настройки {company_id}: сохранена «Прибавка второго плеча» {float(lift):g} %. Во встроенных "
+                "настройках её больше нет: второе плечо берётся, если оно не хуже альтернатив — остаться ждать "
+                "другой груз или уехать порожняком. Сохранённый процент действует сверх этого как дополнительное "
+                "ограничение. Убрать его — поставить 0 на странице компании."
+            )
+    return notes
+
+
 def load_company_overlay(scenario: Scenario, path: Path) -> Scenario:
     if not path.is_file():
         return scenario

@@ -471,13 +471,13 @@ def _companies(
             empty_cost_rub_per_km = _non_negative_float(
                 row["empty_cost_rub_per_km"], f"{company_id}.empty_cost_rub_per_km"
             )
-            # Старый сценарий без поля: те же 20 %, что настройка ТК по умолчанию.
+            # Сценарий без поля: дополнительной прибавки нет, как в настройке ТК по умолчанию.
             if "second_leg_profit_lift_pct" in row:
                 second_leg_profit_lift_pct = _non_negative_float(
                     row["second_leg_profit_lift_pct"], f"{company_id}.second_leg_profit_lift_pct"
                 )
             else:
-                second_leg_profit_lift_pct = 20.0
+                second_leg_profit_lift_pct = 0.0
             # Старый сценарий без поля: час. Ноль допустим — перед сделкой ставка запрашивается всегда.
             if "rate_refresh_hours" in row:
                 rate_refresh_hours = _non_negative_float(row["rate_refresh_hours"], f"{company_id}.rate_refresh_hours")

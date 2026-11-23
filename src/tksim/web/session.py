@@ -40,6 +40,7 @@ from tksim.web.company_settings import (
     apply_company_patch,
     copy_settings_patch,
     load_company_overlay,
+    overlay_notes,
     parse_company_patch,
     patch_from_company,
     write_company_patch,
@@ -206,6 +207,9 @@ class LiveSession:
         # Файл схем прежней версии при чтении сменил стратегию ТК: это видно в журнале прогона,
         # пока схему не сохранили уже в нынешней версии.
         for note in load_store(self.algorithm_path).notes:
+            self._append("clock", [], note, {"scheme_upgrade": True})
+        # Сохранённые настройки компании, которые расходятся со встроенным поведением, — туда же.
+        for note in overlay_notes(self.company_settings_path):
             self._append("clock", [], note, {"scheme_upgrade": True})
         self.pulse.reset()
         self._remember()

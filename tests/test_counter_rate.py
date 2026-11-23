@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 
+from conftest import with_second_leg_lift
 from test_phase1_sim import _cargo, _offer
 from test_unclaimed_raise import quoted_ceiling
 from tksim.agents.rules import (
@@ -91,10 +92,11 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
 
     До сделки все машины ТК2 стоят в Волгограде: к грузу из Москвы входит порожний подгон.
     После рейса Казань → Москва эта машина забирает груз из Москвы без порожнего.
-    Прибыль уже взятого плеча велика: прибавка 20 % поднимает круг выше прямой ставки,
-    поэтому встречная — прямая маржа этой машины, не себестоимость. Остальные машины
-    порожний по-прежнему платят.
+    Прибыль уже взятого плеча велика: дополнительная прибавка 20 % (у ТК2 она включена)
+    поднимает круг выше прямой ставки, поэтому встречная — прямая маржа этой машины,
+    не себестоимость. Остальные машины порожний по-прежнему платят.
     """
+    with_second_leg_lift(engine, "ТК2", 20.0)
     sim = WorldSim(engine, GapRateProvider(), seed=3)
     now = engine.clock.now
     back_rate = 30_000.0
@@ -121,7 +123,7 @@ def test_live_pair_lowers_the_counter_without_touching_other_trucks(engine: Worl
     loaded = sim._trip_cost(cargo, "ТК2", 0)
     partner = sim._trip_cost(back, "ТК2", plan.deadhead_km)
     circle = minimum_combined_rate(back_rate, loaded, partner)
-    lifted = minimum_second_leg_rate(back_rate, loaded, partner)
+    lifted = minimum_second_leg_rate(back_rate, loaded, partner, lift_pct=20.0)
     solo = minimum_rate(loaded, 13)
     assert circle < loaded < solo < lifted < before
     detail = sim.carrier._min_rate_detail("ТК2", cargo)

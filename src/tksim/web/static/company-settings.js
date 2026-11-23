@@ -49,18 +49,23 @@ function summarizeFleet() {
     isCarrier && trucks != null ? ["", String(trucks), ` ${plural(trucks, "машина", "машины", "машин")} в парке`] : null,
     isCarrier && cost != null ? ["гружёный ", `${number(cost)} ₽/км`] : null,
     isCarrier && empty != null ? ["порожний ", `${number(empty)} ₽/км`] : null,
-    isCarrier && lift != null && extra != null
+    isCarrier && lift != null && extra != null && lift > 0
       ? ["второе плечо +", `${number(lift)} %`, ` — к ${number(sample)} ₽ прибыли без него ещё ${number(extra)} ₽`]
       : null,
     trips != null ? ["до ", String(trips), " незавершённых рейсов на машину"] : null,
   ]);
   const hint = document.querySelector("#second-leg-hint");
   if (hint && isCarrier && lift != null && extra != null) {
+    const base =
+      `Дополнительное ограничение, по умолчанию 0. Второе плечо и так берётся, только если оно не хуже ` +
+      `альтернатив — остаться ждать другой груз в городе выгрузки первого плеча или уехать оттуда порожняком: ` +
+      `его ставка с поправкой на ценность города покрывает его себестоимость. `;
     hint.textContent =
-      `Процент от прибыли круга без второго плеча, в рублях той же прибыли. ` +
-      `Ставка второго плеча должна дать прибыль круга ≥ прибыль без него × (1 + ${number(lift)} / 100). ` +
-      `К ${number(sample)} ₽ без плеча это ещё ${number(extra)} ₽ сверх себестоимости плеча. ` +
-      `Без такой прибавки плечо не берётся и не котируется в ноль.`;
+      lift > 0
+        ? base +
+          `Сейчас сверх этого нужна прибавка: прибыль круга ≥ прибыль без плеча × (1 + ${number(lift)} / 100). ` +
+          `К ${number(sample)} ₽ без плеча это ещё ${number(extra)} ₽ сверх себестоимости плеча.`
+        : base + `Сейчас 0: дополнительной прибавки нет.`;
   }
 }
 
