@@ -243,10 +243,17 @@
       if (inDay < 0) inDay = 0;
       return { day, inDay };
     }
+    /* Момент ровно на границе дня, до которого машина доехала, — это 18:00 прошлого дня, не утро:
+     * add_work с остатком ровно до конца дня возвращает конец дня. Старт в t = 0 границей не считается. */
+    function atDayEnd(t) {
+      const { day, inDay } = split(t);
+      return day > 0 && inDay < eps && t > eps;
+    }
     return {
       dayHours,
       offset,
       split,
+      atDayEnd,
       /* Можно ли открыть диалог: до конца дня больше dialog_cutoff_min. */
       dialogsAllowed(t) {
         const { inDay } = split(t);
@@ -269,9 +276,9 @@
       },
       /* Календарные часы от полуночи дня появления: ночи возвращаются. Момент на границе дня
        * читается как 18:00 прошлого дня, если atDayEnd, иначе как 08:00 следующего. */
-      calendarHours(t, atDayEnd = false) {
+      calendarHours(t, dayEnd = false) {
         let { day, inDay } = split(t);
-        if (atDayEnd && day > 0 && inDay < eps && t > eps) {
+        if (dayEnd && atDayEnd(t)) {
           day -= 1;
           inDay = dayHours;
         }
@@ -282,7 +289,8 @@
 
   /** План плеча в рабочих часах с момента, когда машина свободна (sim/planner.plan_trip):
    *  порожний подгон, стоянка на погрузке целиком в одни сутки (не влезает — утром), путь,
-   *  разгрузка в те же сутки, что приезд (окно короче — кончается концом дня). */
+   *  разгрузка в те же сутки, что приезд (окно короче — кончается концом дня; приезд ровно
+   *  в конец дня — разгружать негде, стоянка кончается тут же, как в same_day_unload). */
   function planLeg(clock, freeAt, { deadheadKm, loadedKm, speedKmh, dwellHours }) {
     const speed = Number(speedKmh);
     const kmh = Number.isFinite(speed) && speed > 0 ? speed : 70;
@@ -292,7 +300,8 @@
     if (dwell > 0 && clock.room(loadStart) + 1e-9 < dwell) loadStart = clock.nextMorning(loadStart);
     const loadEnd = loadStart + dwell;
     const arriveDest = loadEnd + Math.max(0, loadedKm) / kmh;
-    const unloadEnd = arriveDest + (dwell > 0 ? Math.min(dwell, clock.room(arriveDest)) : 0);
+    const unloadRoom = clock.atDayEnd(arriveDest) ? 0 : clock.room(arriveDest);
+    const unloadEnd = arriveDest + (dwell > 0 ? Math.min(dwell, unloadRoom) : 0);
     return { freeAt, arrivePickup, loadStart, loadEnd, arriveDest, unloadEnd, deadheadKm, loadedKm };
   }
 

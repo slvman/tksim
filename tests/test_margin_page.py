@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 import pytest
@@ -43,6 +43,7 @@ from tksim.rates.snapshot import open_default_provider
 from tksim.sim.runner import WorldSim
 from tksim.web.app import create_app
 from tksim.web.margin import build_margin_model
+from tksim.world.movement import add_work, movement_seconds, same_day_load, same_day_unload, work_between
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "tksim" / "web" / "static"
 MODEL = STATIC / "margin-model.js"
@@ -294,6 +295,11 @@ for (const [name, rows] of Object.entries(cases.calls)) {
         return [score.resultRub, score.dayRub, score.emptyShare, score.clears(args[5]), ...score.rank()];
       }
       case "dayNorm": return M.dayNorm(...args);
+      case "planLeg": {
+        const clock = M.makeClock({ dayStartMin: 480, dayEndMin: 1080, cutoffMin: 20, appearMin: args[0] });
+        const leg = M.planLeg(clock, args[1], { deadheadKm: args[2], loadedKm: args[3], speedKmh: args[4], dwellHours: args[5] });
+        return [leg.arrivePickup, leg.loadStart, leg.loadEnd, leg.arriveDest, leg.unloadEnd, clock.calendarHours(leg.unloadEnd, true)];
+      }
       case "startingMarginPct": return M.startingMarginPct({ desired: args[0], liftMax: args[1], spread: args[2], meanSpread: args[3], roll: args[4] });
       case "ladder": {
         const ladder = M.makeLadder(args[0], args[1]);
@@ -438,6 +444,14 @@ def test_js_formulas_match_rules(tmp_path):
             for floor in [0, 5_000]
         ],
         "dayNorm": [[norm, wait, idle] for norm in [0, 5_000] for wait in [0, 20] for idle in [-1, 0, 5, 20, 33]],
+        # Приезд ровно в конец дня: (0, 560) с 08:00, (0, 280) с 12:00, (0, 1260) — через полный день.
+        "planLeg": [
+            [appear, free, dead, loaded, 70, dwell]
+            for appear in [480, 720]
+            for free in [0, 3.5, 10, 12.25]
+            for dead, loaded in [(0, 560), (0, 280), (0, 1260), (0, 0), (140, 420), (700, 1050), (210, 350)]
+            for dwell in [0, 2]
+        ],
     }
     sims = _sim_cases()
     result = _run_model(tmp_path, {"calls": calls, "sims": [case["input"] for case in sims]})
@@ -489,6 +503,12 @@ def test_js_formulas_match_rules(tmp_path):
     }
     for name, values in expected.items():
         assert result[name] == values, name
+    # План плеча — как add_work / same_day_load / same_day_unload прогона, с точностью до секунд пути.
+    for args, got in zip(calls["planLeg"], result["planLeg"], strict=True):
+        assert got == pytest.approx(_plan_leg_py(*args), abs=1e-3), args
+    # Приезд ровно в 18:00 (08:00 + 2 ч погрузки + 560 км): разгружать негде, конец плеча — 18:00 того же дня.
+    boundary = result["planLeg"][calls["planLeg"].index([480, 0, 0, 560, 70, 2])]
+    assert boundary[3] == pytest.approx(10) and boundary[4] == pytest.approx(10) and boundary[5] == pytest.approx(18)
     # Дом msk, первое плечо msk → kzn, хвост до него 0: цепочка второго — 1, маржа 15, не 12.
     assert result["secondLegAwayTrips"][0] == 1
     assert carrier_margin(direction=12, idle_hours=0, away_trips=1) == 15
@@ -502,6 +522,24 @@ def test_js_formulas_match_rules(tmp_path):
 def _route_row(money: float, position: float, days: float, empty: int, loaded: int, floor: float) -> list:
     score = RouteScore(money_rub=money, position_rub=position, days=days, empty_km=empty, loaded_km=loaded)
     return [score.result_rub, score.day_rub, score.empty_share, score.clears(floor), *score.rank()]
+
+
+def _plan_leg_py(
+    appear_min: int, free_at: float, dead_km: int, loaded_km: int, speed: int, dwell: float
+) -> list[float]:
+    """План плеча прогона (``plan_trip``) в рабочих часах с появления груза и календарный час конца разгрузки."""
+    day = {"day_start": time(8), "day_end": time(18)}
+    appear = datetime(2025, 11, 3, appear_min // 60, appear_min % 60)
+    free = add_work(appear, free_at * 3600, **day)
+    arrive_pickup = add_work(free, movement_seconds(dead_km, speed), **day)
+    load_start, load_end = same_day_load(arrive_pickup, dwell * 3600, **day)
+    arrive_dest = add_work(load_end, movement_seconds(loaded_km, speed), **day)
+    unload_end = same_day_unload(arrive_dest, dwell * 3600, **day)
+    hours = [
+        work_between(appear, m, **day) / 3600 for m in (arrive_pickup, load_start, load_end, arrive_dest, unload_end)
+    ]
+    midnight = appear.replace(hour=0, minute=0)
+    return [*hours, (unload_end - midnight).total_seconds() / 3600]
 
 
 def _day_norm(norm: float, wait: float, idle: float) -> float:
