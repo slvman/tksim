@@ -409,7 +409,7 @@ class WorldSim:
         self._mark_cargo(cargo, when)
 
     def _ati_price_ceiling(self, cargo: Cargo) -> int | None:
-        """Потолок роста этого груза: максимальный уровень средних ATI по его направлению.
+        """Потолок роста этого груза: соло — макс средних ATI × 1,10, общий лот — средняя.
 
         Нет годной средней — None. Число не выдумывается, цена тогда не растёт.
         """
@@ -418,10 +418,10 @@ class WorldSim:
             to_city_id=cargo.dest_city_id,
             body_type=cargo.body_type,
             weight_t=cargo.weight_t,
-        ).average_ceiling_rub()
+        ).growth_ceiling_rub(shared=cargo.shared)
 
     def _unclaimed_limits(self, cargo: Cargo) -> tuple[float, float]:
-        """Процент шага и потолок в рублях. Потолок один для всех грузов — средние ATI.
+        """Процент шага и потолок в рублях. Соло и общий лот — разные потолки ATI.
 
         Средней нет — шаг 0: текущая цена остаётся, роста нет.
         """

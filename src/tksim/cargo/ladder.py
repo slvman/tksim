@@ -1,11 +1,13 @@
 """Лестница ставки входящего груза от средней ATI.
 
-Старт — средняя минус 5%. Потолок один для всех грузов: максимальный уровень
-средних ставок ATI по направлению (``RateQuote.average_ceiling_rub``). Шаг в
-процентах средней выбирается один раз на груз: 0% с вероятностью 10%, случайный
-шаг от 2% до 5% с вероятностью 60%, шаг 5% с вероятностью 30%.
-``unclaimed_raise_pct`` (по умолчанию 5) оставляет эти проценты; другое число
-масштабирует их так, что бывшие 5% становятся им. Средней ATI нет — роста нет.
+Соло (свой поток ТК или экспедитора): старт — средняя + 15%, потолок роста —
+максимальный уровень средних ATI по направлению × 1,10
+(``RateQuote.growth_ceiling_rub``). Общий лот: старт и потолок — сама средняя,
+без надбавки 15%. Шаг в процентах средней выбирается один раз на груз: 0% с
+вероятностью 10%, случайный шаг от 2% до 5% с вероятностью 60%, шаг 5% с
+вероятностью 30%. ``unclaimed_raise_pct`` (по умолчанию 5) оставляет эти
+проценты; другое число масштабирует их так, что бывшие 5% становятся им.
+Средней ATI нет — лестницы нет. ₽/км лестница не выдумывает.
 """
 
 from __future__ import annotations
@@ -13,13 +15,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from tksim.money import rubles
+from tksim.rates.quote import SOLO_CEILING_FACTOR
 
 P_ZERO = 0.10
 P_BAND = 0.60
 BAND_MIN_PCT = 2.0
 BAND_MAX_PCT = 5.0
 FIXED_STEP_PCT = 5.0
-START_DELTA = -0.05
+SOLO_START_DELTA = 0.15
+SHARED_START_DELTA = 0.0
+START_DELTA = SOLO_START_DELTA
 # Прежний шаг. 5 оставляет розыгрыш step_pct как был.
 DEFAULT_UNCLAIMED_RAISE_PCT = FIXED_STEP_PCT
 
@@ -45,9 +50,8 @@ class Ladder:
         if step < 0:
             raise ValueError("step must be >= 0")
         grown = self.start_rub + self.average_rub * (step / 100) * hours
-        if grown >= ceiling:
-            return int(ceiling)
-        return rubles(grown)
+        price = int(ceiling) if grown >= ceiling else rubles(grown)
+        return max(int(self.start_rub), price)
 
 
 def step_pct(roll: float, band_pct: float) -> float:
@@ -74,18 +78,29 @@ def raise_step_pct(rolled_pct: float, configured_pct: float) -> float:
     return rolled_pct * (configured_pct / DEFAULT_UNCLAIMED_RAISE_PCT)
 
 
-def make_ladder(average_rub: float, step: float, ceiling_rub: float | None = None) -> Ladder:
-    """Лестница от средней. Без ``ceiling_rub`` потолок — сама средняя, не процент сверху.
+def make_ladder(
+    average_rub: float,
+    step: float,
+    ceiling_rub: float | None = None,
+    *,
+    shared: bool = False,
+) -> Ladder:
+    """Лестница от средней. ``shared`` — общий лот: старт и потолок по умолчанию — средняя.
 
-    Живой прогон подставляет потолок ATI (``RateQuote.average_ceiling_rub``).
+    Соло без ``ceiling_rub``: потолок средняя × 1,10. Живой прогон подставляет
+    ``RateQuote.growth_ceiling_rub`` (соло — макс ATI × 1,10, общий лот — средняя).
     """
     if average_rub <= 0:
         raise ValueError("average must be positive")
     average = rubles(average_rub)
-    ceiling = average if ceiling_rub is None else rubles(ceiling_rub)
+    delta = SHARED_START_DELTA if shared else SOLO_START_DELTA
+    if ceiling_rub is None:
+        ceiling = average if shared else rubles(average * SOLO_CEILING_FACTOR)
+    else:
+        ceiling = rubles(ceiling_rub)
     return Ladder(
         average_rub=average,
         step_pct=step,
-        start_rub=rubles(average * (1 + START_DELTA)),
+        start_rub=rubles(average * (1 + delta)),
         ceiling_rub=ceiling,
     )

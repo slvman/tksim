@@ -965,8 +965,8 @@
         C.price,
         `Появился ${cityName(c.origin)} → ${cityName(c.dest)}, цена ${rub(ladder.start)}`,
         ladder.stepPct > 0
-          ? `средняя ATI ${rub(ladder.average)} − 5 %; каждые ${num(d.cargo.ladder_step_hours)} ч + ${rub(perStep)} (${num(ladder.stepPct, 2)} % средней) до потолка ${rub(ladder.ceiling)} (${pct(((ladder.ceiling - ladder.average) / ladder.average) * 100, 1)} к средней, максимум уровней ATI)`
-          : `средняя ATI ${rub(ladder.average)} − 5 %; шаг лестницы 0 % — цена не растёт`
+          ? `средняя ATI ${rub(ladder.average)} + 15 %; каждые ${num(d.cargo.ladder_step_hours)} ч + ${rub(perStep)} (${num(ladder.stepPct, 2)} % средней) до потолка ${rub(ladder.ceiling)} (${pct(((ladder.ceiling - ladder.average) / ladder.average) * 100, 1)} к средней, макс ATI × 1,10)`
+          : `средняя ATI ${rub(ladder.average)} + 15 %; шаг лестницы 0 % — цена не растёт`
       );
     } else {
       step(items, 0, "Груз", C.price, `Появился ${cityName(c.origin)} → ${cityName(c.dest)} без средней ATI`, "цены и лестницы нет");

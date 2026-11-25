@@ -612,7 +612,7 @@ def _input(**overrides: object) -> dict:
         "speedKmh": 60,  # 600 км / 10 ч: сроки подгона ниже завязаны на 60 км/ч, не на умолчание 70
         "expireDays": 7,
         "boardMinutes": 0,
-        "startDelta": -0.05,
+        "startDelta": 0.15,
         "ceilingDelta": 0.4,
         "noSamples": True,
     }
@@ -890,9 +890,10 @@ def _sim_cases() -> list[dict]:
         }
     )
     # Граница снятия: _refresh ставит expired при now >= expire_at раньше брони. Свой груз ТК1
-    # Самара → Нижний, рост 2,5 %: цена впервые проходит порог ровно через 10 рабочих часов.
+    # Самара → Нижний, рост 2,5 %: при старте средняя + 15 % цена впервые проходит порог
+    # ровно через 10 рабочих часов.
     cost = rubles(75 * 658)
-    ladder = _span(43890, 2.5)
+    ladder = _span(37600, 2.5)
     first = next(
         minute
         for minute in range(0, 20 * 60)
@@ -901,7 +902,7 @@ def _sim_cases() -> list[dict]:
         )
     )
     assert first == 10 * 60
-    own = {"avg": 43890, "km": 658, "origin": "sam", "dest": "nnov", "channel": "own", "stepPct": 2.5}
+    own = {"avg": 37600, "km": 658, "origin": "sam", "dest": "nnov", "channel": "own", "stepPct": 2.5}
     cases.append(
         {"name": "expiry_excluded", "input": _input(**own, expireDays=1), "expect": {"deal": None, "failure": "never"}}
     )

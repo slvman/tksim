@@ -30,7 +30,7 @@ def test_ladder_step_hours_scales_price_clock(scenario: Scenario, tmp_path: Path
         sim = WorldSim(engine, _ati(), seed=1)
         assert sim._ladder_step_seconds() == 2 * 3600
         created = tuned.clock_start
-        ladder = make_ladder(10_000, 5)
+        ladder = make_ladder(10_000, 5, ceiling_rub=1_000_000)
         cargo = Cargo(
             cargo_id="C-STEP",
             owner_company_id="Эксп1",

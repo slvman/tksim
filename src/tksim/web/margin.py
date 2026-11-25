@@ -39,7 +39,7 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
                 "to": lane.dest,
                 "km": lane.km,
                 "average_rub": quote.usable_average(),
-                "ceiling_rub": quote.average_ceiling_rub(),
+                "ceiling_rub": quote.growth_ceiling_rub(shared=False),
                 "spread_rub_per_km": quote.spread_rub_per_km,
                 "cargo_weight": sim.generator.directions.weight(lane.origin, lane.dest),
             }

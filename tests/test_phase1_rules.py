@@ -31,6 +31,7 @@ from tksim.rates.provider import (
     GapRateProvider,
     average_prices_payload,
 )
+from tksim.money import rubles
 from tksim.rates.quote import mean_spread, parse_average_prices
 from tksim.scenario import Scenario
 
@@ -51,22 +52,30 @@ def test_ladder_step_picks_one_outcome_then_the_band() -> None:
         step_pct(0.2, 1.9)
 
 
-def test_ladder_starts_below_average_and_stops_at_the_ceiling() -> None:
+def test_ladder_starts_above_average_and_stops_at_the_ceiling() -> None:
     ladder = make_ladder(10_000, 5)
-    assert ladder.start_rub == 9_500
-    assert ladder.ceiling_rub == 10_000
-    assert ladder.price_after(0) == 9_500
-    flat = make_ladder(10_000, 0)
-    assert flat.price_after(48) == 9_500
-    assert ladder.price_after(1) == 10_000
-    assert ladder.price_after(9) == 10_000
+    assert ladder.start_rub == 11_500
+    assert ladder.ceiling_rub == 11_000
+    assert ladder.price_after(0) == 11_500
+    assert ladder.price_after(9) == 11_500
+    flat = make_ladder(10_000, 0, ceiling_rub=20_000)
+    assert flat.start_rub == 11_500
+    assert flat.price_after(48) == 11_500
+    rising = make_ladder(10_000, 5, ceiling_rub=20_000)
+    assert rising.price_after(0) == 11_500
+    assert rising.price_after(1) == 12_000
+    assert rising.price_after(9) == 16_000
     capped = make_ladder(10_000, 5, ceiling_rub=14_000)
     assert capped.price_after(9) == 14_000
     assert capped.price_after(40) == 14_000
-    kopecks = make_ladder(10_000.5, 2.5)
+    shared = make_ladder(10_000, 5, shared=True)
+    assert shared.start_rub == 10_000
+    assert shared.ceiling_rub == 10_000
+    assert shared.price_after(9) == 10_000
+    kopecks = make_ladder(10_000.5, 2.5, ceiling_rub=20_000)
     assert kopecks.average_rub == 10_001
-    assert kopecks.start_rub == 9_501
-    assert kopecks.price_after(1) == 9_751
+    assert kopecks.start_rub == 11_501
+    assert kopecks.price_after(1) == 11_751
     assert offer_rate(10, 15) == 9
 
 
@@ -132,8 +141,10 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     assert quote.usable_average() == per_km * quote.distance_km
     # Нижняя 65 и верхняя 119 ₽/км × 820 км — те же поля снимка, что и средняя.
     assert quote.bounds_rub() == (65 * 820, 119 * 820)
-    # Потолок роста — максимум средних (Average 74 и верх 119), не низ разброса 65.
+    # Потолок роста соло — максимум средних (Average 74 и верх 119) × 1,10, не низ разброса 65.
     assert quote.average_ceiling_rub() == 119 * 820
+    assert quote.growth_ceiling_rub(shared=False) == rubles((119 * 820) * 1.10)
+    assert quote.growth_ceiling_rub(shared=True) == quote.usable_average() == 74 * 820
     lighter = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=12)
     assert lighter.source == "gap"
     assert lighter.usable_average() is None
@@ -142,6 +153,8 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     assert gap.source == "gap"
     assert gap.usable_average() is None
     assert gap.bounds_rub() == (None, None)
+    assert gap.growth_ceiling_rub(shared=False) is None
+    assert gap.growth_ceiling_rub(shared=True) is None
     fractional = parse_average_prices(
         {
             "Prices": {"AveragePrice": 73.2, "UpperPrice": 85.5, "BottomPrice": 62},
@@ -182,6 +195,9 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     )
     assert no_distance.usable_average() == 60_680
     assert no_distance.bounds_rub() == (None, None)
+    assert no_distance.average_ceiling_rub() == 60_680
+    assert no_distance.growth_ceiling_rub(shared=False) == rubles(60_680 * 1.10)
+    assert no_distance.growth_ceiling_rub(shared=True) == 60_680
     only_upper = parse_average_prices(
         {
             "Prices": {"AveragePrice": 74, "UpperPrice": 119},
@@ -305,6 +321,20 @@ def test_generator_visibility_and_seed(scenario: Scenario) -> None:
         assert cargo.body_type == "tent"
         assert cargo.ladder is not None
         assert cargo.price_rub == cargo.ladder.start_rub
+        quote = provider.quote(
+            from_city_id=cargo.origin_city_id,
+            to_city_id=cargo.dest_city_id,
+            body_type="tent",
+            weight_t=20,
+        )
+        average = quote.usable_average()
+        assert average is not None
+        if cargo.shared:
+            assert cargo.price_rub == rubles(average)
+            assert cargo.ladder.ceiling_rub == rubles(average)
+        else:
+            assert cargo.price_rub == rubles(average * 1.15)
+            assert cargo.ladder.ceiling_rub == rubles(quote.average_ceiling_rub() * 1.10)
         assert cargo.source == "average_prices"
         assert cargo.demo is True
     assert shared > 0
