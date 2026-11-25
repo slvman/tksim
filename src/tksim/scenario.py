@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any, cast
 
 from tksim.algorithm import DEFAULT_ALGORITHM, Algorithm
-from tksim.cargo.ladder import DEFAULT_UNCLAIMED_RAISE_PCT
+from tksim.cargo.ladder import (
+    DEFAULT_SOLO_CEILING_MARKUP_PCT,
+    DEFAULT_SOLO_START_MARKUP_PCT,
+    DEFAULT_UNCLAIMED_RAISE_PCT,
+)
 from tksim.forwarder_algorithm import DEFAULT_ALGORITHM as DEFAULT_FORWARDER_ALGORITHM
 from tksim.forwarder_algorithm import ForwarderAlgorithm
 from tksim.resources import resource_path
@@ -159,8 +163,10 @@ class CargoParams:
     expire_days: int
     shared_per_day: float
     ladder_step_hours: int = 1
-    # 5 — прежний розыгрыш шага. Потолок роста — максимальный уровень средних ATI, не процент.
+    # 5 — прежний розыгрыш шага. Наценки соло к ATI — отдельные поля, не старые max_*.
     unclaimed_raise_pct: float = DEFAULT_UNCLAIMED_RAISE_PCT
+    solo_start_markup_pct: float = DEFAULT_SOLO_START_MARKUP_PCT
+    solo_ceiling_markup_pct: float = DEFAULT_SOLO_CEILING_MARKUP_PCT
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,7 +587,17 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         unclaimed_raise_pct = _non_negative_float(row["unclaimed_raise_pct"], "cargo.unclaimed_raise_pct")
     else:
         unclaimed_raise_pct = DEFAULT_UNCLAIMED_RAISE_PCT
-    # Старые потолки процентом к средней больше не читаются: рост ограничен средними ATI.
+    if "solo_start_markup_pct" in row:
+        solo_start_markup_pct = _non_negative_float(row["solo_start_markup_pct"], "cargo.solo_start_markup_pct")
+    else:
+        solo_start_markup_pct = DEFAULT_SOLO_START_MARKUP_PCT
+    if "solo_ceiling_markup_pct" in row:
+        solo_ceiling_markup_pct = _non_negative_float(
+            row["solo_ceiling_markup_pct"], "cargo.solo_ceiling_markup_pct"
+        )
+    else:
+        solo_ceiling_markup_pct = DEFAULT_SOLO_CEILING_MARKUP_PCT
+    # Старые потолки unclaimed_raise_max_* больше не читаются.
     return CargoParams(
         carrier_per_day=_non_negative_float(row["carrier_per_day"], "cargo.carrier_per_day"),
         forwarder_per_day=_non_negative_float(row["forwarder_per_day"], "cargo.forwarder_per_day"),
@@ -593,6 +609,8 @@ def _cargo(raw: dict[str, Any]) -> CargoParams:
         shared_per_day=_non_negative_float(row["shared_per_day"], "cargo.shared_per_day"),
         ladder_step_hours=ladder_step_hours,
         unclaimed_raise_pct=unclaimed_raise_pct,
+        solo_start_markup_pct=solo_start_markup_pct,
+        solo_ceiling_markup_pct=solo_ceiling_markup_pct,
     )
 
 

@@ -207,6 +207,8 @@ def test_margin_page_uses_live_ladder_settings(tmp_path, monkeypatch, raise_pct)
         assert saved.status_code == 200, saved.text
         model = client.get("/api/margin-model").json()
         assert model["ladder"]["raise_pct"] == raise_pct
+        assert model["ladder"]["start_delta"] == settings["cargo"]["solo_start_markup_pct"] / 100
+        assert model["ladder"]["ceiling_markup_pct"] == settings["cargo"]["solo_ceiling_markup_pct"]
         assert "ceiling_delta" not in model["ladder"]
         assert "carrier_ceiling_delta" not in model["ladder"]
         lane = next(row for row in model["lanes"] if (row["from"], row["to"]) == ("msk", "kzn"))

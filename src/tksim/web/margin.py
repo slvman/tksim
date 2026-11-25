@@ -39,7 +39,10 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
                 "to": lane.dest,
                 "km": lane.km,
                 "average_rub": quote.usable_average(),
-                "ceiling_rub": quote.growth_ceiling_rub(shared=False),
+                "ceiling_rub": quote.growth_ceiling_rub(
+                    shared=False,
+                    ceiling_markup_pct=scenario.cargo.solo_ceiling_markup_pct,
+                ),
                 "spread_rub_per_km": quote.spread_rub_per_km,
                 "cargo_weight": sim.generator.directions.weight(lane.origin, lane.dest),
             }
@@ -65,7 +68,8 @@ def build_margin_model(sim: WorldSim) -> dict[str, Any]:
             "expire_days": scenario.cargo.expire_days,
         },
         "ladder": {
-            "start_delta": ladder.START_DELTA,
+            "start_delta": scenario.cargo.solo_start_markup_pct / 100,
+            "ceiling_markup_pct": scenario.cargo.solo_ceiling_markup_pct,
             "raise_pct": scenario.cargo.unclaimed_raise_pct,
             "p_zero": ladder.P_ZERO,
             "p_band": ladder.P_BAND,

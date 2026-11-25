@@ -258,6 +258,8 @@ def test_loading_retired_speed_preserves_scenario_defaults(scenario, tmp_path, o
     settings = load_system_settings(scenario, path)
     assert settings.default_local == scenario.speed.default_local
     assert settings.unclaimed_raise_pct == 7
+    assert settings.solo_start_markup_pct == 15
+    assert settings.solo_ceiling_markup_pct == 10
     assert "unclaimed_raise_max_carrier_pct" not in settings.to_dict()["cargo"]
     assert "unclaimed_raise_max_group_pct" not in settings.to_dict()["cargo"]
 

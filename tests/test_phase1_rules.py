@@ -24,7 +24,13 @@ from tksim.agents.rules import (
 from tksim.bus.envelope import parse, render
 from tksim.bus.local import LocalBus
 from tksim.cargo.generator import CargoGenerator, visibility_count
-from tksim.cargo.ladder import make_ladder, step_pct
+from tksim.cargo.ladder import (
+    DEFAULT_SOLO_CEILING_MARKUP_PCT,
+    DEFAULT_SOLO_START_MARKUP_PCT,
+    make_ladder,
+    markup_factor,
+    step_pct,
+)
 from tksim.cargo.model import Claim, claim_winner
 from tksim.money import rubles
 from tksim.rates.provider import (
@@ -143,7 +149,9 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     assert quote.bounds_rub() == (65 * 820, 119 * 820)
     # Потолок роста соло — максимум средних (Average 74 и верх 119) × 1,10, не низ разброса 65.
     assert quote.average_ceiling_rub() == 119 * 820
-    assert quote.growth_ceiling_rub(shared=False) == rubles((119 * 820) * 1.10)
+    assert quote.growth_ceiling_rub(shared=False) == rubles(
+        (119 * 820) * markup_factor(DEFAULT_SOLO_CEILING_MARKUP_PCT)
+    )
     assert quote.growth_ceiling_rub(shared=True) == quote.usable_average() == 74 * 820
     lighter = provider.quote(from_city_id=3611, to_city_id=80, body_type="tent", weight_t=12)
     assert lighter.source == "gap"
@@ -196,7 +204,9 @@ def test_rate_fixture_is_demo_and_does_not_rescale_weight() -> None:
     assert no_distance.usable_average() == 60_680
     assert no_distance.bounds_rub() == (None, None)
     assert no_distance.average_ceiling_rub() == 60_680
-    assert no_distance.growth_ceiling_rub(shared=False) == rubles(60_680 * 1.10)
+    assert no_distance.growth_ceiling_rub(shared=False) == rubles(
+        60_680 * markup_factor(DEFAULT_SOLO_CEILING_MARKUP_PCT)
+    )
     assert no_distance.growth_ceiling_rub(shared=True) == 60_680
     only_upper = parse_average_prices(
         {
@@ -333,11 +343,15 @@ def test_generator_visibility_and_seed(scenario: Scenario) -> None:
             assert cargo.price_rub == rubles(average)
             assert cargo.ladder.ceiling_rub == rubles(average)
         else:
-            assert cargo.price_rub == rubles(average * 1.15)
-            assert cargo.ladder.ceiling_rub == rubles(quote.average_ceiling_rub() * 1.10)
+            assert cargo.price_rub == rubles(average * markup_factor(scenario.cargo.solo_start_markup_pct))
+            assert cargo.ladder.ceiling_rub == rubles(
+                quote.average_ceiling_rub() * markup_factor(scenario.cargo.solo_ceiling_markup_pct)
+            )
         assert cargo.source == "average_prices"
         assert cargo.demo is True
     assert shared > 0
+    assert scenario.cargo.solo_start_markup_pct == DEFAULT_SOLO_START_MARKUP_PCT
+    assert scenario.cargo.solo_ceiling_markup_pct == DEFAULT_SOLO_CEILING_MARKUP_PCT
 
 
 def test_shared_claim_keeps_the_earliest_load_then_the_first_response() -> None:

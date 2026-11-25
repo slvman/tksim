@@ -23,7 +23,11 @@ from tksim.agents.daily import (
     DEFAULT_TIMEOUT_S,
     DailyCallConfig,
 )
-from tksim.cargo.ladder import DEFAULT_UNCLAIMED_RAISE_PCT
+from tksim.cargo.ladder import (
+    DEFAULT_SOLO_CEILING_MARKUP_PCT,
+    DEFAULT_SOLO_START_MARKUP_PCT,
+    DEFAULT_UNCLAIMED_RAISE_PCT,
+)
 from tksim.resources import runtime_dir
 from tksim.scenario import START_TRUCKS, Policy, Scenario
 from tksim.world.movement import DEFAULT_TRUCK_SPEED_KMH
@@ -60,6 +64,8 @@ class SystemSettings:
     expire_days: int
     ladder_step_hours: int
     unclaimed_raise_pct: float
+    solo_start_markup_pct: float
+    solo_ceiling_markup_pct: float
     journal_query_limit: int
     journal_limit_max: int
     journal_limit: int
@@ -93,6 +99,8 @@ class SystemSettings:
             expire_days=cargo.expire_days,
             ladder_step_hours=cargo.ladder_step_hours,
             unclaimed_raise_pct=cargo.unclaimed_raise_pct,
+            solo_start_markup_pct=cargo.solo_start_markup_pct,
+            solo_ceiling_markup_pct=cargo.solo_ceiling_markup_pct,
             journal_query_limit=JOURNAL_QUERY_LIMIT,
             journal_limit_max=JOURNAL_LIMIT_MAX,
             journal_limit=JOURNAL_LIMIT,
@@ -188,6 +196,14 @@ class SystemSettings:
                 cargo.get("unclaimed_raise_pct", DEFAULT_UNCLAIMED_RAISE_PCT),
                 "Повышение за шаг, пока груз не взяли",
             ),
+            solo_start_markup_pct=_non_negative_float(
+                cargo.get("solo_start_markup_pct", DEFAULT_SOLO_START_MARKUP_PCT),
+                "Наценка соло к средней ATI",
+            ),
+            solo_ceiling_markup_pct=_non_negative_float(
+                cargo.get("solo_ceiling_markup_pct", DEFAULT_SOLO_CEILING_MARKUP_PCT),
+                "Наценка потолка соло к макс. ATI",
+            ),
             journal_query_limit=_positive_int(
                 _need(journal, "journal_query_limit", "Запрос журнала на главной"),
                 "Запрос журнала на главной",
@@ -250,6 +266,8 @@ class SystemSettings:
                 "expire_days": self.expire_days,
                 "ladder_step_hours": self.ladder_step_hours,
                 "unclaimed_raise_pct": self.unclaimed_raise_pct,
+                "solo_start_markup_pct": self.solo_start_markup_pct,
+                "solo_ceiling_markup_pct": self.solo_ceiling_markup_pct,
             },
             "journal": {
                 "journal_query_limit": self.journal_query_limit,
@@ -336,6 +354,8 @@ def apply_system_settings(scenario: Scenario, settings: SystemSettings) -> Scena
         expire_days=settings.expire_days,
         ladder_step_hours=settings.ladder_step_hours,
         unclaimed_raise_pct=settings.unclaimed_raise_pct,
+        solo_start_markup_pct=settings.solo_start_markup_pct,
+        solo_ceiling_markup_pct=settings.solo_ceiling_markup_pct,
     )
     speed = replace(scenario.speed, default_local=settings.default_local)
     return replace(

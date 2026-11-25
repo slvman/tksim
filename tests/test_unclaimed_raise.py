@@ -361,6 +361,8 @@ def test_saved_percent_is_system_wide_and_negative_is_not_stored(tmp_path: Path)
     with TestClient(app) as client:
         body = client.get("/api/settings").json()
         assert body["cargo"]["unclaimed_raise_pct"] == 5
+        assert body["cargo"]["solo_start_markup_pct"] == 15
+        assert body["cargo"]["solo_ceiling_markup_pct"] == 10
         assert "unclaimed_raise_max_carrier_pct" not in body["cargo"]
         assert "unclaimed_raise_max_group_pct" not in body["cargo"]
         session = client.app.state.session
@@ -372,18 +374,26 @@ def test_saved_percent_is_system_wide_and_negative_is_not_stored(tmp_path: Path)
         assert not path.exists()
         assert session.engine.scenario.cargo.unclaimed_raise_pct == 5
         body["cargo"]["unclaimed_raise_pct"] = 8
+        body["cargo"]["solo_start_markup_pct"] = 20
+        body["cargo"]["solo_ceiling_markup_pct"] = 5
         body["cargo"]["unclaimed_raise_max_carrier_pct"] = 12
         body["cargo"]["unclaimed_raise_max_group_pct"] = 25
         saved = client.post("/api/settings", json=body)
         assert saved.status_code == 200, saved.text
         assert saved.json()["cargo"]["unclaimed_raise_pct"] == 8
+        assert saved.json()["cargo"]["solo_start_markup_pct"] == 20
+        assert saved.json()["cargo"]["solo_ceiling_markup_pct"] == 5
         assert "unclaimed_raise_max_carrier_pct" not in saved.json()["cargo"]
         assert "unclaimed_raise_max_group_pct" not in saved.json()["cargo"]
         assert session.engine.scenario.cargo.unclaimed_raise_pct == 8
+        assert session.engine.scenario.cargo.solo_start_markup_pct == 20
+        assert session.engine.scenario.cargo.solo_ceiling_markup_pct == 5
         assert not hasattr(session.engine.scenario.cargo, "unclaimed_raise_max_carrier_pct")
         assert not hasattr(session.engine.scenario.cargo, "unclaimed_raise_max_group_pct")
         stored = json.loads(path.read_text(encoding="utf-8"))
         assert stored["cargo"]["unclaimed_raise_pct"] == 8
+        assert stored["cargo"]["solo_start_markup_pct"] == 20
+        assert stored["cargo"]["solo_ceiling_markup_pct"] == 5
         assert "unclaimed_raise_max_carrier_pct" not in stored["cargo"]
         assert "unclaimed_raise_max_group_pct" not in stored["cargo"]
         now = session.engine.clock.now
@@ -398,20 +408,29 @@ def test_saved_percent_is_system_wide_and_negative_is_not_stored(tmp_path: Path)
         cargo_html = page[page.index('id="sec-cargo"') : page.index('id="sec-dialogs"')]
         move_html = page[page.index('id="sec-move"') : page.index('id="sec-cargo"')]
         assert "Повышение за шаг, пока груз не взяли" in cargo_html
+        assert "Наценка соло к средней ATI" in cargo_html
+        assert "Наценка потолка соло к макс. ATI" in cargo_html
         assert "максимальной ставки ATI" in cargo_html
         assert "Максимум, прямой груз ТК" not in page
         assert "Максимум, экспедитор или группа" not in page
         assert "unclaimed_raise_max_carrier_pct" not in page
         assert "unclaimed_raise_max_group_pct" not in page
         assert "unclaimed_raise_pct" not in move_html
+        assert "solo_start_markup_pct" not in move_html
         for key in body["movement"]:
             assert f'data-key="movement.{key}"' in move_html
         tag = re.search(r'<input id="unclaimed-raise"[^>]*>', page)
         assert tag is not None
         assert 'min="0"' in tag.group(0)
         assert "max=" not in tag.group(0)
+        start_tag = re.search(r'<input id="solo-start-markup"[^>]*>', page)
+        cap_tag = re.search(r'<input id="solo-ceiling-markup"[^>]*>', page)
+        assert start_tag is not None and cap_tag is not None
+        assert 'min="0"' in start_tag.group(0) and 'min="0"' in cap_tag.group(0)
         company = client.get("/company/ТК1/settings").text
         assert "unclaimed_raise_pct" not in company
+        assert "solo_start_markup_pct" not in company
+        assert "solo_ceiling_markup_pct" not in company
         assert "unclaimed_raise_max_carrier_pct" not in company
         assert "unclaimed_raise_max_group_pct" not in company
 
@@ -425,10 +444,14 @@ def test_settings_file_without_the_keys_keeps_today(tmp_path: Path) -> None:
     body["cargo"]["unclaimed_raise_max_group_pct"] = 40
     body["cargo"]["unclaimed_raise_max_pct"] = 99
     del body["cargo"]["unclaimed_raise_pct"]
+    del body["cargo"]["solo_start_markup_pct"]
+    del body["cargo"]["solo_ceiling_markup_pct"]
     path.write_text(json.dumps(body), encoding="utf-8")
     fresh = LiveSession(tmp_path / "again.sqlite", seed=1, settings_path=path)
     try:
         assert fresh.engine.scenario.cargo.unclaimed_raise_pct == 5
+        assert fresh.engine.scenario.cargo.solo_start_markup_pct == 15
+        assert fresh.engine.scenario.cargo.solo_ceiling_markup_pct == 10
         assert not hasattr(fresh.engine.scenario.cargo, "unclaimed_raise_max_carrier_pct")
         assert not hasattr(fresh.engine.scenario.cargo, "unclaimed_raise_max_group_pct")
         assert "unclaimed_raise_max_carrier_pct" not in fresh.system.to_dict()["cargo"]
@@ -454,6 +477,24 @@ def test_solo_and_shared_use_different_ati_ceilings(engine: WorldEngine) -> None
     sim._refresh()
     assert [direct.price_rub, forwarder.price_rub] == [solo_cap, solo_cap]
     assert lot.price_rub == 10_000
+
+
+def test_solo_markups_come_from_settings_and_shared_stays_at_average(engine: WorldEngine) -> None:
+    _set(engine, solo_start_markup_pct=0, solo_ceiling_markup_pct=0, unclaimed_raise_pct=40)
+    peak = 11_000
+    sim = _sim(engine, _ati(upper_rub_per_km=peak, bottom_rub_per_km=50_000))
+    now = engine.clock.now
+    solo = make_ladder(10_000, 5, start_markup_pct=0, ceiling_markup_pct=0)
+    lot = make_ladder(10_000, 5, shared=True, start_markup_pct=40, ceiling_markup_pct=40)
+    assert solo.start_rub == 10_000
+    assert lot.start_rub == lot.ceiling_rub == 10_000
+    direct = _cargo(now, solo, "C-TK", owner="ТК1")
+    shared = _cargo(now, lot, "C-LOT", owner=None, shared=True, visibility=("ТК1", "Эксп1"))
+    sim.cargos.update({direct.cargo_id: direct, shared.cargo_id: shared})
+    engine.clock.jump_to(now + timedelta(hours=3))
+    sim._refresh()
+    assert direct.price_rub == peak
+    assert shared.price_rub == 10_000
 
 
 def test_ceiling_is_the_max_average_not_the_direction_band(engine: WorldEngine) -> None:
