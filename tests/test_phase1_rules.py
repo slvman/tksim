@@ -26,12 +26,12 @@ from tksim.bus.local import LocalBus
 from tksim.cargo.generator import CargoGenerator, visibility_count
 from tksim.cargo.ladder import make_ladder, step_pct
 from tksim.cargo.model import Claim, claim_winner
+from tksim.money import rubles
 from tksim.rates.provider import (
     FixtureRateProvider,
     GapRateProvider,
     average_prices_payload,
 )
-from tksim.money import rubles
 from tksim.rates.quote import mean_spread, parse_average_prices
 from tksim.scenario import Scenario
 
