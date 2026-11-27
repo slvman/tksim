@@ -198,7 +198,7 @@
 
   /* --- ladder.py --- */
 
-  function makeLadder(averageRub, stepPct, startDelta = -0.05, ceilingDelta = 0, ceilingRub) {
+  function makeLadder(averageRub, stepPct, startDelta = 0.15, ceilingDelta = 0.10, ceilingRub) {
     const average = rubles(averageRub);
     const start = rubles(average * (1 + startDelta));
     let ceiling;
@@ -208,15 +208,15 @@
     } else if (ceilingRub == null) {
       ceiling = rubles(average * (1 + ceilingDelta));
     } else {
-      ceiling = Math.max(start, rubles(Number(ceilingRub)));
+      ceiling = rubles(Number(ceilingRub));
     }
     return { average, stepPct, start, ceiling };
   }
 
   function ladderPrice(ladder, steps) {
     const grown = ladder.start + ladder.average * (ladder.stepPct / 100) * steps;
-    if (grown >= ladder.ceiling) return Math.trunc(ladder.ceiling);
-    return rubles(grown);
+    const price = grown >= ladder.ceiling ? Math.trunc(ladder.ceiling) : rubles(grown);
+    return Math.max(ladder.start, price);
   }
 
   /* --- себестоимость (runner._cost / _empty_cost) --- */
@@ -335,9 +335,9 @@
    *   startMargin, dayStartMin, dayEndMin, cutoffMin, appearMin, speedKmh,
    *   expireDays, startDelta, ceilingDelta, ceilingRub, boardMinutes, sampleMinutes
    *
-   * ceilingRub — потолок в рублях (максимум средних ATI по направлению). null — средней нет,
+   * ceilingRub — потолок соло в рублях (макс средних ATI × 1,10). null — средней нет,
    * цена не растёт. Поле не передано — потолок считается как средняя × (1 + ceilingDelta);
-   * по умолчанию delta 0, то есть сама средняя.
+   * по умолчанию delta 0,10 — как наценка потолка соло 10 % в настройках.
    *
    * shift — поправка плеча на ценность города (rules.position_shift), ₽; по умолчанию 0.
    * ТК сравнивает с порогом машины оценку = ставка + поправка, а называет порог − поправка,

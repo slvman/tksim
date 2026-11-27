@@ -214,11 +214,15 @@ def test_phase_zero_parameters_match_the_mvp(scenario: Scenario) -> None:
     assert not hasattr(scenario.cargo, "load_window_days_max")
     assert scenario.cargo.ladder_step_hours == 1
     assert scenario.cargo.unclaimed_raise_pct == 5
+    assert scenario.cargo.solo_start_markup_pct == 15
+    assert scenario.cargo.solo_ceiling_markup_pct == 10
     assert not hasattr(scenario.cargo, "unclaimed_raise_max_carrier_pct")
     assert not hasattr(scenario.cargo, "unclaimed_raise_max_group_pct")
     text = scenario.path.read_text(encoding="utf-8")
     assert "ladder_step_hours" not in text
     assert "unclaimed_raise_pct" not in text
+    assert "solo_start_markup_pct" not in text
+    assert "solo_ceiling_markup_pct" not in text
     assert "unclaimed_raise_max_carrier_pct" not in text
     assert "unclaimed_raise_max_group_pct" not in text
     assert (scenario.cargo.shared_min, scenario.cargo.shared_max) == (2, 4)
@@ -257,6 +261,8 @@ def test_old_raise_ceiling_keys_in_the_scenario_are_ignored(tmp_path) -> None:
     path.write_text(text.replace("expire_days = 7\n", "expire_days = 7\n" + extra), encoding="utf-8")
     cargo = load_scenario(path).cargo
     assert cargo.unclaimed_raise_pct == 5
+    assert cargo.solo_start_markup_pct == 15
+    assert cargo.solo_ceiling_markup_pct == 10
     assert not hasattr(cargo, "unclaimed_raise_max_carrier_pct")
     assert not hasattr(cargo, "unclaimed_raise_max_group_pct")
 

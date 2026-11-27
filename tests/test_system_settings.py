@@ -30,7 +30,7 @@ def test_ladder_step_hours_scales_price_clock(scenario: Scenario, tmp_path: Path
         sim = WorldSim(engine, _ati(), seed=1)
         assert sim._ladder_step_seconds() == 2 * 3600
         created = tuned.clock_start
-        ladder = make_ladder(10_000, 5)
+        ladder = make_ladder(10_000, 5, ceiling_rub=1_000_000)
         cargo = Cargo(
             cargo_id="C-STEP",
             owner_company_id="Эксп1",
@@ -104,6 +104,8 @@ def test_settings_page_and_header_links(tmp_path: Path) -> None:
         assert "Порожний подгон, доля ₽/км" not in page.text
         assert "Расстановка машин — со следующего сброса." in page.text
         assert 'data-key="cargo.ladder_step_hours"' in page.text
+        assert 'data-key="cargo.solo_start_markup_pct"' in page.text
+        assert 'data-key="cargo.solo_ceiling_markup_pct"' in page.text
         assert 'data-key="sim_hour_seconds"' in page.text
         assert "Сохранить" in page.text
         assert "/static/settings-kit.js" in page.text
@@ -141,6 +143,8 @@ def test_get_returns_scenario_post_applies_and_bad_payload_keeps_the_file(tmp_pa
         assert "load_window_days_min" not in body["cargo"]
         assert "load_window_days_max" not in body["cargo"]
         assert body["cargo"]["ladder_step_hours"] == 1
+        assert body["cargo"]["solo_start_markup_pct"] == 15
+        assert body["cargo"]["solo_ceiling_markup_pct"] == 10
         assert body["journal"] == {
             "journal_query_limit": 80,
             "journal_limit_max": 500,

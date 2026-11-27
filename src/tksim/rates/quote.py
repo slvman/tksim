@@ -80,6 +80,19 @@ class RateQuote:
             return None
         return max(levels)
 
+    def growth_ceiling_rub(self, *, shared: bool, ceiling_markup_pct: float = 10.0) -> int | None:
+        """Потолок лестницы этого груза в рублях. ₽/км не выдумываются.
+
+        Общий лот — годная средняя ATI. Соло — максимальный уровень средних
+        (``average_ceiling_rub``) плюс ``ceiling_markup_pct`` из настроек
+        (по умолчанию 10). Нет уровня — None: цена не растёт.
+        """
+        if shared:
+            average = self.usable_average()
+            return None if average is None else rubles(average)
+        peak = self.average_ceiling_rub()
+        return None if peak is None else rubles(peak * (1 + ceiling_markup_pct / 100))
+
 
 def gap_quote(
     *,

@@ -227,7 +227,7 @@ def _ratings(sim: WorldSim) -> list[dict[str, Any]]:
 
 
 def _ladder(sim: WorldSim) -> dict[str, int]:
-    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в потолок средних ATI."""
+    """Живые грузы на лестнице ставки и сколько из них уже упёрлись в свой потолок ATI."""
     climbing = 0
     ceiling = 0
     for cargo in sim.cargos.values():

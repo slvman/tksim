@@ -186,8 +186,26 @@
               </div>
               <div class="field">
                 <div class="field-text">
+                  <label class="field-label" for="solo-start-markup">Наценка соло к средней ATI</label>
+                  <p class="field-hint">На сколько процентов выше средней ATI стартует ставка своего груза ТК или экспедитора. 15 — как сейчас. Общий лот без наценки: ставка = средняя. Средней нет — цены нет.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="solo-start-markup" name="solo-start-markup" type="number" min="0" step="any" data-key="cargo.solo_start_markup_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="solo-ceiling-markup">Наценка потолка соло к макс. ATI</label>
+                  <p class="field-hint">На сколько процентов выше максимальной ставки ATI по направлению может вырасти соло. 10 — как сейчас. Макс — Average и верх средних, ₽/км × км снимка, без выдуманных ₽/км. Общий лот выше средней не растёт.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="solo-ceiling-markup" name="solo-ceiling-markup" type="number" min="0" step="any" data-key="cargo.solo_ceiling_markup_pct" data-type="float" data-unit="%" required><i>%</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
                   <label class="field-label" for="unclaimed-raise">Повышение за шаг, пока груз не взяли</label>
-                  <p class="field-hint">Процент средней ATI за шаг лестницы, пока рейс не назначен. 5 — как сейчас: у груза свой шаг, 0 %, 2–5 % или 5 %, и бывшие 5 % остаются 5 %. Другое число ставит бывшие 5 % на этот процент, меньшие шаги сжимаются вместе с ним. 0 — не повышать. Выше верхней средней ставки ATI по направлению цена не поднимается: это максимум из средней и верха средних, ₽/км × км снимка. Средней нет — цена не растёт.</p>
+                  <p class="field-hint">Процент средней ATI за шаг лестницы соло-груза, пока рейс не назначен. 5 — как сейчас: у груза свой шаг, 0 %, 2–5 % или 5 %, и бывшие 5 % остаются 5 %. Другое число ставит бывшие 5 % на этот процент, меньшие шаги сжимаются вместе с ним. 0 — не повышать. Потолок соло и стартовая наценка — поля выше. Общий лот выше средней не растёт.</p>
                 </div>
                 <div class="field-control">
                   <span class="unit-input"><input id="unclaimed-raise" name="unclaimed-raise" type="number" min="0" step="any" data-key="cargo.unclaimed_raise_pct" data-type="float" data-unit="%" required><i>%</i></span>
