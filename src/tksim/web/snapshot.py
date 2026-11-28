@@ -221,9 +221,10 @@ def _vs_avg(price: float | None, mean: float | None) -> float | None:
 
 
 def _direction_averages(cargos: Iterable[Cargo]) -> dict[tuple[str, str], tuple[float, int]]:
-    """Средняя ставка направленной пары — среднее price_rub грузов этого прогона, у которых ставка есть.
+    """Средняя ставка направленной пары — среднее price_rub переданных грузов, у которых ставка есть.
 
     Груз без ставки в среднее не входит и сам по себе ставку не создаёт.
+    Для «ставки прогона против ATI» вызывающий передаёт только грузы завершившихся рейсов.
     """
     buckets: dict[tuple[str, str], list[float]] = {}
     for cargo in cargos:
@@ -287,7 +288,10 @@ def _freight(
     expired = sum(1 for cargo in cargos if cargo.state == "expired")
     directions = sim.generator.directions
     total_weight = sum(directions.weights)
-    averages = _direction_averages(cargos)
+    # Ставка прогона против ATI — только завершившиеся рейсы (фаза completed: груз доставлен
+    # и есть план). Назначенные, в пути и грузы без рейса в среднее не входят.
+    completed_ids = {row["cargo_id"] for row in trip_rows if row["phase"] == "completed"}
+    averages = _direction_averages(cargo for cargo in cargos if cargo.cargo_id in completed_ids)
     counts: dict[tuple[str, str], int] = {}
     for cargo in cargos:
         pair = (cargo.origin, cargo.dest)
