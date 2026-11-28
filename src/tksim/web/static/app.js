@@ -795,7 +795,7 @@ function renderDirectionTable(rows) {
       const tr = document.createElement("tr");
       const ati = cell(row.ati_avg_rub == null ? "нет данных ATI" : `${money(row.ati_avg_rub)} ₽`, "num");
       const avg = cell(row.avg_rub == null ? "—" : `${money(row.avg_rub)} ₽`, "num");
-      if (row.samples === 1) avg.textContent = `${money(row.avg_rub)} ₽, один груз`;
+      if (row.samples === 1) avg.textContent = `${money(row.avg_rub)} ₽, один рейс`;
       tr.append(
         cell(directionLabel(row.origin, row.dest)),
         cell(String(row.count), "num"),

@@ -572,6 +572,8 @@ def test_dashboard_markup_has_tabs_and_chart_slots(tmp_path: Path) -> None:
     assert "10 самых частых" not in page
     assert "Все направления прогона" in page
     assert "черта — её мин и макс" in page
+    assert "точка — средняя ставка завершившихся рейсов" in page
+    assert "средняя завершившихся рейсов" in stats_js.text
     assert "function atiAverageText(" in stats_js.text
     assert "function directionsViewPx(" in stats_js.text
     assert "ati_min_rub" in stats_js.text and "ati_max_rub" in stats_js.text

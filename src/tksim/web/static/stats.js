@@ -1083,7 +1083,7 @@ function directionsSvg(w, rows) {
     const tip = [
       `<b>${esc(name)}</b>`,
       `грузов ${row.count} (${pctText(row.share_pct, 1)}; ожидалось ${pctText(row.weight_pct, 1)})`,
-      `средняя в прогоне ${row.avg_rub == null ? "—" : rubText(row.avg_rub)}${row.samples === 1 ? ", один груз" : ""}`,
+      `средняя завершившихся рейсов ${row.avg_rub == null ? "—" : rubText(row.avg_rub)}${row.samples === 1 ? ", один рейс" : ""}`,
       atiAverageText(row),
       delta === null ? "" : `разница ${signedPct(delta, 1)}`,
     ]

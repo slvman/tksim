@@ -167,6 +167,12 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
             updated_at=born + timedelta(hours=5),
         )
     )
+    sim.plans["C-DONE"] = _plan(
+        "C-DONE",
+        born,
+        depart_at=born - timedelta(hours=6),
+        unload_end=born - timedelta(hours=1),
+    )
 
     freight = build_snapshot(sim, pulse=None)["freight"]
     stats = freight["cargos"]
@@ -183,7 +189,8 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
     kazan = by_pair[("msk", "kzn")]
     assert kazan["count"] == 3
     assert kazan["share_pct"] == 60
-    assert kazan["samples"] == 3
+    # Живые 30 000 и 10 000 в среднюю не входят: ставка прогона — только завершившийся рейс.
+    assert kazan["samples"] == 1
     assert kazan["avg_rub"] == 20_000
     msk_kzn = _ati_avg(sim, "msk", "kzn")
     msk_yar = _ati_avg(sim, "msk", "yar")
@@ -230,12 +237,16 @@ def test_direction_shares_and_live_cargos_compare_to_ati_lane_average(engine: Wo
 
 def test_direction_ati_average_is_none_when_provider_has_no_quote(engine: WorldEngine) -> None:
     sim = WorldSim(engine, GapRateProvider(), seed=7)
-    sim.add_cargo(_cargo(engine.clock.now, cargo_id="C-GAP-DIR"))
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-GAP-DIR", state="delivered", price_rub=10_000))
+    sim.plans["C-GAP-DIR"] = _plan("C-GAP-DIR", now)
+    sim.add_cargo(_cargo(now, cargo_id="C-OPEN", state="searching", price_rub=50_000))
     row = build_snapshot(sim, pulse=None)["freight"]["directions"][0]
     assert (row["origin"], row["dest"]) == ("msk", "kzn")
     assert row["ati_avg_rub"] is None
     assert row["ati_min_rub"] is None
     assert row["ati_max_rub"] is None
+    assert row["count"] == 2
     assert row["avg_rub"] == 10_000
     assert row["samples"] == 1
 
@@ -252,7 +263,105 @@ def test_vs_avg_is_empty_when_ati_has_no_lane(engine: WorldEngine) -> None:
     assert freight["directions"][0]["ati_avg_rub"] is None
     assert freight["directions"][0]["ati_min_rub"] is None
     assert freight["directions"][0]["ati_max_rub"] is None
-    assert freight["directions"][0]["avg_rub"] == 30_000
+    assert freight["directions"][0]["avg_rub"] is None
+    assert freight["directions"][0]["samples"] == 0
+
+
+def test_direction_run_rate_counts_only_completed_trips(engine: WorldEngine) -> None:
+    """Ставка прогона против ATI — среднее price_rub только рейсов с фазой completed.
+
+    Фаза completed — та же, что список «Завершённые»: у груза есть план и state == delivered.
+    В пути, назначенный (ещё не выехал), живой груз без рейса, доставленный без плана и снятый
+    в среднее не входят. Число грузов и доля направления считаются по всем грузам.
+    """
+    sim = _sim(engine)
+    now = engine.clock.now
+    sim.add_cargo(_cargo(now, cargo_id="C-DONE-A", state="delivered", price_rub=20_000))
+    sim.plans["C-DONE-A"] = _plan(
+        "C-DONE-A", now, depart_at=now - timedelta(hours=10), unload_end=now - timedelta(hours=1)
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-DONE-B", state="delivered", price_rub=40_000))
+    sim.plans["C-DONE-B"] = _plan(
+        "C-DONE-B", now, depart_at=now - timedelta(hours=8), unload_end=now - timedelta(hours=1)
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-BARE", state="delivered", price_rub=66_000))
+    sim.add_cargo(
+        _cargo(now, cargo_id="C-NOPRICE", state="delivered", price_rub=None, ladder=None, source="gap")
+    )
+    sim.plans["C-NOPRICE"] = _plan("C-NOPRICE", now, unload_end=now - timedelta(hours=1))
+    sim.add_cargo(_cargo(now, cargo_id="C-GO", state="in_transit", price_rub=99_000))
+    sim.plans["C-GO"] = _plan("C-GO", now)
+    sim.add_cargo(
+        _cargo(
+            now,
+            cargo_id="C-WAIT",
+            state="assigned",
+            price_rub=88_000,
+            origin="msk",
+            dest="yar",
+            dest_city_id=290,
+        )
+    )
+    sim.plans["C-WAIT"] = _plan(
+        "C-WAIT",
+        now,
+        dest_city="yar",
+        depart_at=now + timedelta(hours=2),
+        arrive_pickup=now + timedelta(hours=2),
+        load_start=now + timedelta(hours=2),
+        load_end=now + timedelta(hours=5),
+        arrive_dest=now + timedelta(hours=9),
+        unload_end=now + timedelta(hours=12),
+    )
+    sim.add_cargo(_cargo(now, cargo_id="C-LOAD", state="loading", price_rub=77_000))
+    sim.plans["C-LOAD"] = _plan("C-LOAD", now)
+    sim.add_cargo(_cargo(now, cargo_id="C-OPEN", state="searching", price_rub=55_000))
+    sim.add_cargo(_cargo(now, cargo_id="C-DEAD", state="expired", price_rub=44_000))
+    sim.plans["C-DEAD"] = _plan("C-DEAD", now)
+    sim.add_cargo(
+        _cargo(
+            now,
+            cargo_id="C-YAR",
+            state="delivered",
+            origin="yar",
+            dest="msk",
+            origin_city_id=290,
+            dest_city_id=3611,
+            price_rub=5_000,
+        )
+    )
+    sim.plans["C-YAR"] = _plan(
+        "C-YAR", now, origin_city="yar", dest_city="msk", unload_end=now - timedelta(hours=1)
+    )
+
+    freight = build_snapshot(sim, pulse=None)["freight"]
+    listed = [
+        row
+        for key in ("in_transit_rows", "waiting_rows", "completed_rows")
+        for row in freight["trips"][key]
+    ]
+    phase = {row["cargo_id"]: row["phase"] for row in listed}
+    assert phase["C-DONE-A"] == "completed"
+    assert phase["C-DONE-B"] == "completed"
+    assert phase["C-NOPRICE"] == "completed"
+    assert phase["C-YAR"] == "completed"
+    assert phase["C-GO"] == "in_transit"
+    assert phase["C-WAIT"] == "waiting"
+    assert phase["C-LOAD"] != "completed"
+    assert "C-BARE" not in phase
+    assert "C-OPEN" not in phase
+    assert "C-DEAD" not in phase
+
+    by_pair = {(row["origin"], row["dest"]): row for row in freight["directions"]}
+    kazan = by_pair[("msk", "kzn")]
+    assert kazan["count"] == 8
+    assert kazan["samples"] == 2
+    assert kazan["avg_rub"] == 30_000
+    assert by_pair[("msk", "yar")]["count"] == 1
+    assert by_pair[("msk", "yar")]["samples"] == 0
+    assert by_pair[("msk", "yar")]["avg_rub"] is None
+    assert by_pair[("yar", "msk")]["samples"] == 1
+    assert by_pair[("yar", "msk")]["avg_rub"] == 5_000
 
 
 def test_trips_split_into_transit_waiting_and_completed(engine: WorldEngine) -> None:
@@ -633,6 +742,7 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         assert "Ожидаемая доля" in page
         assert "Средняя ATI" in page
         assert "Средняя в прогоне" in page
+        assert "среднее ставок рейсов из списка «Завершённые»" in page
         assert "нет данных ATI" in js
         assert "ati_avg_rub" in js
         assert 'id="trips-transit"' in page
@@ -649,10 +759,11 @@ def test_freight_tab_markup(tmp_path: Path) -> None:
         # Списки «Рейсы» и «Грузы» на «Сейчас» убраны: рейсы и грузы — на этой вкладке.
         assert 'id="panel-trips"' not in page and 'id="panel-cargos"' not in page
         assert "один груз" not in page
+        assert "один рейс" not in page
         assert "selectDash" in js
         assert 'entityHref("cargo"' in js
         assert 'entityHref("trip"' in js
-        assert "один груз" in js
+        assert "один рейс" in js
         assert "нет данных ATI" in js
         assert "средняя ATI" in js
         assert "не выехал" in js
@@ -843,7 +954,7 @@ def test_direction_table_shows_ati_and_run_mean(tmp_path: Path) -> None:
     assert payload["kazan"][-1] == "20000 ₽"
     assert payload["gap"][-2] == "нет данных ATI"
     assert payload["gap"][-1] == "—"
-    assert payload["one"][-1] == "5000 ₽, один груз"
+    assert payload["one"][-1] == "5000 ₽, один рейс"
     assert "нет данных ATI" not in payload["one"][-1]
 
 
