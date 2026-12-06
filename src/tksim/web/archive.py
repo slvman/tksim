@@ -413,7 +413,8 @@ def _read_live(
 ) -> tuple[str, int, datetime, datetime, dict[str, dict[str, int]], list[dict[str, Any]]] | None:
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        _reraise_if_locked(exc)
         return None
     try:
         conn.row_factory = sqlite3.Row
@@ -422,7 +423,8 @@ def _read_live(
             row = conn.execute(
                 "SELECT seed, sim_start, sim_now, instance_id FROM run LIMIT 1"
             ).fetchone()
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            _reraise_if_locked(exc)
             return None
         if row is None or not isinstance(row["instance_id"], str) or not row["instance_id"]:
             return None
@@ -672,6 +674,12 @@ def _same(left: Any, right: Any) -> bool:
     if left == right:
         return True
     return False
+
+
+def _reraise_if_locked(exc: sqlite3.Error) -> None:
+    """Занятую базу нельзя считать пустой: иначе запуск сотрёт ещё не сохранённый прогон."""
+    if "locked" in str(exc).lower():
+        raise exc
 
 
 def _exists(conn: sqlite3.Connection, run_id: str) -> bool:

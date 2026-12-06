@@ -170,6 +170,36 @@ def test_killed_process_is_salvaged_without_touching_the_archive_file_as_live(tm
     assert saved[0]["elapsed_seconds"] == 14 * 24 * 3600
     assert next(company["earned_rub"] for company in saved[0]["companies"] if company["id"] == "ТК1") == earned
     assert (tmp_path / "saved_runs.sqlite").resolve() != live.resolve()
+    detail = RunArchive(tmp_path / "saved_runs.sqlite").get(saved[0]["id"])
+    assert detail is not None
+    assert detail["model_enabled"] is False
+    assert detail["settings"]["system"]["cargo"]["expire_days"] == 7
+    carrier = next(company for company in detail["settings"]["companies"] if company["id"] == "ТК1")
+    assert carrier["settings"]["fleet_size"] == 5
+    assert carrier["settings"]["fixed_cost_rub_per_month"] == 600_000
+
+
+def test_salvage_settings_paths_stay_inside_the_test_directory(tmp_path: Path) -> None:
+    """Восстановление берёт пути из модулей настроек, не из псевдонимов session."""
+    from tksim.web.algorithm import algorithm_path
+    from tksim.web.company_settings import company_settings_path
+    from tksim.web.settings import system_settings_path
+
+    assert system_settings_path() == tmp_path / "system_settings.json"
+    assert company_settings_path() == tmp_path / "company_settings.json"
+    assert algorithm_path() == tmp_path / "carrier_algorithms.json"
+
+
+def test_failed_archive_keeps_the_live_database(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    live = tmp_path / "tksim-4.sqlite"
+    engine = WorldEngine(load_scenario(), seed=4, db_path=live)
+    engine.clock.jump_to(TWO_WEEKS)
+    engine.close()
+    (tmp_path / "saved_runs.sqlite").mkdir()
+    with pytest.raises(sqlite3.Error):
+        dashboard_db(4)
+    assert live.is_file()
 
 
 def _set_fixed(client: TestClient, company_id: str, amount: int) -> None:
