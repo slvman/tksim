@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 tksim = "tksim.web.__main__:main"
+tksim-improve = "tksim.improve.__main__:main"
 tksim-rates = "tksim.rates.__main__:main"
 
 [dependency-groups]
