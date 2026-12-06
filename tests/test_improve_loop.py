@@ -301,6 +301,39 @@ def test_short_run_archives_without_the_daily_agent(tmp_path: Path) -> None:
         kinds = [row[0] for row in conn.execute("SELECT type FROM event")]
     assert "daily_parameters" not in kinds
     assert (result.directory / "comments.jsonl").is_file()
+    with sqlite3.connect(result.directory / "archives" / "001" / "log.sqlite") as conn:
+        accel = conn.execute("SELECT accel FROM run").fetchone()
+    assert accel is not None
+    assert accel[0] == max(load_scenario().speed.presets)
+    assert load_scenario().speed.default_local == 60
+
+
+def test_loop_speed_ignores_saved_dashboard_default(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    (src / "system_settings.json").write_text(
+        json.dumps({"speed": {"default_local": 60}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    original = (src / "system_settings.json").read_bytes()
+    start = load_scenario().clock_start
+    result = run_loop(
+        home,
+        src,
+        seed=4,
+        horizon=start + timedelta(minutes=30),
+        max_runs=1,
+        loop_id="loop-speed",
+        runner=MonthRunner(GapRateProvider()),
+        client=Boom(),
+    )
+    assert result.status == "max_runs"
+    with sqlite3.connect(result.directory / "archives" / "001" / "log.sqlite") as conn:
+        accel = conn.execute("SELECT accel FROM run").fetchone()
+    assert accel is not None
+    assert accel[0] == 3600
+    assert (src / "system_settings.json").read_bytes() == original
+    saved = (result.directory / "settings" / "system_settings.json").read_text(encoding="utf-8")
+    assert json.loads(saved)["speed"]["default_local"] == 60
 
 
 def test_cli_exit_codes(tmp_path: Path) -> None:

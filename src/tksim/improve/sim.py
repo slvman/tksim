@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,19 @@ class RunResult:
     actions: dict[str, Any]
 
 
+def max_local_accel(scenario: Scenario) -> int:
+    """Верхний пресет скорости локальной шины. В сценарии это ×3600."""
+    return max(scenario.speed.presets)
+
+
+def scenario_at_max_speed(scenario: Scenario) -> Scenario:
+    """Часы прогона цикла — на максимальном пресете. Файл настроек и дефолт дашборда не трогаем."""
+    accel = max_local_accel(scenario)
+    if scenario.speed.default_local == accel:
+        return scenario
+    return replace(scenario, speed=replace(scenario.speed, default_local=accel))
+
+
 def scenario_with_settings(settings_dir: Path) -> Scenario:
     """Тот же порядок оверлеев, что у дашборда: система, компания, схема ТК, схема экспедитора."""
     scenario = load_scenario()
@@ -76,7 +89,7 @@ class MonthRunner:
 
     def run(self, request: RunRequest) -> tuple[RunResult, Store]:
         _reject_live_db(request.log_path, request.seed)
-        scenario = scenario_with_settings(request.settings_dir)
+        scenario = scenario_at_max_speed(scenario_with_settings(request.settings_dir))
         request.log_path.parent.mkdir(parents=True, exist_ok=True)
         engine = WorldEngine(
             scenario,
