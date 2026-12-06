@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -203,30 +204,34 @@ def run_loop(
             raise ImproveError("В итоге прогона нет ТК1")
         profit = int(money["profit_rub"])
         try:
-            save_archive(
+            try:
+                save_archive(
+                    archive_dir,
+                    archive_id=archive_id,
+                    reason="improve",
+                    seed=seed,
+                    sim_start=result.sim_start,
+                    sim_end=result.sim_end,
+                    scenario_hash=result.scenario_hash,
+                    rates_label=result.rates_label,
+                    store=store,
+                    settings_dir=settings_dir,
+                    companies={DAILY_COMPANY: money},
+                    source={"kind": "improve", "loop_id": loop_name, "run_index": index, "view": DAILY_COMPANY},
+                )
+            finally:
+                close_store(store)
+            restrict_to_company(
                 archive_dir,
-                archive_id=archive_id,
-                reason="improve",
-                seed=seed,
-                sim_start=result.sim_start,
-                sim_end=result.sim_end,
-                scenario_hash=result.scenario_hash,
-                rates_label=result.rates_label,
-                store=store,
-                settings_dir=settings_dir,
-                companies={DAILY_COMPANY: money},
-                source={"kind": "improve", "loop_id": loop_name, "run_index": index, "view": DAILY_COMPANY},
+                DAILY_COMPANY,
+                other_companies=result.other_companies,
+                visible_cargo_ids=result.visible_cargo_ids,
+                visible_truck_ids=result.visible_truck_ids,
             )
-        finally:
-            close_store(store)
-        restrict_to_company(
-            archive_dir,
-            DAILY_COMPANY,
-            other_companies=result.other_companies,
-            visible_cargo_ids=result.visible_cargo_ids,
-            visible_truck_ids=result.visible_truck_ids,
-        )
-        save_rates_snapshot(archive_dir, result.rates_path)
+            save_rates_snapshot(archive_dir, result.rates_path)
+        except Exception:
+            shutil.rmtree(archive_dir, ignore_errors=True)
+            raise
         result_row = run_result_comment(
             run=index,
             seed=seed,

@@ -20,6 +20,7 @@ from tksim.web.forwarder_algorithm import load_overlay as load_forwarder_overlay
 from tksim.web.settings import apply_system_settings, load_system_settings
 from tksim.world.clock import MSK, ensure_msk
 from tksim.world.engine import WorldEngine
+from tksim.world.movement import is_exact_end
 
 COMPANY_ID = "ТК1"
 
@@ -146,6 +147,8 @@ def _run_until(sim: WorldSim, horizon: datetime, on_day: Callable[[datetime], No
     """Сутки за вызов: лимит шагов одного ``run_until`` не съедает длинный горизонт.
 
     Число суток само по себе прогон не обрывает. Обрыв — часы после шага не сдвинулись.
+    Ровно конец дня не отдаём в ``run_until``: тот переход сразу ставит следующее утро.
+    Часы останавливаются на границе горизонта.
     """
     horizon = ensure_msk(horizon)
     while sim.engine.clock.now < horizon:
@@ -156,9 +159,25 @@ def _run_until(sim: WorldSim, horizon: datetime, on_day: Callable[[datetime], No
         target = horizon if next_morning > horizon else next_morning
         if target <= sim.engine.clock.now:
             target = horizon
-        sim.run_until(target)
-        if ensure_msk(sim.engine.clock.now) <= now:
+        _advance_without_passing(sim, target)
+        landed = ensure_msk(sim.engine.clock.now)
+        if landed > horizon:
+            raise RuntimeError("simulation passed the horizon")
+        if landed <= now:
             raise RuntimeError("simulation did not reach the horizon")
+
+
+def _advance_without_passing(sim: WorldSim, target: datetime) -> None:
+    """Дойти до ``target``. Конец дня не перескакивает на следующее утро."""
+    if is_exact_end(target, sim.engine.scenario.day_end):
+        before = target - timedelta(microseconds=1)
+        if before > sim.engine.clock.now:
+            sim.run_until(before)
+        if sim.engine.clock.now < target:
+            sim.engine.advance_to(target)
+            sim._accrue_fixed_costs()
+        return
+    sim.run_until(target)
 
 
 def _company_money(sim: WorldSim) -> dict[str, dict[str, int]]:
@@ -220,8 +239,9 @@ def _tk1_actions(sim: WorldSim, money: dict[str, int]) -> dict[str, Any]:
         truck = sim.engine.trucks.get(plan.truck_id) or sim.engine.retired_trucks.get(plan.truck_id)
         if truck is None or truck.company_id != COMPANY_ID:
             continue
-        loaded += plan.loaded_km
-        empty += plan.deadhead_km
+        now = ensure_msk(sim.engine.clock.now)
+        loaded += _km_within(sim, plan.load_end, plan.arrive_dest, plan.loaded_km, now)
+        empty += _km_within(sim, plan.depart_at, plan.arrive_pickup, plan.deadhead_km, now)
     deals = []
     for deal in sim.deals.values():
         if deal.carrier_id != COMPANY_ID and getattr(deal, "customer_id", None) != COMPANY_ID:
@@ -265,6 +285,19 @@ def _tk1_actions(sim: WorldSim, money: dict[str, int]) -> dict[str, Any]:
         "messages": messages[-30:],
         "messages_omitted": omitted,
     }
+
+
+def _km_within(sim: WorldSim, start: datetime, end: datetime, total_km: int, now: datetime) -> int:
+    """Километры отрезка плана, которые уже пройдены к ``now``. Хвост после горизонта не входит."""
+    if total_km <= 0 or end <= start or now <= start:
+        return 0
+    if now >= end:
+        return total_km
+    whole = sim._elapsed(start, end)
+    part = sim._elapsed(start, now)
+    if whole <= 0:
+        return 0
+    return int(round(total_km * part / whole))
 
 
 def offer_counterparty(offer: Any) -> str | None:

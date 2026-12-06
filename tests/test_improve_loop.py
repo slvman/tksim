@@ -353,6 +353,43 @@ def test_loop_speed_ignores_saved_dashboard_default(tmp_path: Path) -> None:
     assert json.loads(saved)["speed"]["default_local"] == 60
 
 
+def test_day_end_horizon_does_not_open_the_next_morning(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    start = load_scenario().clock_start
+    horizon = start.replace(hour=18)
+    result = run_loop(
+        home,
+        src,
+        seed=4,
+        horizon=horizon,
+        max_runs=1,
+        loop_id="loop-horizon",
+        runner=MonthRunner(GapRateProvider()),
+        client=Boom(),
+    )
+    manifest = json.loads((result.directory / "archives" / "001" / "manifest.json").read_text(encoding="utf-8"))
+    assert datetime.fromisoformat(manifest["sim_end"]) == horizon
+
+
+def test_failed_filter_removes_the_unredacted_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src, home = _dirs(tmp_path)
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise sqlite3.OperationalError("фильтр")
+
+    monkeypatch.setattr("tksim.improve.loop.restrict_to_company", boom)
+    with pytest.raises(sqlite3.OperationalError):
+        run_loop(
+            home,
+            src,
+            max_runs=1,
+            loop_id="loop-filter",
+            runner=ScriptedRunner([3]),
+            client=Boom(),
+        )
+    assert not (home / "loop-filter" / "archives" / "001").exists()
+
+
 def test_bad_timeout_does_not_start_a_run(tmp_path: Path) -> None:
     src, home = _dirs(tmp_path)
     runner = ScriptedRunner([1])
@@ -624,6 +661,7 @@ class _ClockBox:
 
 class _DayScenario:
     day_start = time(8, 0)
+    day_end = time(18, 0)
 
 
 class _ClockEngine:
@@ -784,8 +822,12 @@ def _view_sim(seen: str, hidden: str) -> Any:
         },
         messages_in=lambda cid: messages.get(cid, []),
     )
+    opened = datetime(2026, 11, 2, 8, 0, tzinfo=MSK)
+    noon = datetime(2026, 11, 2, 12, 0, tzinfo=MSK)
+    later = datetime(2026, 11, 2, 16, 0, tzinfo=MSK)
     engine = SimpleNamespace(
         scenario=_Names(),
+        clock=SimpleNamespace(now=noon),
         trucks={
             "ТК1-1": SimpleNamespace(truck_id="ТК1-1", company_id=COMPANY),
             "ТК2-1": SimpleNamespace(truck_id="ТК2-1", company_id="ТК2"),
@@ -795,9 +837,27 @@ def _view_sim(seen: str, hidden: str) -> Any:
     return SimpleNamespace(
         offers=offers,
         cargos=cargos,
+        _elapsed=lambda start, end: int((end - start).total_seconds()),
         plans={
-            "a": SimpleNamespace(truck_id="ТК1-1", loaded_km=10, deadhead_km=1),
+            "a": SimpleNamespace(
+                truck_id="ТК1-1",
+                loaded_km=10,
+                deadhead_km=1,
+                depart_at=opened,
+                arrive_pickup=opened,
+                load_end=opened,
+                arrive_dest=datetime(2026, 11, 2, 10, 0, tzinfo=MSK),
+            ),
             "b": SimpleNamespace(truck_id="ТК2-1", loaded_km=99, deadhead_km=99),
+            "later": SimpleNamespace(
+                truck_id="ТК1-1",
+                loaded_km=100,
+                deadhead_km=40,
+                depart_at=later,
+                arrive_pickup=later,
+                load_end=later,
+                arrive_dest=datetime(2026, 11, 2, 18, 0, tzinfo=MSK),
+            ),
         },
         deals={"d": SimpleNamespace(carrier_id=COMPANY, customer_id="Эксп1", cargo_id=seen, pair_cargo_id=None)},
         bus=bus,
