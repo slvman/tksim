@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -18,6 +19,7 @@ from tksim.algorithm import PARAM_SPECS
 from tksim.resources import runtime_dir
 from tksim.scenario import Scenario
 from tksim.sim.runner import WorldSim
+from tksim.store.sqlite import migrate_run_columns
 from tksim.web.settings import SystemSettings
 from tksim.world.clock import MSK, ensure_msk
 
@@ -341,17 +343,14 @@ def salvage_live(live: Path, archive: Path) -> str | None:
     snapshot = _read_live(live)
     if snapshot is None:
         return None
-    run_id, seed, sim_start, sim_end, finance_rows, journal = snapshot
+    run_id, seed, sim_start, sim_end, finance_rows, journal, rates = snapshot
     if not long_enough(sim_start, sim_end):
         return None
     if RunArchive(archive).contains(run_id):
         return None
-    settings = _settings_from_disk(seed)
+    settings = _settings_from_disk(seed, rates)
     companies = settings.get("companies")
     finance = _merge_finance(finance_rows, companies if isinstance(companies, list) else [])
-    rates = settings.get("rates")
-    if not isinstance(rates, dict):
-        rates = {"kind": "unknown", "label": "ставки не прочитаны", "captured_on": None}
     saved = RunArchive(archive).put(
         run_id=run_id,
         seed=seed,
@@ -368,9 +367,8 @@ def salvage_live(live: Path, archive: Path) -> str | None:
     return run_id if saved else None
 
 
-def _settings_from_disk(seed: int) -> dict[str, Any]:
-    """Настройки, которые лежат в файлах на момент следующего запуска."""
-    from tksim.rates.snapshot import open_default_provider, rates_status
+def _settings_from_disk(seed: int, rates: dict[str, Any]) -> dict[str, Any]:
+    """Настройки компаний и системы с диска. Источник ставок — из живой базы, не текущий снимок."""
     from tksim.scenario import ScenarioError, load_scenario
     from tksim.web.algorithm import algorithm_path, load_algorithm_overlay
     from tksim.web.company_settings import company_settings_path, load_company_overlay
@@ -386,10 +384,6 @@ def _settings_from_disk(seed: int) -> dict[str, Any]:
         scenario = load_company_overlay(scenario, company_settings_path())
         scenario = load_algorithm_overlay(scenario, algorithm_path())
         scenario = load_overlay(scenario, forwarder_algorithm_path(algorithm_path()))
-        try:
-            rates = rates_status(open_default_provider())
-        except (OSError, ValueError, json.JSONDecodeError):
-            rates = {"kind": "unknown", "label": "ставки не прочитаны", "captured_on": None}
         return settings_document(
             scenario,
             system,
@@ -401,7 +395,7 @@ def _settings_from_disk(seed: int) -> dict[str, Any]:
         return {
             "seed": seed,
             "model_enabled": False,
-            "rates": {"kind": "unknown", "label": "ставки не прочитаны", "captured_on": None},
+            "rates": rates,
             "system": {},
             "companies": [],
             "unavailable": True,
@@ -410,22 +404,28 @@ def _settings_from_disk(seed: int) -> dict[str, Any]:
 
 def _read_live(
     path: Path,
-) -> tuple[str, int, datetime, datetime, dict[str, dict[str, int]], list[dict[str, Any]]] | None:
+) -> tuple[str, int, datetime, datetime, dict[str, dict[str, int]], list[dict[str, Any]], dict[str, Any]] | None:
+    _prepare_live(path)
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
     except sqlite3.Error as exc:
-        _reraise_if_locked(exc)
+        _reraise_if_unreadable(exc)
         return None
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only = ON")
         try:
             row = conn.execute(
-                "SELECT seed, sim_start, sim_now, instance_id FROM run LIMIT 1"
+                """
+                SELECT seed, sim_start, sim_now, instance_id, rates_kind, rates_label, rates_captured_on
+                FROM run LIMIT 1
+                """
             ).fetchone()
         except sqlite3.Error as exc:
-            _reraise_if_locked(exc)
-            return None
+            _reraise_if_unreadable(exc)
+            if "no such table" in str(exc).lower():
+                return None
+            raise
         if row is None or not isinstance(row["instance_id"], str) or not row["instance_id"]:
             return None
         if not isinstance(row["sim_start"], str):
@@ -442,9 +442,50 @@ def _read_live(
         seed = row["seed"]
         if isinstance(seed, bool) or not isinstance(seed, int):
             return None
-        return row["instance_id"], seed, start, end, finance, journal
+        return row["instance_id"], seed, start, end, finance, journal, _stored_rates(row)
     finally:
         conn.close()
+
+
+def _prepare_live(path: Path) -> None:
+    """Прежняя схема получает недостающие поля. Повреждённый или занятый файл не молчит."""
+    try:
+        conn = sqlite3.connect(path, timeout=2.0)
+    except sqlite3.Error as exc:
+        _reraise_if_unreadable(exc)
+        return
+    try:
+        conn.row_factory = sqlite3.Row
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "run" not in names:
+            return
+        migrate_run_columns(conn)
+        missing = conn.execute(
+            "SELECT id FROM run WHERE instance_id IS NULL OR instance_id = ''"
+        ).fetchall()
+        for row in missing:
+            conn.execute(
+                "UPDATE run SET instance_id = ? WHERE id = ?",
+                (uuid.uuid4().hex, row["id"]),
+            )
+        if missing:
+            conn.commit()
+    except sqlite3.Error as exc:
+        _reraise_if_unreadable(exc)
+        raise
+    finally:
+        conn.close()
+
+
+def _stored_rates(row: sqlite3.Row) -> dict[str, Any]:
+    kind = row["rates_kind"] if isinstance(row["rates_kind"], str) and row["rates_kind"] else "unknown"
+    label = (
+        row["rates_label"]
+        if isinstance(row["rates_label"], str) and row["rates_label"]
+        else "ставки прогона не записаны"
+    )
+    captured = row["rates_captured_on"] if isinstance(row["rates_captured_on"], str) else None
+    return {"kind": kind, "label": label, "captured_on": captured}
 
 
 def _latest_stamp(conn: sqlite3.Connection) -> str | None:
@@ -676,9 +717,10 @@ def _same(left: Any, right: Any) -> bool:
     return False
 
 
-def _reraise_if_locked(exc: sqlite3.Error) -> None:
-    """Занятую базу нельзя считать пустой: иначе запуск сотрёт ещё не сохранённый прогон."""
-    if "locked" in str(exc).lower():
+def _reraise_if_unreadable(exc: sqlite3.Error) -> None:
+    """Занятый или повреждённый файл нельзя считать пустым прогоном: запуск его сотрёт."""
+    text = str(exc).lower()
+    if any(phrase in text for phrase in ("locked", "not a database", "malformed", "disk i/o", "unable to open")):
         raise exc
 
 

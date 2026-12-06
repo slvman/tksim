@@ -47,6 +47,9 @@ def test_archive_is_not_the_live_database(tmp_path: Path) -> None:
     session = app.state.session
     try:
         assert session.archive_path.resolve() != session.db_path.resolve()
+        stored = session.engine.store.run(session.engine.run_id)
+        assert stored["rates_kind"] in {"demo", "average_prices", "gap"}
+        assert stored["rates_label"]
     finally:
         session.close()
 
@@ -188,6 +191,88 @@ def test_salvage_settings_paths_stay_inside_the_test_directory(tmp_path: Path) -
     assert system_settings_path() == tmp_path / "system_settings.json"
     assert company_settings_path() == tmp_path / "company_settings.json"
     assert algorithm_path() == tmp_path / "carrier_algorithms.json"
+
+
+def test_salvage_keeps_the_rates_written_at_start(tmp_path: Path, monkeypatch) -> None:
+    live = tmp_path / "live.sqlite"
+    engine = WorldEngine(load_scenario(), seed=4, db_path=live)
+    engine.store.note_rates(
+        engine.run_id,
+        kind="average_prices",
+        label="снимок ATI 1999-01-01",
+        captured_on="1999-01-01",
+    )
+    engine.clock.jump_to(TWO_WEEKS)
+    engine.close()
+
+    def current_snapshot() -> None:
+        raise AssertionError("восстановление не должно открывать текущий снимок ставок")
+
+    monkeypatch.setattr("tksim.rates.snapshot.open_default_provider", current_snapshot)
+    saved_id = salvage_live(live, tmp_path / "saved_runs.sqlite")
+    assert saved_id
+    detail = RunArchive(tmp_path / "saved_runs.sqlite").get(saved_id)
+    assert detail is not None
+    assert detail["rates_label"] == "снимок ATI 1999-01-01"
+    assert detail["rates_captured_on"] == "1999-01-01"
+    assert detail["settings"]["rates"]["label"] == "снимок ATI 1999-01-01"
+
+
+def test_old_schema_is_migrated_and_not_discarded(tmp_path: Path) -> None:
+    live = tmp_path / "old.sqlite"
+    conn = sqlite3.connect(live)
+    conn.execute(
+        """
+        CREATE TABLE run (
+            id TEXT PRIMARY KEY,
+            seed INTEGER NOT NULL,
+            scenario_hash TEXT NOT NULL,
+            sim_start TEXT NOT NULL,
+            accel INTEGER NOT NULL,
+            bus_mode TEXT NOT NULL,
+            state TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO run (id, seed, scenario_hash, sim_start, accel, bus_mode, state) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("run-4", 4, "old", START.isoformat(), 60, "local", "running"),
+    )
+    conn.execute(
+        """
+        CREATE TABLE event (
+            run_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            sim_at TEXT NOT NULL,
+            type TEXT NOT NULL,
+            refs_json TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY (run_id, seq)
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO event (run_id, seq, sim_at, type, refs_json, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+        ("run-4", 1, TWO_WEEKS.isoformat(), "run_started", "{}", "{}"),
+    )
+    conn.commit()
+    conn.close()
+    saved_id = salvage_live(live, tmp_path / "saved_runs.sqlite")
+    assert saved_id
+    assert live.is_file()
+    detail = RunArchive(tmp_path / "saved_runs.sqlite").get(saved_id)
+    assert detail is not None
+    assert detail["elapsed_seconds"] == 14 * 24 * 3600
+    assert detail["rates_label"] == "ставки прогона не записаны"
+
+
+def test_corrupt_live_database_is_not_deleted(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    live = tmp_path / "tksim-4.sqlite"
+    live.write_bytes(b"this is not sqlite")
+    with pytest.raises(sqlite3.DatabaseError):
+        dashboard_db(4)
+    assert live.read_bytes() == b"this is not sqlite"
 
 
 def test_failed_archive_keeps_the_live_database(tmp_path: Path, monkeypatch) -> None:

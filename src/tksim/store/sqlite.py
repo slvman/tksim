@@ -24,7 +24,11 @@ CREATE TABLE IF NOT EXISTS run (
     -- Часы симуляции на последнем flush: по ним следующий запуск меряет длительность оборванного прогона.
     sim_now TEXT,
     -- Идентификатор экземпляра прогона. У одного seed run.id один и тот же, архив различает прогоны по этому полю.
-    instance_id TEXT
+    instance_id TEXT,
+    -- Снимок ставок, с которым прогон открылся. Восстановление не подменяет его более поздним файлом.
+    rates_kind TEXT,
+    rates_label TEXT,
+    rates_captured_on TEXT
 );
 
 CREATE TABLE IF NOT EXISTS event (
@@ -112,12 +116,15 @@ class Store:
         self._migrate_run()
 
     def _migrate_run(self) -> None:
-        """База прежней схемы получает часы и идентификатор экземпляра. Повтор ничего не меняет."""
-        have = {row[1] for row in self.conn.execute("PRAGMA table_info(run)")}
-        if "sim_now" not in have:
-            self.conn.execute("ALTER TABLE run ADD COLUMN sim_now TEXT")
-        if "instance_id" not in have:
-            self.conn.execute("ALTER TABLE run ADD COLUMN instance_id TEXT")
+        """База прежней схемы получает часы, экземпляр и источник ставок. Повтор ничего не меняет."""
+        migrate_run_columns(self.conn)
+
+    def note_rates(self, run_id: str, *, kind: str, label: str, captured_on: str | None) -> None:
+        """Запомнить источник ставок, открытый при старте этого прогона."""
+        self.conn.execute(
+            "UPDATE run SET rates_kind = ?, rates_label = ?, rates_captured_on = ? WHERE id = ?",
+            (kind, label, captured_on, run_id),
+        )
         self.conn.commit()
 
     def flush(self) -> None:
@@ -375,6 +382,17 @@ class Store:
         if row is None:
             raise KeyError(run_id)
         return row
+
+
+def migrate_run_columns(conn: sqlite3.Connection) -> None:
+    """Добавить поля прогона, которых не было в прежней схеме. Повтор ничего не меняет."""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(run)")}
+    if not have:
+        return
+    for column in ("sim_now", "instance_id", "rates_kind", "rates_label", "rates_captured_on"):
+        if column not in have:
+            conn.execute(f"ALTER TABLE run ADD COLUMN {column} TEXT")
+    conn.commit()
 
 
 def _dump(moment: datetime) -> str:

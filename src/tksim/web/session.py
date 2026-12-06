@@ -179,6 +179,14 @@ class LiveSession:
         self.pulse.day_end = scenario.day_end
         self.engine = WorldEngine(scenario, seed=self.seed, db_path=self.db_path, bus_mode="local")
         provider = open_default_provider()
+        rates = rates_status(provider)
+        captured = rates.get("captured_on")
+        self.engine.store.note_rates(
+            self.engine.run_id,
+            kind=str(rates.get("kind") or ""),
+            label=str(rates.get("label") or ""),
+            captured_on=captured if isinstance(captured, str) else None,
+        )
         self.sim = WorldSim(
             self.engine,
             provider,
