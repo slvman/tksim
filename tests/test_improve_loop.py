@@ -1,0 +1,439 @@
+"""Цикл улучшения ТК1: архив, комментарии, стоп после трёх прогонов без роста.
+
+Месяц симуляции здесь не крутится: прогоны подменены. Короткий живой прогон проверяет,
+что месяцный исполнитель пишет свою базу и не включает дневного агента.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tksim.agents.daily import DailyAgentError, company_numbers, format_param
+from tksim.algorithm import default_document, parse_algorithm
+from tksim.archive import (
+    ARCHIVE_FORMAT,
+    RESTART_MIN_DAYS,
+    append_archive_comment,
+    calendar_span_days,
+    restart_worth_saving,
+    save_archive,
+)
+from tksim.improve.__main__ import run as run_cli
+from tksim.improve.client import API_URL, DEFAULT_MODEL, GrokClient
+from tksim.improve.loop import run_loop
+from tksim.improve.sim import MonthRunner, RunRequest, RunResult, add_months, scenario_with_settings
+from tksim.rates.provider import GapRateProvider
+from tksim.scenario import load_scenario
+from tksim.store.sqlite import Store
+from tksim.web.algorithm import load_store, revision
+from tksim.world.clock import MSK
+
+COMPANY = "ТК1"
+
+
+def test_scenario_month_is_longer_than_two_weeks() -> None:
+    start = load_scenario().clock_start
+    assert start == datetime(2026, 11, 2, 8, 0, tzinfo=MSK)
+    end = add_months(start, 1)
+    assert end == datetime(2026, 12, 2, 8, 0, tzinfo=MSK)
+    assert calendar_span_days(start, end) >= RESTART_MIN_DAYS
+    assert restart_worth_saving(start, end)
+    assert not restart_worth_saving(start, start + timedelta(days=13))
+    assert restart_worth_saving(start, start + timedelta(days=14))
+    assert add_months(datetime(2026, 1, 31, 8, 0, tzinfo=MSK), 1) == datetime(2026, 2, 28, 8, 0, tzinfo=MSK)
+
+
+def test_save_archive_copies_log_and_settings(tmp_path: Path) -> None:
+    start = datetime(2026, 11, 2, 8, 0, tzinfo=MSK)
+    end = start + timedelta(days=14)
+    db = tmp_path / "work.sqlite"
+    store = Store(db)
+    store.create_run(
+        run_id="run-restart",
+        seed=4,
+        scenario_hash="abc",
+        sim_start=start,
+        accel=60,
+        bus_mode="local",
+    )
+    store.append_event("run-restart", 1, start, "note", {"company_id": COMPANY}, {"ok": True})
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "company_settings.json").write_text("{}\n", encoding="utf-8")
+    dest = tmp_path / "saved"
+    save_archive(
+        dest,
+        archive_id="saved-1",
+        reason="restart",
+        seed=4,
+        sim_start=start,
+        sim_end=end,
+        scenario_hash="abc",
+        rates_label="тест",
+        store=store,
+        settings_dir=settings,
+        companies={COMPANY: {"revenue_rub": 3, "cost_rub": 1, "profit_rub": 2}},
+        comments=[{"kind": "run_result", "text": "итог"}],
+    )
+    store.close()
+    manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["format"] == ARCHIVE_FORMAT
+    assert manifest["reason"] == "restart"
+    assert manifest["duration_days"] == 14
+    assert manifest["settings"] == ["company_settings.json"]
+    assert manifest["log"] == "log.sqlite"
+    assert manifest["companies"][COMPANY]["profit_rub"] == 2
+    assert (dest / "company_settings.json").read_text(encoding="utf-8") == "{}\n"
+    assert db.is_file()
+    with sqlite3.connect(dest / "log.sqlite") as conn:
+        row = conn.execute("SELECT type, payload_json FROM event").fetchone()
+    assert row is not None
+    assert row[0] == "note"
+    append_archive_comment(dest, {"kind": "stop", "text": "стоп"})
+    updated = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+    assert [item["kind"] for item in updated["comments"]] == ["run_result", "stop"]
+    assert json.loads((dest / "comments.json").read_text(encoding="utf-8")) == updated["comments"]
+
+
+def test_loop_stops_after_three_runs_without_growth(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    marker = src / "marker.txt"
+    marker.write_text("не трогать", encoding="utf-8")
+    (src / "company_settings.json").write_text("{}\n", encoding="utf-8")
+    original = (src / "company_settings.json").read_bytes()
+    document = default_document()
+    (src / "carrier_algorithms.json").write_text(
+        json.dumps({"default": document, "companies": {}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    default_revision = revision(parse_algorithm(document))
+    runner = ScriptedRunner([10, 20, 15, 15, 14])
+    client = ScriptedClient([_answer(concession_step=1.0)] * 4)
+    result = run_loop(
+        home,
+        src,
+        seed=4,
+        patience=3,
+        loop_id="loop-test",
+        runner=runner,
+        client=client,
+    )
+    assert result.status == "patience"
+    assert result.runs == 5
+    assert result.streak == 3
+    assert result.best_run == 2
+    assert result.best_profit_rub == 20
+    assert runner.seeds == [4, 4, 4, 4, 4]
+    assert runner.concession == [0.0, 1.0, 1.0, 1.0, 1.0]
+    assert len(client.prompts) == 4
+    kinds = [item["kind"] for item in result.comments]
+    assert kinds.count("run_result") == 5
+    assert kinds.count("change_effect") == 4
+    assert kinds.count("settings_change") == 4
+    assert kinds[-1] == "stop"
+    assert "не вырос" in result.comments[-1]["text"]
+    grown = next(item for item in result.comments if item["kind"] == "change_effect" and item["run"] == 2)
+    assert grown["improved"] is True
+    assert "вырос" in grown["text"]
+    flat = next(item for item in result.comments if item["kind"] == "change_effect" and item["run"] == 4)
+    assert flat["improved"] is False
+    assert flat["streak"] == 2
+    journal = [json.loads(line) for line in (result.directory / "comments.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [item["kind"] for item in journal] == kinds
+    first = json.loads((result.directory / "archives" / "001" / "manifest.json").read_text(encoding="utf-8"))
+    assert first["format"] == ARCHIVE_FORMAT
+    assert first["reason"] == "improve"
+    assert first["duration_days"] >= RESTART_MIN_DAYS
+    assert first["seed"] == 4
+    assert [item["kind"] for item in first["comments"]] == ["run_result", "settings_change"]
+    last = json.loads((result.directory / "archives" / "005" / "manifest.json").read_text(encoding="utf-8"))
+    assert [item["kind"] for item in last["comments"]] == ["run_result", "change_effect", "stop"]
+    with sqlite3.connect(result.directory / "archives" / "001" / "log.sqlite") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM event").fetchone()[0] == 1
+    note = json.loads((result.directory / "best" / "note.json").read_text(encoding="utf-8"))
+    assert note == {"run": 2, "profit_rub": 20, "company_id": COMPANY}
+    assert load_store(result.directory / "best" / "carrier_algorithms.json").companies[COMPANY].params.concession_step == 1.0
+    stored = load_store(result.directory / "settings" / "carrier_algorithms.json")
+    assert stored.default is not None
+    assert revision(stored.default) == default_revision
+    assert stored.companies[COMPANY].params.concession_step == 1.0
+    assert marker.read_text(encoding="utf-8") == "не трогать"
+    assert (src / "company_settings.json").read_bytes() == original
+    live = Path(tempfile.gettempdir()) / "tksim-4.sqlite"
+    assert all(path.resolve() != live.resolve() for path in result.directory.rglob("*.sqlite"))
+    reloaded = scenario_with_settings(result.directory / "settings")
+    assert reloaded.find_company(COMPANY).cost_rub_per_km == load_scenario().find_company(COMPANY).cost_rub_per_km
+
+
+def test_growth_resets_the_streak(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    runner = ScriptedRunner([10, 8, 9])
+    client = ScriptedClient([_answer(concession_step=1.0)] * 3)
+    result = run_loop(
+        home,
+        src,
+        patience=3,
+        max_runs=3,
+        loop_id="loop-reset",
+        runner=runner,
+        client=client,
+    )
+    assert result.status == "max_runs"
+    assert result.streak == 0
+    assert result.best_run == 1
+    assert len(client.prompts) == 2
+    effects = [item for item in result.comments if item["kind"] == "change_effect"]
+    assert [item["improved"] for item in effects] == [False, True]
+    assert effects[1]["streak"] == 0
+
+
+def test_model_failure_does_not_invent_settings(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    before = load_scenario().find_company(COMPANY).cost_rub_per_km
+    runner = ScriptedRunner([5, 999])
+    client = Boom()
+    result = run_loop(home, src, patience=3, loop_id="loop-fail", runner=runner, client=client)
+    assert result.status == "model"
+    assert result.runs == 1
+    assert runner.profits == [999]
+    assert client.called is True
+    assert not (result.directory / "settings" / "carrier_algorithms.json").exists()
+    assert scenario_with_settings(result.directory / "settings").find_company(COMPANY).cost_rub_per_km == before
+    refused = [item for item in result.comments if item["kind"] == "settings_change"]
+    assert refused[0]["applied"] is False
+    assert result.comments[-1]["kind"] == "stop"
+    assert "не менялись" in result.comments[-1]["text"]
+
+
+def test_cost_field_in_the_answer_is_rejected(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    before = load_scenario().find_company(COMPANY).cost_rub_per_km
+    payload = json.loads(_answer())
+    payload["cost_rub_per_km"] = 1
+    runner = ScriptedRunner([5])
+    result = run_loop(
+        home,
+        src,
+        loop_id="loop-cost",
+        runner=runner,
+        client=ScriptedClient([json.dumps(payload)]),
+    )
+    assert result.status == "model"
+    assert result.runs == 1
+    assert scenario_with_settings(result.directory / "settings").find_company(COMPANY).cost_rub_per_km == before
+    assert not (result.directory / "settings" / "carrier_algorithms.json").exists()
+
+
+def test_prompt_shows_tk1_only_and_forbids_invented_rates(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    company = load_scenario().find_company(COMPANY)
+    client = ScriptedClient([_answer(concession_step=1.0)])
+    result = run_loop(
+        home,
+        src,
+        max_runs=2,
+        loop_id="loop-prompt",
+        runner=ScriptedRunner([123_456, 1]),
+        client=client,
+    )
+    assert result.runs == 2
+    assert len(client.prompts) == 1
+    prompt = client.prompts[0]
+    assert "123456" in prompt
+    assert "₽/км не выдумываются" in prompt
+    assert format_param(company.cost_rub_per_km or 0) in prompt
+    assert "ТК2" not in prompt
+    assert "ТК3" not in prompt
+    required = client.formats[0]["json_schema"]["schema"]["required"]
+    assert "cost_rub_per_km" not in required
+    assert "empty_cost_rub_per_km" not in required
+    assert "reasoning" in required
+
+
+def test_runner_refuses_the_live_dashboard_database(tmp_path: Path) -> None:
+    request = RunRequest(
+        seed=4,
+        settings_dir=tmp_path,
+        log_path=Path(tempfile.gettempdir()) / "tksim-4.sqlite",
+        horizon=load_scenario().clock_start,
+        run_id="nope",
+    )
+    with pytest.raises(RuntimeError, match="живого"):
+        MonthRunner(GapRateProvider()).run(request)
+
+
+def test_short_run_archives_without_the_daily_agent(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    start = load_scenario().clock_start
+    # Через ночь: прогон режется по суткам и всё равно доходит до горизонта.
+    horizon = start + timedelta(hours=25)
+    client = Boom()
+    result = run_loop(
+        home,
+        src,
+        seed=4,
+        horizon=horizon,
+        max_runs=1,
+        loop_id="loop-short",
+        runner=MonthRunner(GapRateProvider()),
+        client=client,
+    )
+    assert result.status == "max_runs"
+    assert result.runs == 1
+    assert client.called is False
+    manifest = json.loads((result.directory / "archives" / "001" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["format"] == ARCHIVE_FORMAT
+    assert manifest["duration_days"] == 1
+    assert manifest["duration_days"] < RESTART_MIN_DAYS
+    assert datetime.fromisoformat(manifest["sim_end"]) == horizon
+    assert manifest["companies"][COMPANY]["profit_rub"] == result.best_profit_rub
+    with sqlite3.connect(result.directory / "archives" / "001" / "log.sqlite") as conn:
+        kinds = [row[0] for row in conn.execute("SELECT type FROM event")]
+    assert "daily_parameters" not in kinds
+    assert (result.directory / "comments.jsonl").is_file()
+
+
+def test_cli_exit_codes(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    other = tmp_path / "home-fail"
+    other.mkdir()
+    assert (
+        run_cli(
+            ["--home", str(home), "--settings", str(src), "--max-runs", "1", "--seed", "7"],
+            runner=ScriptedRunner([4]),
+            client=Boom(),
+        )
+        == 0
+    )
+    assert (
+        run_cli(
+            ["--home", str(other), "--settings", str(src), "--patience", "3"],
+            runner=ScriptedRunner([4]),
+            client=Boom(),
+        )
+        == 2
+    )
+
+
+def test_grok_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    with pytest.raises(DailyAgentError, match="нет ключа"):
+        GrokClient().complete("привет", {"type": "json_schema"})
+
+    monkeypatch.setenv("XAI_API_KEY", "secret-token-value")
+    seen: dict[str, Any] = {}
+
+    def fail(request: urllib.request.Request, timeout: float = 0, context: object = None) -> object:
+        del timeout, context
+        seen["url"] = request.full_url
+        body = request.data
+        assert isinstance(body, bytes)
+        seen["body"] = json.loads(body.decode("utf-8"))
+        raise urllib.error.URLError("нет сети")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    with pytest.raises(DailyAgentError, match="ошибка API") as caught:
+        GrokClient().complete("привет", {"type": "json_schema", "json_schema": {}})
+    assert "secret-token-value" not in str(caught.value)
+    assert seen["url"] == API_URL
+    assert seen["body"]["model"] == DEFAULT_MODEL
+    assert "stream" not in seen["body"]
+    assert seen["body"]["messages"][0]["content"].startswith("Отвечай только JSON")
+
+
+class ScriptedRunner:
+    def __init__(self, profits: list[int]) -> None:
+        self.profits = list(profits)
+        self.seeds: list[int] = []
+        self.concession: list[float] = []
+
+    def run(self, request: RunRequest) -> tuple[RunResult, Store]:
+        live = Path(tempfile.gettempdir()) / f"tksim-{request.seed}.sqlite"
+        if request.log_path.resolve() == live.resolve():
+            raise AssertionError("прогон открыл базу дашборда")
+        scenario = scenario_with_settings(request.settings_dir)
+        self.seeds.append(request.seed)
+        self.concession.append(float(scenario.find_company(COMPANY).flow.params.concession_step))
+        profit = self.profits.pop(0)
+        store = Store(request.log_path)
+        store.create_run(
+            run_id=request.run_id,
+            seed=request.seed,
+            scenario_hash=scenario.scenario_hash,
+            sim_start=scenario.clock_start,
+            accel=60,
+            bus_mode="local",
+        )
+        store.append_event(request.run_id, 1, scenario.clock_start, "scripted", {}, {"profit_rub": profit})
+        companies = {
+            company.company_id: {"revenue_rub": 0, "cost_rub": 0, "profit_rub": 0} for company in scenario.companies
+        }
+        companies[COMPANY] = {"revenue_rub": profit, "cost_rub": 0, "profit_rub": profit}
+        return (
+            RunResult(
+                sim_start=scenario.clock_start,
+                sim_end=request.horizon,
+                scenario_hash=scenario.scenario_hash,
+                rates_label="тест",
+                companies=companies,
+                actions={
+                    "profit_rub": profit,
+                    "deals": 2,
+                    "loaded_km": 100,
+                    "empty_km": 5,
+                    "offer_states": {"declined": 1},
+                    "messages": [{"text": "Отказ: низкая ставка."}],
+                },
+            ),
+            store,
+        )
+
+
+class ScriptedClient:
+    def __init__(self, texts: list[str]) -> None:
+        self.texts = list(texts)
+        self.prompts: list[str] = []
+        self.formats: list[dict[str, Any]] = []
+
+    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
+        self.prompts.append(prompt)
+        self.formats.append({} if response_format is None else response_format)
+        if not self.texts:
+            raise AssertionError("лишний вызов модели")
+        return self.texts.pop(0)
+
+
+class Boom:
+    def __init__(self) -> None:
+        self.called = False
+
+    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
+        del prompt, response_format
+        self.called = True
+        raise DailyAgentError("нет ключа XAI_API_KEY")
+
+
+def _answer(**overrides: float) -> str:
+    payload: dict[str, Any] = {}
+    for number in company_numbers(load_scenario().find_company(COMPANY)):
+        value = overrides.get(number.key, number.value)
+        payload[number.key] = int(value) if number.integer else value
+    payload["reasoning"] = "Тестовая правка шага уступки."
+    return json.dumps(payload)
+
+
+def _dirs(tmp_path: Path) -> tuple[Path, Path]:
+    src = tmp_path / "settings"
+    home = tmp_path / "home"
+    src.mkdir()
+    home.mkdir()
+    return src, home

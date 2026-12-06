@@ -21,6 +21,7 @@ _TEST_DEADLINE_S = 480
 def isolated_user_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Тесты не читают и не переписывают локальные оверлеи пользователя и не вызывают платную модель."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
     monkeypatch.delenv("TKSIM_HOME", raising=False)
     monkeypatch.setattr("tksim.web.session.system_settings_path", lambda: tmp_path / "system_settings.json")
     monkeypatch.setattr("tksim.web.session.default_company_settings_path", lambda: tmp_path / "company_settings.json")
