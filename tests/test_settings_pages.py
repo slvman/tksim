@@ -176,6 +176,7 @@ _HOME_NAV = [
     ("Модель", "/model"),
     ("Настройки", "/settings"),
     ("Компании", "/settings/companies"),
+    ("Прогоны", "/runs"),
 ]
 
 
@@ -208,6 +209,7 @@ def test_site_header_matches_home(tmp_path: Path) -> None:
             "/company/ТК1/settings": "/settings/companies",
             "/company/Эксп1/settings": "/settings/companies",
             "/company/ТК1/algorithm": "/algorithm",
+            "/runs": "/runs",
         }
         for path, current_href in pages.items():
             links = _top_nav(client.get(path).text)

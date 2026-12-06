@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tksim · прогоны</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/app.css?v=553a">
+  <link rel="stylesheet" href="/static/runs.css?v=1">
+</head>
+<body class="runs-page">
+  <header class="top">
+    <a class="brand" href="/">tksim</a>
+    <a class="nav-link" href="/margin">Маржа</a>
+    <a class="nav-link" href="/algorithm">Алгоритм ТК</a>
+    <a class="nav-link" href="/algorithm/forwarder">Алгоритм Эксп</a>
+    <a class="nav-link" href="/model">Модель</a>
+    <a class="nav-link" href="/settings">Настройки</a>
+    <a class="nav-link" href="/settings/companies">Компании</a>
+    <a class="nav-link" href="/runs" aria-current="page">Прогоны</a>
+  </header>
+  <main class="runs-main">
+    <header class="runs-head">
+      <h1>Сохранённые прогоны</h1>
+      <p class="runs-lead">Сброс и остановка дашборда сохраняют прогон, если по часам симуляции прошло не меньше 14 суток. Более короткий прогон не пишется. Часы — от старта сценария, не настенное время. Архив лежит отдельно от живой базы.</p>
+    </header>
+    <p id="runs-empty" class="runs-empty" hidden>Пока пусто. Прогон короче двух недель при сбросе не сохраняется.</p>
+    <p id="runs-error" class="runs-error" hidden></p>
+    <div class="runs-scroll" id="runs-scroll" hidden>
+      <table class="runs-table" id="runs-table">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="runs-actions" id="runs-actions" hidden>
+      <button type="button" id="compare" disabled>Сравнить</button>
+      <span id="compare-hint">Отметьте два прогона или больше.</span>
+    </div>
+    <section id="compare-box" hidden>
+      <h2>Сравнение</h2>
+      <div class="runs-scroll">
+        <table class="runs-table" id="compare-finance">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3>Чем отличаются настройки</h3>
+      <div id="compare-diffs"></div>
+    </section>
+    <section id="run-detail" hidden>
+      <h2 id="detail-title"></h2>
+      <p id="detail-note" class="runs-note"></p>
+      <h3>Настройки компаний</h3>
+      <div class="runs-scroll">
+        <table class="runs-table" id="detail-settings">
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3>Журнал</h3>
+      <ul id="detail-journal" class="runs-journal"></ul>
+    </section>
+  </main>
+  <script src="/static/format.js?v=review1"></script>
+  <script src="/static/runs.js?v=1"></script>
+</body>
+</html>

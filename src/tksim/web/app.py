@@ -12,10 +12,10 @@ import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -51,6 +51,7 @@ def create_app(
     settings_path: Path | None = None,
     company_settings_path: Path | None = None,
     algorithm_path: Path | None = None,
+    archive_path: Path | None = None,
 ) -> FastAPI:
     path = db_path or Path(tempfile.gettempdir()) / "tksim-live.sqlite"
     session = LiveSession(
@@ -59,6 +60,7 @@ def create_app(
         settings_path=settings_path,
         company_settings_path=company_settings_path,
         algorithm_path=algorithm_path,
+        archive_path=archive_path,
     )
 
     @asynccontextmanager
@@ -89,6 +91,7 @@ def create_app(
             or path.startswith("/settings")
             or path == "/margin"
             or path == "/model"
+            or path == "/runs"
             or path.startswith("/algorithm")
         ):
             response.headers["Cache-Control"] = "no-cache"
@@ -115,6 +118,10 @@ def create_app(
     @app.get("/model")
     def model_page() -> FileResponse:
         return FileResponse(STATIC / "model.html")
+
+    @app.get("/runs")
+    def runs_page() -> FileResponse:
+        return FileResponse(STATIC / "runs.html")
 
     @app.get("/algorithm")
     def algorithm_index() -> RedirectResponse:
@@ -425,6 +432,27 @@ def create_app(
             traceback.print_exc()
             payload = session.fail(exc)
         session.publish(payload)
+        return payload
+
+    @app.get("/api/runs")
+    def saved_runs() -> list[dict[str, Any]]:
+        return session.saved_runs()
+
+    @app.get("/api/runs/compare")
+    def compare_runs(id: Annotated[list[str], Query()]) -> dict[str, Any]:
+        chosen = [item for item in id if item]
+        if len(chosen) < 2:
+            raise HTTPException(status_code=422, detail="Нужны хотя бы два прогона")
+        try:
+            return session.compare_saved(chosen)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Прогон не найден") from exc
+
+    @app.get("/api/runs/{run_id}")
+    def saved_run(run_id: str) -> dict[str, Any]:
+        payload = session.saved_run(run_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Прогон не найден")
         return payload
 
     @app.post("/api/sim/reset")
