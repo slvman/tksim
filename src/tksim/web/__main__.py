@@ -9,6 +9,7 @@ from pathlib import Path
 import uvicorn
 
 from tksim.web.app import create_app
+from tksim.web.archive import refuse_same_file, salvage_live, saved_runs_path
 
 
 def dashboard_db(seed: int) -> Path:
@@ -16,8 +17,14 @@ def dashboard_db(seed: int) -> Path:
 
     Идентификатор прогона зависит от зерна, поэтому второй `tksim` в тот же
     файл упирался в уже существующую строку. Новый процесс начинает с пустой базы.
+    Прогон от двух недель перед удалением дописывается в ``saved_runs.sqlite`` —
+    этот файл лежит рядом с настройками и здесь не удаляется. Не удалось прочитать
+    живую базу или записать архив — файл остаётся, запуск останавливается.
     """
     path = Path(tempfile.gettempdir()) / f"tksim-{seed}.sqlite"
+    archive = saved_runs_path()
+    refuse_same_file(archive, path)
+    salvage_live(path, archive)
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
     return path

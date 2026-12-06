@@ -1,0 +1,154 @@
+/* Список и сравнение сохранённых прогонов. Цвета и шапка — из app.css. */
+
+body.runs-page {
+  height: auto;
+  min-height: 100%;
+  overflow: auto;
+}
+
+.runs-main {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px 16px 48px;
+}
+
+.runs-head h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.runs-lead,
+.runs-note,
+.runs-empty {
+  margin: 0 0 16px;
+  max-width: 72em;
+  color: var(--muted);
+}
+
+.runs-error {
+  color: var(--loss);
+}
+
+.runs-scroll {
+  overflow: auto;
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.runs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-table th,
+.runs-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.runs-table th:first-child,
+.runs-table td:first-child,
+.runs-table .is-text {
+  text-align: left;
+}
+
+.runs-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.runs-table tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.runs-table .loss { color: var(--loss); }
+.runs-table .gain { color: var(--good); }
+
+.runs-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 20px;
+}
+
+#compare:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#compare-hint { color: var(--muted); }
+
+.runs-main h2,
+.runs-main h3 {
+  margin: 18px 0 8px;
+  font-size: 16px;
+}
+
+.run-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  text-align: left;
+  white-space: normal;
+}
+
+.run-link:hover { color: var(--link-hover); }
+
+.run-meta {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: baseline;
+}
+
+.runs-diffs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.runs-diffs li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.runs-diffs b { font-weight: 650; }
+
+.runs-journal {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 90em;
+}
+
+.runs-journal li {
+  display: grid;
+  grid-template-columns: 8.5em minmax(0, 1fr);
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.runs-journal time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

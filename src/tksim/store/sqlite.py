@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +20,15 @@ CREATE TABLE IF NOT EXISTS run (
     sim_start TEXT NOT NULL,
     accel INTEGER NOT NULL,
     bus_mode TEXT NOT NULL,
-    state TEXT NOT NULL
+    state TEXT NOT NULL,
+    -- Часы симуляции на последнем flush: по ним следующий запуск меряет длительность оборванного прогона.
+    sim_now TEXT,
+    -- Идентификатор экземпляра прогона. У одного seed run.id один и тот же, архив различает прогоны по этому полю.
+    instance_id TEXT,
+    -- Снимок ставок, с которым прогон открылся. Восстановление не подменяет его более поздним файлом.
+    rates_kind TEXT,
+    rates_label TEXT,
+    rates_captured_on TEXT
 );
 
 CREATE TABLE IF NOT EXISTS event (
@@ -104,6 +113,19 @@ class Store:
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA synchronous = NORMAL")
         self.conn.executescript(SCHEMA)
+        self._migrate_run()
+
+    def _migrate_run(self) -> None:
+        """База прежней схемы получает часы, экземпляр и источник ставок. Повтор ничего не меняет."""
+        migrate_run_columns(self.conn)
+
+    def note_rates(self, run_id: str, *, kind: str, label: str, captured_on: str | None) -> None:
+        """Запомнить источник ставок, открытый при старте этого прогона."""
+        self.conn.execute(
+            "UPDATE run SET rates_kind = ?, rates_label = ?, rates_captured_on = ? WHERE id = ?",
+            (kind, label, captured_on, run_id),
+        )
+        self.conn.commit()
 
     def flush(self) -> None:
         """Записи event/truck/binding/ledger копятся в одной транзакции до этого вызова."""
@@ -122,15 +144,26 @@ class Store:
         sim_start: datetime,
         accel: int,
         bus_mode: str,
-    ) -> None:
+    ) -> str:
+        token = uuid.uuid4().hex
+        stamped = _dump(sim_start)
         self.conn.execute(
             """
-            INSERT INTO run (id, seed, scenario_hash, sim_start, accel, bus_mode, state)
-            VALUES (?, ?, ?, ?, ?, ?, 'running')
+            INSERT INTO run (
+                id, seed, scenario_hash, sim_start, accel, bus_mode, state, sim_now, instance_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)
             """,
-            (run_id, seed, scenario_hash, _dump(sim_start), accel, bus_mode),
+            (run_id, seed, scenario_hash, stamped, accel, bus_mode, stamped, token),
         )
         self.conn.commit()
+        return token
+
+    def note_sim_now(self, run_id: str, sim_now: datetime) -> None:
+        """Запомнить часы симуляции. Коммит — у ``flush``: вместе с событиями этого шага."""
+        self.conn.execute(
+            "UPDATE run SET sim_now = ? WHERE id = ?",
+            (_dump(sim_now), run_id),
+        )
 
     def update_run(self, run_id: str, *, accel: int, state: str) -> None:
         self.conn.execute(
@@ -349,6 +382,17 @@ class Store:
         if row is None:
             raise KeyError(run_id)
         return row
+
+
+def migrate_run_columns(conn: sqlite3.Connection) -> None:
+    """Добавить поля прогона, которых не было в прежней схеме. Повтор ничего не меняет."""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(run)")}
+    if not have:
+        return
+    for column in ("sim_now", "instance_id", "rates_kind", "rates_label", "rates_captured_on"):
+        if column not in have:
+            conn.execute(f"ALTER TABLE run ADD COLUMN {column} TEXT")
+    conn.commit()
 
 
 def _dump(moment: datetime) -> str:

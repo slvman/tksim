@@ -22,9 +22,21 @@ def isolated_user_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     """Тесты не читают и не переписывают локальные оверлеи пользователя и не вызывают платную модель."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("TKSIM_HOME", raising=False)
-    monkeypatch.setattr("tksim.web.session.system_settings_path", lambda: tmp_path / "system_settings.json")
-    monkeypatch.setattr("tksim.web.session.default_company_settings_path", lambda: tmp_path / "company_settings.json")
-    monkeypatch.setattr("tksim.web.session.default_algorithm_path", lambda: tmp_path / "carrier_algorithms.json")
+    settings = tmp_path / "system_settings.json"
+    companies = tmp_path / "company_settings.json"
+    algorithms = tmp_path / "carrier_algorithms.json"
+    # И псевдонимы сессии, и исходные функции: восстановление прогона импортирует пути
+    # из модулей настроек, а не из session.
+    monkeypatch.setattr("tksim.web.settings.system_settings_path", lambda: settings)
+    monkeypatch.setattr("tksim.web.company_settings.company_settings_path", lambda: companies)
+    monkeypatch.setattr("tksim.web.algorithm.algorithm_path", lambda: algorithms)
+    monkeypatch.setattr("tksim.web.session.system_settings_path", lambda: settings)
+    monkeypatch.setattr("tksim.web.session.default_company_settings_path", lambda: companies)
+    monkeypatch.setattr("tksim.web.session.default_algorithm_path", lambda: algorithms)
+    archive = tmp_path / "saved_runs.sqlite"
+    monkeypatch.setattr("tksim.web.archive.saved_runs_path", lambda: archive)
+    monkeypatch.setattr("tksim.web.session.saved_runs_path", lambda: archive)
+    monkeypatch.setattr("tksim.web.__main__.saved_runs_path", lambda: archive)
 
 
 @pytest.fixture
