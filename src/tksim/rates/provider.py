@@ -55,6 +55,7 @@ class FixtureRateProvider(RateProvider):
             raise ValueError("rate fixture must be without_vat")
         self.demo = True
         self.captured_on = None
+        self.source_path: Path | None = None
         self._body = str(document.get("body_type") or "tent")
         self._rows: dict[tuple[int, int], dict[str, Any]] = {}
         for row in document["lanes"]:
@@ -63,7 +64,10 @@ class FixtureRateProvider(RateProvider):
 
     @classmethod
     def from_path(cls, path: Path | str) -> FixtureRateProvider:
-        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+        source = Path(path)
+        provider = cls(json.loads(source.read_text(encoding="utf-8")))
+        provider.source_path = source
+        return provider
 
     def quote(self, *, from_city_id: int, to_city_id: int, body_type: str, weight_t: float) -> RateQuote:
         if weight_t != LADDER_TONNAGE_T or body_type != self._body:

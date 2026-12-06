@@ -46,6 +46,7 @@ class RunResult:
     visible_cargo_ids: tuple[str, ...] = ()
     visible_truck_ids: tuple[str, ...] = ()
     other_companies: tuple[str, ...] = ()
+    rates_path: Path | None = None
 
 
 def max_local_accel(scenario: Scenario) -> int:
@@ -105,10 +106,19 @@ class MonthRunner:
         sim = WorldSim(engine, self.provider, seed=request.seed, daily_agent=None)
         sim.daily_enabled = False
         _run_until(sim, request.horizon, request.on_day)
-        return collect(sim, rates_status(self.provider)["label"]), engine.store
+        return collect(sim, rates_status(self.provider)["label"], _rates_path(self.provider)), engine.store
 
 
-def collect(sim: WorldSim, rates_label: str) -> RunResult:
+def _rates_path(provider: RateProvider) -> Path | None:
+    raw = getattr(provider, "source_path", None)
+    if isinstance(raw, Path):
+        return raw
+    if isinstance(raw, str) and raw:
+        return Path(raw)
+    return None
+
+
+def collect(sim: WorldSim, rates_label: str, rates_path: Path | None = None) -> RunResult:
     companies = _company_money(sim)
     visible_cargos = tuple(
         sorted(cargo.cargo_id for cargo in sim.cargos.values() if COMPANY_ID in cargo.visibility)
@@ -128,6 +138,7 @@ def collect(sim: WorldSim, rates_label: str) -> RunResult:
         visible_cargo_ids=visible_cargos,
         visible_truck_ids=visible_trucks,
         other_companies=others,
+        rates_path=rates_path,
     )
 
 

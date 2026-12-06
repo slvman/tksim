@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -130,6 +131,29 @@ def append_archive_comment(directory: Path, comment: Mapping[str, Any]) -> None:
     comments.append(dict(comment))
     _write_json(path, manifest)
     _write_json(directory / "comments.json", comments)
+
+
+def save_rates_snapshot(directory: Path, source: Path | None) -> str | None:
+    """Положить в архив байты снимка ставок и их sha256.
+
+    Без файла (демо-заглушки нет или ставок нет) в манифесте пустые ``rates_file`` и ``rates_sha256``.
+    """
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest.json повреждён")
+    if source is None or not source.is_file():
+        manifest["rates_file"] = None
+        manifest["rates_sha256"] = None
+        _write_json(manifest_path, manifest)
+        return None
+    data = source.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    (directory / "rates.json").write_bytes(data)
+    manifest["rates_file"] = "rates.json"
+    manifest["rates_sha256"] = digest
+    _write_json(manifest_path, manifest)
+    return digest
 
 
 def restrict_to_company(

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import sqlite3
@@ -350,6 +351,45 @@ def test_loop_speed_ignores_saved_dashboard_default(tmp_path: Path) -> None:
     assert (src / "system_settings.json").read_bytes() == original
     saved = (result.directory / "settings" / "system_settings.json").read_text(encoding="utf-8")
     assert json.loads(saved)["speed"]["default_local"] == 60
+
+
+def test_bad_timeout_does_not_start_a_run(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    runner = ScriptedRunner([1])
+    for value in ("-1", "nan", "inf", "0"):
+        code = run_cli(
+            ["--home", str(home), "--settings", str(src), "--timeout", value, "--max-runs", "1"],
+            runner=runner,
+            client=Boom(),
+        )
+        assert code == 1
+    assert runner.profits == [1]
+    assert list(home.iterdir()) == []
+
+
+def test_archive_keeps_the_rates_file(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    snapshot = tmp_path / "average_prices_2026-11-01.json"
+    snapshot.write_bytes(b'{"captured_on":"2026-11-01"}\n')
+    provider = GapRateProvider()
+    provider.source_path = snapshot
+    start = load_scenario().clock_start
+    result = run_loop(
+        home,
+        src,
+        seed=4,
+        horizon=start + timedelta(minutes=30),
+        max_runs=1,
+        loop_id="loop-rates",
+        runner=MonthRunner(provider),
+        client=Boom(),
+    )
+    archive = result.directory / "archives" / "001"
+    stored = (archive / "rates.json").read_bytes()
+    assert stored == snapshot.read_bytes()
+    manifest = json.loads((archive / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["rates_sha256"] == hashlib.sha256(stored).hexdigest()
+    assert manifest["rates_file"] == "rates.json"
 
 
 def test_cli_exit_codes(tmp_path: Path) -> None:

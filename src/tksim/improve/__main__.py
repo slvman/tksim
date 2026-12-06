@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -52,6 +53,9 @@ def run(
         return 1
     if args.max_runs < 0:
         print("max-runs: нужно число не меньше 0", file=sys.stderr)
+        return 1
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print("timeout: нужно конечное число больше 0", file=sys.stderr)
         return 1
     home = default_loop_root() if args.home is None else args.home
     settings = runtime_dir() if args.settings is None else args.settings

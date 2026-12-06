@@ -23,7 +23,14 @@ from tksim.agents.daily import (
     parse_patch,
     transitions,
 )
-from tksim.archive import append_archive_comment, close_store, copy_settings, restrict_to_company, save_archive
+from tksim.archive import (
+    append_archive_comment,
+    close_store,
+    copy_settings,
+    restrict_to_company,
+    save_archive,
+    save_rates_snapshot,
+)
 from tksim.improve.comments import (
     effect_comment,
     proposal_comment,
@@ -219,6 +226,7 @@ def run_loop(
             visible_cargo_ids=result.visible_cargo_ids,
             visible_truck_ids=result.visible_truck_ids,
         )
+        save_rates_snapshot(archive_dir, result.rates_path)
         result_row = run_result_comment(
             run=index,
             seed=seed,
