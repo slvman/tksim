@@ -15,6 +15,41 @@ _OBJECTIVE = (
     "рейсов минус дневные доли фиксированных расходов. Сравнение прогонов — по этому итогу."
 )
 
+_VISIBLE = (
+    "В данных только то, что видела ТК1: её сделки, её машины, её диалоги и грузы, "
+    "в чьей видимости она есть (свой груз и общий лот, который ей показали). "
+    "Общей доски нет. Чужих журналов, чужих проводок и скрытых лотов нет. "
+    "Чужая реплика есть только из диалога, где ТК1 была стороной."
+)
+
+PROPOSAL_FORMAT: dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "tk1_parameter_ideas",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "proposals": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "name": {"type": "string"},
+                            "why": {"type": "string"},
+                        },
+                        "required": ["name", "why"],
+                    },
+                },
+                "reasoning": {"type": "string"},
+            },
+            "required": ["proposals", "reasoning"],
+        },
+    },
+}
+
 
 def build_improve_prompt(
     company: Company,
@@ -54,6 +89,7 @@ def build_improve_prompt(
         "Следующий прогон начнётся с нуля с тем же зерном и тем же горизонтом. "
         "Дневной агент внутри прогона выключен: числа не плывут по вечерам.\n"
         f"{ISOLATION}\n"
+        f"{_VISIBLE}\n"
         f"{_OBJECTIVE}\n"
         "В runs — прошлые прогоны этого цикла и текущий: прибыль ТК1 и какая правка схемы его дала. "
         "Если правка не подняла прибыль, не повторяй её вслепую.\n"
@@ -71,4 +107,21 @@ def build_improve_prompt(
         "Новая ₽/км не задаётся: себестоимость считает симуляция из уже заданных ₽/км.\n"
         f"{scheme_outline(company)}"
         f"Данные прогона:\n{payload}"
+    )
+
+
+def build_proposal_prompt(company: Company, *, actions: dict[str, Any]) -> str:
+    """Второй запрос: какие ещё параметры схемы стоит вынести в настройки. Числа не меняет."""
+    numbers = company_numbers(company)
+    return (
+        "Ты смотришь схему ТК1 и предлагаешь, какие ещё параметры стоит вынести в настройки, "
+        "чтобы ход компании можно было крутить точнее. Это список предложений, не правка.\n"
+        "Не возвращай числа схемы и не предлагай менять ₽/км, ставки ATI, блоки и связи. "
+        "Каждый пункт — короткое имя и зачем он. Если новых параметров не нужно, верни пустой список.\n"
+        f"{_VISIBLE}\n"
+        "Числа, которые уже есть в схеме:\n"
+        f"{numbers_text(numbers)}"
+        f"{scheme_outline(company)}"
+        "Что ТК1 видела в прогоне:\n"
+        f"{json.dumps(actions, ensure_ascii=False, sort_keys=True)}"
     )

@@ -42,6 +42,10 @@ class RunResult:
     rates_label: str
     companies: dict[str, dict[str, int]]
     actions: dict[str, Any]
+    # Грузы, которые компания видела, и её машины. Чужой журнал архив по ним вычищает.
+    visible_cargo_ids: tuple[str, ...] = ()
+    visible_truck_ids: tuple[str, ...] = ()
+    other_companies: tuple[str, ...] = ()
 
 
 def max_local_accel(scenario: Scenario) -> int:
@@ -106,6 +110,14 @@ class MonthRunner:
 
 def collect(sim: WorldSim, rates_label: str) -> RunResult:
     companies = _company_money(sim)
+    visible_cargos = tuple(
+        sorted(cargo.cargo_id for cargo in sim.cargos.values() if COMPANY_ID in cargo.visibility)
+    )
+    trucks = (*sim.engine.trucks.values(), *sim.engine.retired_trucks.values())
+    visible_trucks = tuple(sorted(truck.truck_id for truck in trucks if truck.company_id == COMPANY_ID))
+    others = tuple(
+        company.company_id for company in sim.engine.scenario.companies if company.company_id != COMPANY_ID
+    )
     return RunResult(
         sim_start=sim.engine.clock.start,
         sim_end=sim.engine.clock.now,
@@ -113,6 +125,9 @@ def collect(sim: WorldSim, rates_label: str) -> RunResult:
         rates_label=str(rates_label),
         companies=companies,
         actions=_tk1_actions(sim, companies.get(COMPANY_ID, _zero())),
+        visible_cargo_ids=visible_cargos,
+        visible_truck_ids=visible_trucks,
+        other_companies=others,
     )
 
 
@@ -147,10 +162,26 @@ def _company_money(sim: WorldSim) -> dict[str, dict[str, int]]:
     return totals
 
 
+def _seen(cargo: Any) -> bool:
+    """Груз виден ТК1: свой или общий лот, в чьей видимости она есть. Скрытый лот — нет."""
+    visibility = getattr(cargo, "visibility", ())
+    return COMPANY_ID in visibility
+
+
 def _tk1_actions(sim: WorldSim, money: dict[str, int]) -> dict[str, Any]:
-    """Действия и итог только ТК1. Чужие параметры, журналы и ₽/км сюда не входят."""
+    """Только то, что ТК1 могла видеть. Общей доски и чужих журналов нет.
+
+    Чужое сообщение входит, только если ТК1 сторона этого диалога и груз ей виден.
+    """
     scenario = sim.engine.scenario
-    offers = [offer for offer in sim.offers.values() if offer.carrier_id == COMPANY_ID]
+    offers = []
+    for offer in sim.offers.values():
+        if offer.carrier_id != COMPANY_ID:
+            continue
+        cargo = sim.cargos.get(offer.cargo_id)
+        if cargo is None or not _seen(cargo):
+            continue
+        offers.append(offer)
     states: dict[str, int] = {}
     reasons: dict[str, int] = {}
     for offer in offers:
@@ -159,16 +190,17 @@ def _tk1_actions(sim: WorldSim, money: dict[str, int]) -> dict[str, Any]:
             reasons[offer.reason] = reasons.get(offer.reason, 0) + 1
     samples: list[dict[str, Any]] = []
     for offer in sorted(offers, key=lambda item: item.offer_id)[:40]:
-        cargo = sim.cargos.get(offer.cargo_id)
+        cargo = sim.cargos[offer.cargo_id]
         samples.append(
             {
                 "cargo_id": offer.cargo_id,
-                "origin": None if cargo is None else _city_name(scenario, cargo.origin),
-                "dest": None if cargo is None else _city_name(scenario, cargo.dest),
+                "origin": _city_name(scenario, cargo.origin),
+                "dest": _city_name(scenario, cargo.dest),
                 "state": offer.state,
                 "reason": offer.reason,
                 "rate_rub": round(offer.rate_rub),
                 "counter_rub": offer.counter_rate_rub,
+                "counterparty": offer_counterparty(offer),
             }
         )
     loaded = 0
@@ -179,21 +211,29 @@ def _tk1_actions(sim: WorldSim, money: dict[str, int]) -> dict[str, Any]:
             continue
         loaded += plan.loaded_km
         empty += plan.deadhead_km
-    deals = [deal for deal in sim.deals.values() if deal.carrier_id == COMPANY_ID]
+    deals = []
+    for deal in sim.deals.values():
+        if deal.carrier_id != COMPANY_ID and getattr(deal, "customer_id", None) != COMPANY_ID:
+            continue
+        cargo = sim.cargos.get(deal.cargo_id)
+        if cargo is None or not _seen(cargo):
+            continue
+        deals.append(deal)
     messages: list[dict[str, Any]] = []
     for conversation in sim.bus.conversations.values():
-        if conversation.carrier_id != COMPANY_ID:
+        if COMPANY_ID not in {conversation.forwarder_id, conversation.carrier_id}:
             continue
         cargo = sim.cargos.get(conversation.cargo_id)
+        if cargo is None or not _seen(cargo):
+            continue
         for message in sim.bus.messages_in(conversation.conversation_id):
-            if message.sender != COMPANY_ID:
-                continue
             messages.append(
                 {
                     "sim_at": None if message.sim_at is None else ensure_msk(message.sim_at).isoformat(),
                     "cargo_id": conversation.cargo_id,
-                    "origin": None if cargo is None else _city_name(scenario, cargo.origin),
-                    "dest": None if cargo is None else _city_name(scenario, cargo.dest),
+                    "origin": _city_name(scenario, cargo.origin),
+                    "dest": _city_name(scenario, cargo.dest),
+                    "sender": message.sender,
                     "text": message.text[:180],
                 }
             )
@@ -214,6 +254,14 @@ def _tk1_actions(sim: WorldSim, money: dict[str, int]) -> dict[str, Any]:
         "messages": messages[-30:],
         "messages_omitted": omitted,
     }
+
+
+def offer_counterparty(offer: Any) -> str | None:
+    """Вторая сторона диалога ТК1. Чужой перевозчик сюда не попадает."""
+    forwarder = getattr(offer, "forwarder_id", None)
+    if forwarder == COMPANY_ID:
+        return getattr(offer, "carrier_id", None)
+    return forwarder if isinstance(forwarder, str) else None
 
 
 def _city_name(scenario: Scenario, code: str) -> str:

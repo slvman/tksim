@@ -135,3 +135,27 @@ def settings_comment(
 
 def stop_comment(*, text: str, run: int | None) -> dict[str, Any]:
     return {"at": now_msk(), "kind": "stop", "run": run, "text": text}
+
+
+def proposal_comment(*, run: int, proposals: list[dict[str, str]], reasoning: str, applied: bool) -> dict[str, Any]:
+    """Список идей. В схему не записывается."""
+    if not applied:
+        text = f"Предложения параметров ТК1 не получены: {reasoning}. В схему ничего не добавлено."
+        rows: list[dict[str, str]] = []
+    elif not proposals:
+        text = f"Предложения параметров ТК1: новых нет. {reasoning} В схему ничего не добавлено."
+        rows = []
+    else:
+        parts = [f"«{item['name']}» — {item['why']}" for item in proposals]
+        text = "Предложения параметров ТК1 (не применены): " + "; ".join(parts) + f". {reasoning}"
+        rows = proposals
+    return {
+        "at": now_msk(),
+        "kind": "parameter_proposals",
+        "run": run,
+        "text": text,
+        "applied": False,
+        "received": applied,
+        "proposals": rows,
+        "reasoning": reasoning,
+    }

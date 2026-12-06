@@ -23,9 +23,16 @@ from tksim.agents.daily import (
     parse_patch,
     transitions,
 )
-from tksim.archive import append_archive_comment, close_store, copy_settings, save_archive
-from tksim.improve.comments import effect_comment, rub, run_result_comment, settings_comment, stop_comment
-from tksim.improve.prompt import build_improve_prompt
+from tksim.archive import append_archive_comment, close_store, copy_settings, restrict_to_company, save_archive
+from tksim.improve.comments import (
+    effect_comment,
+    proposal_comment,
+    rub,
+    run_result_comment,
+    settings_comment,
+    stop_comment,
+)
+from tksim.improve.prompt import PROPOSAL_FORMAT, build_improve_prompt, build_proposal_prompt
 from tksim.improve.sim import MonthRunner, RunRequest, RunResult, add_months, scenario_with_settings
 from tksim.scenario import load_scenario
 from tksim.store.sqlite import Store
@@ -200,11 +207,18 @@ def run_loop(
                 rates_label=result.rates_label,
                 store=store,
                 settings_dir=settings_dir,
-                companies=result.companies,
-                source={"kind": "improve", "loop_id": loop_name, "run_index": index},
+                companies={DAILY_COMPANY: money},
+                source={"kind": "improve", "loop_id": loop_name, "run_index": index, "view": DAILY_COMPANY},
             )
         finally:
             close_store(store)
+        restrict_to_company(
+            archive_dir,
+            DAILY_COMPANY,
+            other_companies=result.other_companies,
+            visible_cargo_ids=result.visible_cargo_ids,
+            visible_truck_ids=result.visible_truck_ids,
+        )
         result_row = run_result_comment(
             run=index,
             seed=seed,
@@ -327,6 +341,7 @@ def run_loop(
         )
         if transitions(numbers, parsed.values, labels) != "числа прежние":
             _store_scheme(settings_dir / "carrier_algorithms.json", parsed.algorithm)
+        _ask_proposals(client, company, result.actions, index, journal, archive_dir, comments, emit)
         previous_profit = profit
         previous_numbers = numbers
         _write_state(
@@ -363,6 +378,59 @@ def run_loop(
         streak=streak,
         comments=comments,
     )
+
+
+def _ask_proposals(
+    client: ImproveClient,
+    company: Any,
+    actions: dict[str, Any],
+    run: int,
+    journal: Path,
+    archive: Path,
+    comments: list[dict[str, Any]],
+    emit: Callable[[str], None] | None,
+) -> None:
+    """Второй запрос: список параметров в настройки. В схему не пишется и цикл не останавливает."""
+    try:
+        raw = client.complete(build_proposal_prompt(company, actions=actions), PROPOSAL_FORMAT)
+    except DailyAgentError as exc:
+        _keep(journal, archive, comments, proposal_comment(run=run, proposals=[], reasoning=str(exc), applied=False), emit)
+        return
+    parsed = _parse_proposals(_json_text(raw))
+    if isinstance(parsed, str):
+        _keep(journal, archive, comments, proposal_comment(run=run, proposals=[], reasoning=parsed, applied=False), emit)
+        return
+    proposals, reasoning = parsed
+    _keep(
+        journal,
+        archive,
+        comments,
+        proposal_comment(run=run, proposals=proposals, reasoning=reasoning, applied=True),
+        emit,
+    )
+
+
+def _parse_proposals(text: str) -> tuple[list[dict[str, str]], str] | str:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return "неверная форма ответа"
+    if not isinstance(data, dict) or set(data) != {"proposals", "reasoning"}:
+        return "неверная форма ответа"
+    reasoning = data["reasoning"]
+    rows = data["proposals"]
+    if not isinstance(reasoning, str) or not reasoning.strip() or not isinstance(rows, list):
+        return "неверная форма ответа"
+    proposals: list[dict[str, str]] = []
+    for item in rows:
+        if not isinstance(item, dict) or set(item) != {"name", "why"}:
+            return "неверная форма ответа"
+        name = item["name"]
+        why = item["why"]
+        if not isinstance(name, str) or not name.strip() or not isinstance(why, str) or not why.strip():
+            return "неверная форма ответа"
+        proposals.append({"name": name.strip(), "why": why.strip()})
+    return proposals, reasoning.strip()
 
 
 def _refuse(

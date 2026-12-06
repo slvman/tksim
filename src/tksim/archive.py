@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -132,6 +132,44 @@ def append_archive_comment(directory: Path, comment: Mapping[str, Any]) -> None:
     _write_json(directory / "comments.json", comments)
 
 
+def restrict_to_company(
+    directory: Path,
+    company_id: str,
+    *,
+    other_companies: Collection[str],
+    visible_cargo_ids: Collection[str],
+    visible_truck_ids: Collection[str],
+) -> None:
+    """Оставить в архиве цикла только то, что видела одна компания.
+
+    Чужие проводки, чужие машины, события без её участия и скрытые грузы удаляются.
+    Из настроек остаются система, её числа и её схема. Схемы экспедиторов не остаются.
+    """
+    log_path = directory / LOG_NAME
+    if log_path.is_file():
+        _restrict_log(
+            log_path,
+            company_id,
+            other_companies=set(other_companies),
+            cargos=set(visible_cargo_ids),
+            trucks=set(visible_truck_ids),
+        )
+    _restrict_settings(directory, company_id)
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.is_file():
+        return
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        return
+    companies = manifest.get("companies")
+    if isinstance(companies, dict) and company_id in companies:
+        manifest["companies"] = {company_id: companies[company_id]}
+    settings = manifest.get("settings")
+    if isinstance(settings, list):
+        manifest["settings"] = [name for name in settings if (directory / str(name)).is_file()]
+    _write_json(manifest_path, manifest)
+
+
 def close_store(store: Store) -> None:
     """Закрыть базу архива и убрать файлы WAL рядом с ней."""
     path = store.path
@@ -153,6 +191,112 @@ def _settle_log(store: Store, dest: Path) -> None:
     finally:
         clone.close()
     _drop_sidecars(dest)
+
+
+def _restrict_log(
+    path: Path,
+    company_id: str,
+    *,
+    other_companies: set[str],
+    cargos: set[str],
+    trucks: set[str],
+) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("DELETE FROM ledger_entry WHERE company_id != ?", (company_id,))
+        conn.execute("DELETE FROM truck_snapshot WHERE company_id != ?", (company_id,))
+        conn.execute(
+            "DELETE FROM binding WHERE truck_id NOT IN (SELECT truck_id FROM truck_snapshot)",
+        )
+        rows = conn.execute("SELECT run_id, seq, refs_json, payload_json FROM event").fetchall()
+        drop: list[tuple[str, int]] = []
+        for run_id, seq, refs_json, payload_json in rows:
+            refs = _object(refs_json)
+            payload = _object(payload_json)
+            if not _event_visible(refs, payload, company_id, other_companies, cargos, trucks):
+                drop.append((str(run_id), int(seq)))
+        conn.executemany("DELETE FROM event WHERE run_id = ? AND seq = ?", drop)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _event_visible(
+    refs: dict[str, Any],
+    payload: dict[str, Any],
+    company_id: str,
+    others: set[str],
+    cargos: set[str],
+    trucks: set[str],
+) -> bool:
+    cargo = _text_id(refs, payload, "cargo_id")
+    truck = _text_id(refs, payload, "truck_id")
+    if cargo is not None and cargo not in cargos:
+        return False
+    if truck is not None and truck not in trucks:
+        return False
+    mentioned = _strings(refs) | _strings(payload)
+    if not (mentioned & others):
+        return True
+    return company_id in mentioned or cargo in cargos or truck in trucks
+
+
+def _text_id(refs: dict[str, Any], payload: dict[str, Any], key: str) -> str | None:
+    for source in (refs, payload):
+        value = source.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _strings(value: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(value, str):
+        found.add(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            found |= _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _strings(item)
+    return found
+
+
+def _object(raw: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _restrict_settings(directory: Path, company_id: str) -> None:
+    (directory / "forwarder_algorithms.json").unlink(missing_ok=True)
+    companies_path = directory / "company_settings.json"
+    if companies_path.is_file():
+        payload = _read_object(companies_path)
+        if payload is not None:
+            own = payload.get(company_id)
+            _write_json(companies_path, {} if own is None else {company_id: own})
+    schemes_path = directory / "carrier_algorithms.json"
+    if schemes_path.is_file():
+        payload = _read_object(schemes_path)
+        if payload is not None:
+            companies = payload.get("companies")
+            own = companies.get(company_id) if isinstance(companies, dict) else None
+            kept: dict[str, Any] = {} if own is None else {company_id: own}
+            _write_json(
+                schemes_path,
+                {"default": payload.get("default"), "companies": kept},
+            )
+
+
+def _read_object(path: Path) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _drop_sidecars(path: Path) -> None:

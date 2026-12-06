@@ -26,12 +26,22 @@ from tksim.archive import (
     append_archive_comment,
     calendar_span_days,
     restart_worth_saving,
+    restrict_to_company,
     save_archive,
 )
 from tksim.improve.__main__ import run as run_cli
 from tksim.improve.client import API_URL, DEFAULT_MODEL, GrokClient
 from tksim.improve.loop import ImproveError, reserve_loop_dir, run_loop
-from tksim.improve.sim import MonthRunner, RunRequest, RunResult, _run_until, add_months, scenario_with_settings
+from tksim.improve.prompt import build_improve_prompt
+from tksim.improve.sim import (
+    MonthRunner,
+    RunRequest,
+    RunResult,
+    _run_until,
+    _tk1_actions,
+    add_months,
+    scenario_with_settings,
+)
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import load_scenario
 from tksim.store.sqlite import Store
@@ -135,7 +145,8 @@ def test_loop_stops_after_three_runs_without_growth(tmp_path: Path) -> None:
     assert result.best_profit_rub == 20
     assert runner.seeds == [4, 4, 4, 4, 4]
     assert runner.concession == [0.0, 1.0, 1.0, 1.0, 1.0]
-    assert len(client.prompts) == 4
+    assert len(client.prompts) == 8
+    assert sum(item["kind"] == "parameter_proposals" for item in result.comments) == 4
     kinds = [item["kind"] for item in result.comments]
     assert kinds.count("run_result") == 5
     assert kinds.count("change_effect") == 4
@@ -155,7 +166,11 @@ def test_loop_stops_after_three_runs_without_growth(tmp_path: Path) -> None:
     assert first["reason"] == "improve"
     assert first["duration_days"] >= RESTART_MIN_DAYS
     assert first["seed"] == 4
-    assert [item["kind"] for item in first["comments"]] == ["run_result", "settings_change"]
+    assert [item["kind"] for item in first["comments"]] == [
+        "run_result",
+        "settings_change",
+        "parameter_proposals",
+    ]
     last = json.loads((result.directory / "archives" / "005" / "manifest.json").read_text(encoding="utf-8"))
     assert [item["kind"] for item in last["comments"]] == ["run_result", "change_effect", "stop"]
     with sqlite3.connect(result.directory / "archives" / "001" / "log.sqlite") as conn:
@@ -191,7 +206,7 @@ def test_growth_resets_the_streak(tmp_path: Path) -> None:
     assert result.status == "max_runs"
     assert result.streak == 0
     assert result.best_run == 1
-    assert len(client.prompts) == 2
+    assert len(client.prompts) == 4
     effects = [item for item in result.comments if item["kind"] == "change_effect"]
     assert [item["improved"] for item in effects] == [False, True]
     assert effects[1]["streak"] == 0
@@ -247,8 +262,9 @@ def test_prompt_shows_tk1_only_and_forbids_invented_rates(tmp_path: Path) -> Non
         client=client,
     )
     assert result.runs == 2
-    assert len(client.prompts) == 1
+    assert len(client.prompts) == 2
     prompt = client.prompts[0]
+    assert client.formats[1]["json_schema"]["name"] == "tk1_parameter_ideas"
     assert "123456" in prompt
     assert "₽/км не выдумываются" in prompt
     assert format_param(company.cost_rub_per_km or 0) in prompt
@@ -418,6 +434,123 @@ def test_long_horizon_is_not_cut_at_400_days() -> None:
         _run_until(stuck, start + timedelta(days=2), None)  # type: ignore[arg-type]
 
 
+def test_prompt_and_archive_keep_only_what_tk1_saw(tmp_path: Path) -> None:
+    hidden = "C-HIDDEN"
+    seen = "C-SEEN"
+    actions = _tk1_actions(_view_sim(seen, hidden), {"profit_rub": 10, "revenue_rub": 20, "cost_rub": 10})
+    blob = json.dumps(actions, ensure_ascii=False)
+    assert seen in blob
+    assert hidden not in blob
+    assert "ТК2" not in blob
+    assert actions["loaded_km"] == 10
+    assert "Эксп1" in blob
+    assert "Готов от 100" in blob
+    assert "чужой журнал" not in blob
+    company = load_scenario().find_company(COMPANY)
+    prompt = build_improve_prompt(
+        company,
+        actions=actions,
+        history=[],
+        sim_start=load_scenario().clock_start,
+        sim_end=load_scenario().clock_start,
+    )
+    assert hidden not in prompt
+    assert "ТК2" not in prompt
+    assert "Общей доски нет" in prompt
+
+    start = datetime(2026, 11, 2, 8, 0, tzinfo=MSK)
+    db = tmp_path / "work.sqlite"
+    store = Store(db)
+    store.create_run(
+        run_id="run-view",
+        seed=4,
+        scenario_hash="abc",
+        sim_start=start,
+        accel=3600,
+        bus_mode="local",
+    )
+    store.append_event("run-view", 1, start, "note", {"company_id": "ТК2"}, {"cargo_id": hidden})
+    store.append_event("run-view", 2, start, "note", {"company_id": COMPANY, "cargo_id": seen}, {})
+    store.conn.execute(
+        """
+        INSERT INTO ledger_entry (
+            run_id, entry_id, company_id, deal_id, cargo_id, role,
+            revenue_rub, cost_rub, profit_rub, cost_kind, sim_at
+        ) VALUES ('run-view', 'L2', 'ТК2', 'D', ?, 'carrier', 1, 1, 0, 'run_cost', ?)
+        """,
+        (hidden, start.isoformat()),
+    )
+    store.conn.commit()
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "company_settings.json").write_text(
+        json.dumps({COMPANY: {"home": "Москва"}, "ТК2": {"home": "Волгоград"}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (settings / "forwarder_algorithms.json").write_text("{}\n", encoding="utf-8")
+    (settings / "carrier_algorithms.json").write_text(
+        json.dumps({"default": None, "companies": {COMPANY: {"id": "tk1"}, "ТК2": {"id": "tk2"}}}),
+        encoding="utf-8",
+    )
+    dest = tmp_path / "saved"
+    save_archive(
+        dest,
+        archive_id="saved-view",
+        reason="improve",
+        seed=4,
+        sim_start=start,
+        sim_end=start + timedelta(days=30),
+        scenario_hash="abc",
+        rates_label="тест",
+        store=store,
+        settings_dir=settings,
+        companies={COMPANY: {"revenue_rub": 1, "cost_rub": 1, "profit_rub": 0}, "ТК2": {"revenue_rub": 9, "cost_rub": 9, "profit_rub": 0}},
+    )
+    store.close()
+    restrict_to_company(
+        dest,
+        COMPANY,
+        other_companies=("ТК2", "Эксп1"),
+        visible_cargo_ids=(seen,),
+        visible_truck_ids=(),
+    )
+    manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+    assert list(manifest["companies"]) == [COMPANY]
+    assert "forwarder_algorithms.json" not in manifest["settings"]
+    assert not (dest / "forwarder_algorithms.json").exists()
+    companies = json.loads((dest / "company_settings.json").read_text(encoding="utf-8"))
+    assert list(companies) == [COMPANY]
+    schemes = json.loads((dest / "carrier_algorithms.json").read_text(encoding="utf-8"))
+    assert list(schemes["companies"]) == [COMPANY]
+    with sqlite3.connect(dest / "log.sqlite") as conn:
+        rows = conn.execute("SELECT refs_json, payload_json FROM event").fetchall()
+        ledgers = [row[0] for row in conn.execute("SELECT company_id FROM ledger_entry")]
+    dumped = json.dumps(rows, ensure_ascii=False)
+    assert ledgers == []
+    assert hidden not in dumped
+    assert seen in dumped
+
+
+def test_parameter_proposals_stay_comments(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+    result = run_loop(
+        home,
+        src,
+        max_runs=2,
+        loop_id="loop-ideas",
+        runner=ScriptedRunner([7, 8]),
+        client=ScriptedClient([_answer(concession_step=1.0)]),
+    )
+    ideas = [item for item in result.comments if item["kind"] == "parameter_proposals"]
+    assert len(ideas) == 1
+    assert ideas[0]["applied"] is False
+    assert ideas[0]["proposals"][0]["name"] == "потолок простоя"
+    assert "не применены" in ideas[0]["text"]
+    stored = (result.directory / "settings" / "carrier_algorithms.json").read_text(encoding="utf-8")
+    assert "потолок простоя" not in stored
+    assert load_store(result.directory / "settings" / "carrier_algorithms.json").companies[COMPANY].params.concession_step == 1.0
+
+
 def test_grok_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XAI_API_KEY", raising=False)
     with pytest.raises(DailyAgentError, match="нет ключа"):
@@ -526,6 +659,20 @@ class ScriptedClient:
     def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
         self.prompts.append(prompt)
         self.formats.append({} if response_format is None else response_format)
+        name = ""
+        if response_format is not None:
+            schema = response_format.get("json_schema")
+            if isinstance(schema, dict):
+                raw_name = schema.get("name")
+                name = raw_name if isinstance(raw_name, str) else ""
+        if name == "tk1_parameter_ideas":
+            return json.dumps(
+                {
+                    "proposals": [{"name": "потолок простоя", "why": "реже ждать в тупике"}],
+                    "reasoning": "Список, числа схемы не меняю.",
+                },
+                ensure_ascii=False,
+            )
         if not self.texts:
             raise AssertionError("лишний вызов модели")
         return self.texts.pop(0)
@@ -548,6 +695,74 @@ def _answer(**overrides: float) -> str:
         payload[number.key] = int(value) if number.integer else value
     payload["reasoning"] = "Тестовая правка шага уступки."
     return json.dumps(payload)
+
+
+def _view_sim(seen: str, hidden: str) -> Any:
+    from types import SimpleNamespace
+
+    class _Names:
+        def city(self, code: str) -> SimpleNamespace:
+            return SimpleNamespace(name=code)
+
+    cargos = {
+        seen: SimpleNamespace(cargo_id=seen, visibility=(COMPANY, "Эксп1"), origin="msk", dest="kzn", shared=False),
+        hidden: SimpleNamespace(cargo_id=hidden, visibility=("ТК2",), origin="vrn", dest="kzn", shared=True),
+    }
+    offers = {
+        "o1": SimpleNamespace(
+            offer_id="o1",
+            carrier_id=COMPANY,
+            cargo_id=seen,
+            state="quoted",
+            reason=None,
+            rate_rub=100,
+            counter_rate_rub=None,
+            forwarder_id="Эксп1",
+        ),
+        "o-hidden": SimpleNamespace(
+            offer_id="o-hidden",
+            carrier_id=COMPANY,
+            cargo_id=hidden,
+            state="declined",
+            reason="low_rate",
+            rate_rub=1,
+            counter_rate_rub=None,
+            forwarder_id="Эксп1",
+        ),
+    }
+    messages = {
+        "d1": [
+            SimpleNamespace(sender="Эксп1", text="Готов от 100 ₽.", sim_at=None),
+            SimpleNamespace(sender=COMPANY, text="Отказ.", sim_at=None),
+        ],
+        "d2": [SimpleNamespace(sender="ТК2", text="чужой журнал", sim_at=None)],
+    }
+    bus = SimpleNamespace(
+        conversations={
+            "d1": SimpleNamespace(conversation_id="d1", cargo_id=seen, forwarder_id="Эксп1", carrier_id=COMPANY),
+            "d2": SimpleNamespace(conversation_id="d2", cargo_id=hidden, forwarder_id="Эксп2", carrier_id="ТК2"),
+        },
+        messages_in=lambda cid: messages.get(cid, []),
+    )
+    engine = SimpleNamespace(
+        scenario=_Names(),
+        trucks={
+            "ТК1-1": SimpleNamespace(truck_id="ТК1-1", company_id=COMPANY),
+            "ТК2-1": SimpleNamespace(truck_id="ТК2-1", company_id="ТК2"),
+        },
+        retired_trucks={},
+    )
+    return SimpleNamespace(
+        offers=offers,
+        cargos=cargos,
+        plans={
+            "a": SimpleNamespace(truck_id="ТК1-1", loaded_km=10, deadhead_km=1),
+            "b": SimpleNamespace(truck_id="ТК2-1", loaded_km=99, deadhead_km=99),
+        },
+        deals={"d": SimpleNamespace(carrier_id=COMPANY, customer_id="Эксп1", cargo_id=seen, pair_cargo_id=None)},
+        bus=bus,
+        engine=engine,
+    )
 
 
 def _dirs(tmp_path: Path) -> tuple[Path, Path]:
