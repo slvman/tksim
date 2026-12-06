@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import os
+import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -78,8 +80,37 @@ def default_loop_root() -> Path:
 
 
 def new_loop_id(now: datetime | None = None) -> str:
+    """Имя каталога: секунда старта, процесс и случайный хвост.
+
+    Два запуска в одну секунду не делят каталог. Занятие каталога — ``reserve_loop_dir``.
+    """
     moment = datetime.now(MSK) if now is None else ensure_msk(now)
-    return moment.strftime("loop-%Y%m%d-%H%M%S")
+    return f"{moment.strftime('loop-%Y%m%d-%H%M%S')}-{os.getpid():x}{secrets.token_hex(2)}"
+
+
+def reserve_loop_dir(home: Path, loop_id: str | None, now: datetime | None = None) -> tuple[Path, str]:
+    """Создать пустой каталог цикла до копирования настроек.
+
+    Заданное имя, которое уже есть, не переиспользуется: второй процесс не пишет
+    в настройки и базу первого.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    if loop_id is not None:
+        directory = home / loop_id
+        try:
+            directory.mkdir()
+        except FileExistsError as exc:
+            raise ImproveError(f"каталог цикла уже есть: {loop_id}") from exc
+        return directory, loop_id
+    for _ in range(8):
+        name = new_loop_id(now)
+        directory = home / name
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            continue
+        return directory, name
+    raise ImproveError("не удалось занять каталог цикла")
 
 
 def run_loop(
@@ -109,8 +140,7 @@ def run_loop(
 
         client = GrokClient()
     worker = MonthRunner() if runner is None else runner
-    loop_name = new_loop_id() if loop_id is None else loop_id
-    directory = home / loop_name
+    directory, loop_name = reserve_loop_dir(home, loop_id)
     settings_dir = directory / "settings"
     copy_settings(settings_src, settings_dir)
     journal = directory / "comments.jsonl"

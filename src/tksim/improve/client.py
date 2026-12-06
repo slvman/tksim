@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import ssl
@@ -74,7 +75,10 @@ class GrokClient:
         for attempt in range(attempts):
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout_s, context=context) as response:
-                    return _message_text(response.read().decode("utf-8"))
+                    payload = response.read()
+                return _message_text(payload.decode("utf-8"))
+            except http.client.IncompleteRead as exc:
+                raise DailyAgentError("обрыв ответа") from exc
             except TimeoutError as exc:
                 raise DailyAgentError("таймаут") from exc
             except urllib.error.HTTPError as exc:

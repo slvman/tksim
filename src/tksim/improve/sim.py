@@ -22,7 +22,6 @@ from tksim.world.clock import MSK, ensure_msk
 from tksim.world.engine import WorldEngine
 
 COMPANY_ID = "ТК1"
-_DAY_GUARD = 400
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,13 +104,12 @@ def collect(sim: WorldSim, rates_label: str) -> RunResult:
 
 
 def _run_until(sim: WorldSim, horizon: datetime, on_day: Callable[[datetime], None] | None) -> None:
-    """Сутки за вызов: лимит шагов одного ``run_until`` не съедает весь месяц."""
+    """Сутки за вызов: лимит шагов одного ``run_until`` не съедает длинный горизонт.
+
+    Число суток само по себе прогон не обрывает. Обрыв — часы после шага не сдвинулись.
+    """
     horizon = ensure_msk(horizon)
-    guard = 0
     while sim.engine.clock.now < horizon:
-        guard += 1
-        if guard > _DAY_GUARD:
-            raise RuntimeError("simulation did not reach the horizon")
         now = ensure_msk(sim.engine.clock.now)
         if on_day is not None:
             on_day(now)
@@ -120,6 +118,8 @@ def _run_until(sim: WorldSim, horizon: datetime, on_day: Callable[[datetime], No
         if target <= sim.engine.clock.now:
             target = horizon
         sim.run_until(target)
+        if ensure_msk(sim.engine.clock.now) <= now:
+            raise RuntimeError("simulation did not reach the horizon")
 
 
 def _company_money(sim: WorldSim) -> dict[str, dict[str, int]]:

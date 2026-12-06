@@ -6,12 +6,13 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sqlite3
 import tempfile
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,8 @@ from tksim.archive import (
 )
 from tksim.improve.__main__ import run as run_cli
 from tksim.improve.client import API_URL, DEFAULT_MODEL, GrokClient
-from tksim.improve.loop import run_loop
-from tksim.improve.sim import MonthRunner, RunRequest, RunResult, add_months, scenario_with_settings
+from tksim.improve.loop import ImproveError, reserve_loop_dir, run_loop
+from tksim.improve.sim import MonthRunner, RunRequest, RunResult, _run_until, add_months, scenario_with_settings
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import load_scenario
 from tksim.store.sqlite import Store
@@ -324,6 +325,66 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     )
 
 
+def test_incomplete_read_stops_as_a_model_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XAI_API_KEY", "secret-token-value")
+
+    class _Body:
+        def read(self) -> bytes:
+            raise http.client.IncompleteRead(partial=b"")
+
+        def __enter__(self) -> _Body:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    def broken(request: urllib.request.Request, timeout: float = 0, context: object = None) -> _Body:
+        del request, timeout, context
+        return _Body()
+
+    monkeypatch.setattr(urllib.request, "urlopen", broken)
+    src, home = _dirs(tmp_path)
+    runner = ScriptedRunner([5, 9])
+    result = run_loop(home, src, loop_id="loop-cut", runner=runner, client=GrokClient())
+    assert result.status == "model"
+    assert result.runs == 1
+    assert runner.profits == [9]
+    assert result.comments[-1]["kind"] == "stop"
+    assert "обрыв ответа" in result.comments[-1]["text"]
+    assert "secret-token-value" not in result.comments[-1]["text"]
+    state = json.loads((result.directory / "loop.json").read_text(encoding="utf-8"))
+    assert state["status"] == "model"
+    assert any(item["kind"] == "settings_change" and item["applied"] is False for item in result.comments)
+
+
+def test_two_loops_started_together_get_different_directories(tmp_path: Path) -> None:
+    moment = datetime(2026, 12, 6, 22, 56, tzinfo=MSK)
+    first, name_a = reserve_loop_dir(tmp_path, None, now=moment)
+    second, name_b = reserve_loop_dir(tmp_path, None, now=moment)
+    assert name_a != name_b
+    assert first.is_dir() and second.is_dir()
+    assert name_a.startswith("loop-20261206-225600-")
+    with pytest.raises(ImproveError, match="уже есть"):
+        reserve_loop_dir(tmp_path, name_a)
+    src, home = _dirs(tmp_path)
+    left = run_loop(home, src, max_runs=1, runner=ScriptedRunner([1]), client=Boom())
+    right = run_loop(home, src, max_runs=1, runner=ScriptedRunner([1]), client=Boom())
+    assert left.directory != right.directory
+    assert (left.directory / "archives" / "001" / "log.sqlite").is_file()
+    assert (right.directory / "archives" / "001" / "log.sqlite").is_file()
+
+
+def test_long_horizon_is_not_cut_at_400_days() -> None:
+    start = datetime(2026, 11, 2, 8, 0, tzinfo=MSK)
+    horizon = start + timedelta(days=401)
+    sim = _ClockSim(start)
+    _run_until(sim, horizon, None)  # type: ignore[arg-type]
+    assert sim.engine.clock.now == horizon
+    stuck = _ClockSim(start, advance=False)
+    with pytest.raises(RuntimeError, match="did not reach the horizon"):
+        _run_until(stuck, start + timedelta(days=2), None)  # type: ignore[arg-type]
+
+
 def test_grok_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XAI_API_KEY", raising=False)
     with pytest.raises(DailyAgentError, match="нет ключа"):
@@ -348,6 +409,31 @@ def test_grok_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.Mo
     assert seen["body"]["model"] == DEFAULT_MODEL
     assert "stream" not in seen["body"]
     assert seen["body"]["messages"][0]["content"].startswith("Отвечай только JSON")
+
+
+class _ClockBox:
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+
+class _DayScenario:
+    day_start = time(8, 0)
+
+
+class _ClockEngine:
+    def __init__(self, now: datetime) -> None:
+        self.clock = _ClockBox(now)
+        self.scenario = _DayScenario()
+
+
+class _ClockSim:
+    def __init__(self, now: datetime, *, advance: bool = True) -> None:
+        self.engine = _ClockEngine(now)
+        self.advance = advance
+
+    def run_until(self, target: datetime) -> None:
+        if self.advance:
+            self.engine.clock.now = target
 
 
 class ScriptedRunner:
