@@ -25,6 +25,10 @@ def isolated_user_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     monkeypatch.setattr("tksim.web.session.system_settings_path", lambda: tmp_path / "system_settings.json")
     monkeypatch.setattr("tksim.web.session.default_company_settings_path", lambda: tmp_path / "company_settings.json")
     monkeypatch.setattr("tksim.web.session.default_algorithm_path", lambda: tmp_path / "carrier_algorithms.json")
+    archive = tmp_path / "saved_runs.sqlite"
+    monkeypatch.setattr("tksim.web.archive.saved_runs_path", lambda: archive)
+    monkeypatch.setattr("tksim.web.session.saved_runs_path", lambda: archive)
+    monkeypatch.setattr("tksim.web.__main__.saved_runs_path", lambda: archive)
 
 
 @pytest.fixture

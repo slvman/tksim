@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +20,11 @@ CREATE TABLE IF NOT EXISTS run (
     sim_start TEXT NOT NULL,
     accel INTEGER NOT NULL,
     bus_mode TEXT NOT NULL,
-    state TEXT NOT NULL
+    state TEXT NOT NULL,
+    -- Часы симуляции на последнем flush: по ним следующий запуск меряет длительность оборванного прогона.
+    sim_now TEXT,
+    -- Идентификатор экземпляра прогона. У одного seed run.id один и тот же, архив различает прогоны по этому полю.
+    instance_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS event (
@@ -104,6 +109,16 @@ class Store:
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA synchronous = NORMAL")
         self.conn.executescript(SCHEMA)
+        self._migrate_run()
+
+    def _migrate_run(self) -> None:
+        """База прежней схемы получает часы и идентификатор экземпляра. Повтор ничего не меняет."""
+        have = {row[1] for row in self.conn.execute("PRAGMA table_info(run)")}
+        if "sim_now" not in have:
+            self.conn.execute("ALTER TABLE run ADD COLUMN sim_now TEXT")
+        if "instance_id" not in have:
+            self.conn.execute("ALTER TABLE run ADD COLUMN instance_id TEXT")
+        self.conn.commit()
 
     def flush(self) -> None:
         """Записи event/truck/binding/ledger копятся в одной транзакции до этого вызова."""
@@ -122,15 +137,26 @@ class Store:
         sim_start: datetime,
         accel: int,
         bus_mode: str,
-    ) -> None:
+    ) -> str:
+        token = uuid.uuid4().hex
+        stamped = _dump(sim_start)
         self.conn.execute(
             """
-            INSERT INTO run (id, seed, scenario_hash, sim_start, accel, bus_mode, state)
-            VALUES (?, ?, ?, ?, ?, ?, 'running')
+            INSERT INTO run (
+                id, seed, scenario_hash, sim_start, accel, bus_mode, state, sim_now, instance_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)
             """,
-            (run_id, seed, scenario_hash, _dump(sim_start), accel, bus_mode),
+            (run_id, seed, scenario_hash, stamped, accel, bus_mode, stamped, token),
         )
         self.conn.commit()
+        return token
+
+    def note_sim_now(self, run_id: str, sim_now: datetime) -> None:
+        """Запомнить часы симуляции. Коммит — у ``flush``: вместе с событиями этого шага."""
+        self.conn.execute(
+            "UPDATE run SET sim_now = ? WHERE id = ?",
+            (_dump(sim_now), run_id),
+        )
 
     def update_run(self, run_id: str, *, accel: int, state: str) -> None:
         self.conn.execute(

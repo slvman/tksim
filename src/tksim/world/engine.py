@@ -87,7 +87,7 @@ class WorldEngine:
         )
         self.run_id = run_id or f"run-{seed}"
         self.store = Store(db_path)
-        self.store.create_run(
+        self.instance_id = self.store.create_run(
             run_id=self.run_id,
             seed=seed,
             scenario_hash=scenario.scenario_hash,
@@ -123,9 +123,11 @@ class WorldEngine:
 
     def flush(self) -> None:
         """Зафиксировать записи в SQLite. Вызывает тот, кто закончил шаг или тик; close() делает это сам."""
+        self.store.note_sim_now(self.run_id, self.clock.now)
         self.store.flush()
 
     def close(self) -> None:
+        self.store.note_sim_now(self.run_id, self.clock.now)
         self.store.close()
 
     def __enter__(self) -> WorldEngine:

@@ -16,7 +16,7 @@ from tksim.agents.daily import DAILY_COMPANY, DailyParameterAgent, OpenAIParamet
 from tksim.algorithm import Algorithm
 from tksim.labels import label, truck_title
 from tksim.money import rubles
-from tksim.rates.snapshot import open_default_provider
+from tksim.rates.snapshot import open_default_provider, rates_status
 from tksim.scenario import Scenario, load_scenario
 from tksim.sim.runner import Deal, WorldSim, _money, _when
 from tksim.web import forwarder_algorithm as forwarder_schemes
@@ -33,6 +33,14 @@ from tksim.web.algorithm import (
 )
 from tksim.web.algorithm import (
     algorithm_path as default_algorithm_path,
+)
+from tksim.web.archive import (
+    RunArchive,
+    finance_document,
+    long_enough,
+    refuse_same_file,
+    saved_runs_path,
+    settings_document,
 )
 from tksim.web.company import build_company
 from tksim.web.company_settings import (
@@ -131,8 +139,11 @@ class LiveSession:
         settings_path: Path | None = None,
         company_settings_path: Path | None = None,
         algorithm_path: Path | None = None,
+        archive_path: Path | None = None,
     ) -> None:
         self.db_path = Path(db_path)
+        self.archive_path = Path(archive_path) if archive_path is not None else saved_runs_path()
+        refuse_same_file(self.archive_path, self.db_path)
         self.seed = seed
         self.settings_path = Path(settings_path) if settings_path is not None else system_settings_path()
         self.company_settings_path = (
@@ -199,6 +210,8 @@ class LiveSession:
         self._bus_seen: set[str] = set()
         self._parameter_seen: set[int] = set()
         self.error: str | None = None
+        self._closed = False
+        self._saved_instance: str | None = None
         # Пауза кнопкой или «Шагом» — отдельно от паузы на время несохранённой правки настроек.
         self._user_paused = False
         self._edit_hold = False
@@ -260,7 +273,13 @@ class LiveSession:
 
     def close(self) -> None:
         with self._exclusive():
-            self.engine.close()
+            if self._closed:
+                return
+            try:
+                self._archive_if_long()
+            finally:
+                self.engine.close()
+                self._closed = True
 
     def tick(self, real_seconds: float) -> None:
         with self._hold():
@@ -287,6 +306,7 @@ class LiveSession:
 
     def reset(self) -> None:
         with self._exclusive():
+            self._archive_if_long()
             editing = self._edit_holds.copy()
             sequences = self._edit_sequences.copy()
             self.engine.close()
@@ -300,6 +320,46 @@ class LiveSession:
                 self.engine.pause()
                 self._append("clock", [], "Пауза", {"paused": True})
             self._append("clock", [], "Сброс прогона", {"seed": self.seed})
+
+    def _archive_if_long(self) -> None:
+        """Журнал и настройки — в архив, если по часам симуляции прошло не меньше 14 суток."""
+        if self._closed:
+            return
+        clock = self.engine.clock
+        if not long_enough(clock.start, clock.now):
+            return
+        if self.engine.instance_id == self._saved_instance:
+            return
+        rates = rates_status(self.sim.provider)
+        RunArchive(self.archive_path).put(
+            run_id=self.engine.instance_id,
+            seed=self.seed,
+            sim_start=clock.start,
+            sim_end=clock.now,
+            rates=rates,
+            model_enabled=self.model_enabled,
+            log_source="journal",
+            settings=settings_document(
+                self.engine.scenario,
+                self.system,
+                seed=self.seed,
+                model_enabled=self.model_enabled,
+                rates=rates,
+            ),
+            finance=finance_document(self.sim),
+            journal=list(self.journal),
+            live_path=self.db_path,
+        )
+        self._saved_instance = self.engine.instance_id
+
+    def saved_runs(self) -> list[dict[str, Any]]:
+        return RunArchive(self.archive_path).list_summaries()
+
+    def saved_run(self, run_id: str) -> dict[str, Any] | None:
+        return RunArchive(self.archive_path).get(run_id)
+
+    def compare_saved(self, run_ids: list[str]) -> dict[str, Any]:
+        return RunArchive(self.archive_path).compare(run_ids)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
