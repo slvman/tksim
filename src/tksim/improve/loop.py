@@ -32,6 +32,7 @@ from tksim.archive import (
     save_archive,
     save_rates_snapshot,
 )
+from tksim.improve.client import PROPOSAL_SYSTEM_PROMPT
 from tksim.improve.comments import (
     effect_comment,
     proposal_comment,
@@ -55,7 +56,12 @@ class ImproveError(Exception):
 
 
 class ImproveClient(Protocol):
-    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
+    def complete(
+        self,
+        prompt: str,
+        response_format: dict[str, Any] | None = None,
+        system: str | None = None,
+    ) -> str:
         """Сырой JSON ответа. Ошибка — исключение, числа не меняются."""
 
 
@@ -188,16 +194,20 @@ def run_loop(
         archive_dir = directory / "archives" / f"{index:03d}"
         archive_dir.mkdir(parents=True, exist_ok=True)
         _say(emit, f"Прогон {index}: симуляция {start.isoformat()} — {target.isoformat()}, зерно {seed}.")
-        result, store = worker.run(
-            RunRequest(
-                seed=seed,
-                settings_dir=settings_dir,
-                log_path=archive_dir / "log.sqlite",
-                horizon=target,
-                run_id=archive_id,
-                on_day=None if emit is None else (lambda moment: _say(emit, f"  {moment:%d.%m.%Y}")),
+        try:
+            result, store = worker.run(
+                RunRequest(
+                    seed=seed,
+                    settings_dir=settings_dir,
+                    log_path=archive_dir / "log.sqlite",
+                    horizon=target,
+                    run_id=archive_id,
+                    on_day=None if emit is None else (lambda moment: _say(emit, f"  {moment:%d.%m.%Y}")),
+                )
             )
-        )
+        except Exception:
+            shutil.rmtree(archive_dir, ignore_errors=True)
+            raise
         money = result.companies.get(DAILY_COMPANY)
         if money is None:
             close_store(store)
@@ -405,7 +415,11 @@ def _ask_proposals(
 ) -> None:
     """Второй запрос: список параметров в настройки. В схему не пишется и цикл не останавливает."""
     try:
-        raw = client.complete(build_proposal_prompt(company, actions=actions), PROPOSAL_FORMAT)
+        raw = client.complete(
+            build_proposal_prompt(company, actions=actions),
+            PROPOSAL_FORMAT,
+            system=PROPOSAL_SYSTEM_PROMPT,
+        )
     except DailyAgentError as exc:
         _keep(journal, archive, comments, proposal_comment(run=run, proposals=[], reasoning=str(exc), applied=False), emit)
         return

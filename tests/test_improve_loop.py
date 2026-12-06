@@ -371,6 +371,52 @@ def test_day_end_horizon_does_not_open_the_next_morning(tmp_path: Path) -> None:
     assert datetime.fromisoformat(manifest["sim_end"]) == horizon
 
 
+def test_failed_run_removes_its_database(tmp_path: Path) -> None:
+    src, home = _dirs(tmp_path)
+
+    class _Die:
+        def run(self, request: RunRequest) -> tuple[RunResult, Store]:
+            store = Store(request.log_path)
+            store.close()
+            raise RuntimeError("сбой прогона")
+
+    with pytest.raises(RuntimeError, match="сбой прогона"):
+        run_loop(home, src, max_runs=1, loop_id="loop-die", runner=_Die(), client=Boom())
+    assert not (home / "loop-die" / "archives" / "001").exists()
+
+
+def test_remote_disconnect_is_a_model_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XAI_API_KEY", "secret-token-value")
+
+    def broken(request: urllib.request.Request, timeout: float = 0, context: object = None) -> object:
+        del request, timeout, context
+        raise http.client.RemoteDisconnected("closed")
+
+    monkeypatch.setattr(urllib.request, "urlopen", broken)
+    src, home = _dirs(tmp_path)
+    result = run_loop(home, src, loop_id="loop-drop", runner=ScriptedRunner([5, 9]), client=GrokClient())
+    assert result.status == "model"
+    assert result.runs == 1
+    assert "обрыв ответа" in result.comments[-1]["text"]
+    state = json.loads((result.directory / "loop.json").read_text(encoding="utf-8"))
+    assert state["status"] == "model"
+
+
+def test_day_end_horizon_settles_without_morning(tmp_path: Path) -> None:
+    from tksim.sim.runner import WorldSim
+    from tksim.world.engine import WorldEngine
+
+    start = load_scenario().clock_start
+    horizon = start.replace(hour=18)
+    engine = WorldEngine(load_scenario(), seed=4, db_path=tmp_path / "day.sqlite", bus_mode="local")
+    sim = WorldSim(engine, GapRateProvider(), seed=4)
+    _run_until(sim, horizon, None)
+    assert sim.engine.clock.now == horizon
+    assert horizon in sim.day_ends
+    assert any(entry.cost_kind == "fixed_day" and entry.company_id == COMPANY for entry in sim.ledger)
+    engine.store.close()
+
+
 def test_failed_filter_removes_the_unredacted_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src, home = _dirs(tmp_path)
 
@@ -610,14 +656,16 @@ def test_prompt_and_archive_keep_only_what_tk1_saw(tmp_path: Path) -> None:
 
 def test_parameter_proposals_stay_comments(tmp_path: Path) -> None:
     src, home = _dirs(tmp_path)
+    client = ScriptedClient([_answer(concession_step=1.0)])
     result = run_loop(
         home,
         src,
         max_runs=2,
         loop_id="loop-ideas",
         runner=ScriptedRunner([7, 8]),
-        client=ScriptedClient([_answer(concession_step=1.0)]),
+        client=client,
     )
+    assert any(item and "список предложений" in item for item in client.systems)
     ideas = [item for item in result.comments if item["kind"] == "parameter_proposals"]
     assert len(ideas) == 1
     assert ideas[0]["applied"] is False
@@ -733,8 +781,15 @@ class ScriptedClient:
         self.texts = list(texts)
         self.prompts: list[str] = []
         self.formats: list[dict[str, Any]] = []
+        self.systems: list[str | None] = []
 
-    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
+    def complete(
+        self,
+        prompt: str,
+        response_format: dict[str, Any] | None = None,
+        system: str | None = None,
+    ) -> str:
+        self.systems.append(system)
         self.prompts.append(prompt)
         self.formats.append({} if response_format is None else response_format)
         name = ""
@@ -760,8 +815,13 @@ class Boom:
     def __init__(self) -> None:
         self.called = False
 
-    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
-        del prompt, response_format
+    def complete(
+        self,
+        prompt: str,
+        response_format: dict[str, Any] | None = None,
+        system: str | None = None,
+    ) -> str:
+        del prompt, response_format, system
         self.called = True
         raise DailyAgentError("нет ключа XAI_API_KEY")
 

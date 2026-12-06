@@ -97,17 +97,23 @@ class MonthRunner:
         _reject_live_db(request.log_path, request.seed)
         scenario = scenario_at_max_speed(scenario_with_settings(request.settings_dir))
         request.log_path.parent.mkdir(parents=True, exist_ok=True)
-        engine = WorldEngine(
-            scenario,
-            seed=request.seed,
-            db_path=request.log_path,
-            bus_mode="local",
-            run_id=request.run_id,
-        )
-        sim = WorldSim(engine, self.provider, seed=request.seed, daily_agent=None)
-        sim.daily_enabled = False
-        _run_until(sim, request.horizon, request.on_day)
-        return collect(sim, rates_status(self.provider)["label"], _rates_path(self.provider)), engine.store
+        engine: WorldEngine | None = None
+        try:
+            engine = WorldEngine(
+                scenario,
+                seed=request.seed,
+                db_path=request.log_path,
+                bus_mode="local",
+                run_id=request.run_id,
+            )
+            sim = WorldSim(engine, self.provider, seed=request.seed, daily_agent=None)
+            sim.daily_enabled = False
+            _run_until(sim, request.horizon, request.on_day)
+            return collect(sim, rates_status(self.provider)["label"], _rates_path(self.provider)), engine.store
+        except Exception:
+            if engine is not None:
+                engine.store.close()
+            raise
 
 
 def _rates_path(provider: RateProvider) -> Path | None:
@@ -175,7 +181,11 @@ def _advance_without_passing(sim: WorldSim, target: datetime) -> None:
             sim.run_until(before)
         if sim.engine.clock.now < target:
             sim.engine.advance_to(target)
-            sim._accrue_fixed_costs()
+        # То же, что конец дня до прыжка на утро: разгрузка на границе признаётся, диалоги обрываются.
+        sim._refresh()
+        sim._accrue_fixed_costs()
+        sim._interrupt_dialogs(target)
+        sim.engine.flush()
         return
     sim.run_until(target)
 

@@ -25,6 +25,10 @@ SYSTEM_PROMPT = (
     "Отвечай только JSON по схеме. reasoning — по-русски. "
     "Не выдумывай ставки ATI и ₽/км: в ответе только числа схемы ТК1 и reasoning."
 )
+PROPOSAL_SYSTEM_PROMPT = (
+    "Отвечай только JSON по переданной схеме. reasoning — по-русски. "
+    "В ответе список предложений и reasoning, не числа схемы."
+)
 
 
 class GrokClient:
@@ -45,7 +49,12 @@ class GrokClient:
         self.max_tokens = max_tokens
         self.retries = retries
 
-    def complete(self, prompt: str, response_format: dict[str, Any] | None = None) -> str:
+    def complete(
+        self,
+        prompt: str,
+        response_format: dict[str, Any] | None = None,
+        system: str | None = None,
+    ) -> str:
         key = os.environ.get(API_KEY_ENV, "").strip()
         if not key:
             raise DailyAgentError(f"нет ключа {API_KEY_ENV}")
@@ -56,7 +65,7 @@ class GrokClient:
         body = {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": SYSTEM_PROMPT if system is None else system},
                 {"role": "user", "content": prompt},
             ],
             "temperature": self.temperature,
@@ -77,7 +86,9 @@ class GrokClient:
                 with urllib.request.urlopen(request, timeout=self.timeout_s, context=context) as response:
                     payload = response.read()
                 return _message_text(payload.decode("utf-8"))
-            except http.client.IncompleteRead as exc:
+            except (http.client.IncompleteRead, http.client.RemoteDisconnected) as exc:
+                raise DailyAgentError("обрыв ответа") from exc
+            except UnicodeDecodeError as exc:
                 raise DailyAgentError("обрыв ответа") from exc
             except TimeoutError as exc:
                 raise DailyAgentError("таймаут") from exc
