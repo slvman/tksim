@@ -305,7 +305,7 @@ def run_loop(
                 stop_comment(
                     run=index,
                     text=(
-                        f"Стоп: прибыль ТК1 не выросла {patience} прогона подряд. "
+                        f"Стоп: прибыль ТК1 не выросла {patience} прогона подряд.\n\n"
                         f"Лучший — прогон {best_run}, прибыль {rub(best_profit)}. "
                         "Его настройки — в каталоге best/."
                     ),
@@ -322,7 +322,7 @@ def run_loop(
                 stop_comment(
                     run=index,
                     text=(
-                        f"Стоп: достигнут предел {max_runs} прогонов. "
+                        f"Стоп: достигнут предел {max_runs} прогонов.\n\n"
                         f"Лучший — прогон {best_run}, прибыль {rub(best_profit)}."
                     ),
                 ),
