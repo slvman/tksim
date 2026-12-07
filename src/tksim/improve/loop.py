@@ -157,9 +157,9 @@ def run_loop(
     if months < 1 and horizon is None:
         raise ImproveError("месяц: нужно число больше 0")
     if client is None:
-        from tksim.improve.client import GrokClient
+        from tksim.improve.client import OpenAIClient
 
-        client = GrokClient()
+        client = OpenAIClient()
     worker = MonthRunner() if runner is None else runner
     directory, loop_name = reserve_loop_dir(home, loop_id)
     settings_dir = directory / "settings"

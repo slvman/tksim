@@ -7,7 +7,7 @@ import math
 import sys
 from pathlib import Path
 
-from tksim.improve.client import DEFAULT_MODEL, DEFAULT_TIMEOUT_S, GrokClient
+from tksim.improve.client import DEFAULT_MODEL, DEFAULT_TIMEOUT_S, OpenAIClient
 from tksim.improve.loop import ImproveClient, ImproveError, Runner, default_loop_root, run_loop
 from tksim.resources import runtime_dir
 from tksim.web.settings import SettingsError
@@ -24,7 +24,7 @@ def run(
     client: ImproveClient | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
-        description="Цикл улучшения настроек ТК1: месяц симуляции, разбор Grok, следующий прогон",
+        description="Цикл улучшения настроек ТК1: месяц симуляции, разбор OpenAI, следующий прогон",
     )
     parser.add_argument("--seed", type=int, default=4)
     parser.add_argument("--months", type=int, default=1)
@@ -61,7 +61,7 @@ def run(
     settings = runtime_dir() if args.settings is None else args.settings
     caller = client
     if caller is None:
-        caller = GrokClient(model=args.model, timeout_s=args.timeout)
+        caller = OpenAIClient(model=args.model, timeout_s=args.timeout)
     try:
         result = run_loop(
             home,
