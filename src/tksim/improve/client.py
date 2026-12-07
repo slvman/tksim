@@ -1,4 +1,4 @@
-"""Вызов Grok между прогонами. Ключ только из окружения, в журнал не пишется."""
+"""Вызов OpenAI между прогонами. Ключ только из окружения, в журнал не пишется."""
 
 from __future__ import annotations
 
@@ -14,10 +14,11 @@ import certifi
 
 from tksim.agents.daily import DailyAgentError, _message_text, _retriable
 
-API_URL = "https://api.x.ai/v1/chat/completions"
-API_KEY_ENV = "XAI_API_KEY"
-DEFAULT_MODEL = "grok-4.7"
-DEFAULT_TEMPERATURE = 0.2
+API_URL = "https://api.openai.com/v1/chat/completions"
+API_KEY_ENV = "OPENAI_API_KEY"
+DEFAULT_MODEL = "gpt-6.2-astra"
+# Прямой api.openai.com с этой сети получает 403 unsupported_country_region_territory.
+API_PROXY = "http://proxy-one.ati.st:3128"
 DEFAULT_TIMEOUT_S = 180.0
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_RETRIES = 1
@@ -31,20 +32,22 @@ PROPOSAL_SYSTEM_PROMPT = (
 )
 
 
-class GrokClient:
-    """Chat Completions xAI. Модель по умолчанию — старшая Grok."""
+class OpenAIClient:
+    """Chat Completions OpenAI. Модель по умолчанию — gpt-6.2-astra.
+
+    ``temperature`` не отправляется: модель принимает только значение по умолчанию.
+    Бюджет ответа — ``max_completion_tokens``: имя ``max_tokens`` она отклоняет.
+    """
 
     def __init__(
         self,
         *,
         model: str = DEFAULT_MODEL,
-        temperature: float = DEFAULT_TEMPERATURE,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         retries: int = DEFAULT_RETRIES,
     ) -> None:
         self.model = model
-        self.temperature = temperature
         self.timeout_s = timeout_s
         self.max_tokens = max_tokens
         self.retries = retries
@@ -68,8 +71,7 @@ class GrokClient:
                 {"role": "system", "content": SYSTEM_PROMPT if system is None else system},
                 {"role": "user", "content": prompt},
             ],
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            "max_completion_tokens": self.max_tokens,
             "response_format": response_format,
         }
         request = urllib.request.Request(
@@ -83,7 +85,7 @@ class GrokClient:
         context = ssl.create_default_context(cafile=certifi.where())
         for attempt in range(attempts):
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout_s, context=context) as response:
+                with _urlopen(request, timeout=self.timeout_s, context=context) as response:
                     payload = response.read()
                 return _message_text(payload.decode("utf-8"))
             except (http.client.IncompleteRead, http.client.RemoteDisconnected) as exc:
@@ -111,3 +113,14 @@ class GrokClient:
         if last is None:
             raise DailyAgentError("ошибка API")
         raise last
+
+
+def _urlopen(
+    request: urllib.request.Request,
+    timeout: float,
+    context: ssl.SSLContext,
+) -> Any:
+    """Открыть запрос к OpenAI через прокси, без которого эта сеть получает 403."""
+    proxy = urllib.request.ProxyHandler({"http": API_PROXY, "https": API_PROXY})
+    opener = urllib.request.build_opener(proxy, urllib.request.HTTPSHandler(context=context))
+    return opener.open(request, timeout=timeout)

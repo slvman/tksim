@@ -31,7 +31,7 @@ from tksim.archive import (
     save_archive,
 )
 from tksim.improve.__main__ import run as run_cli
-from tksim.improve.client import API_URL, DEFAULT_MODEL, GrokClient
+from tksim.improve.client import API_PROXY, API_URL, DEFAULT_MODEL, OpenAIClient
 from tksim.improve.loop import ImproveError, reserve_loop_dir, run_loop
 from tksim.improve.prompt import build_improve_prompt
 from tksim.improve.sim import (
@@ -386,15 +386,15 @@ def test_failed_run_removes_its_database(tmp_path: Path) -> None:
 
 
 def test_remote_disconnect_is_a_model_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XAI_API_KEY", "secret-token-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-token-value")
 
     def broken(request: urllib.request.Request, timeout: float = 0, context: object = None) -> object:
         del request, timeout, context
         raise http.client.RemoteDisconnected("closed")
 
-    monkeypatch.setattr(urllib.request, "urlopen", broken)
+    monkeypatch.setattr("tksim.improve.client._urlopen", broken)
     src, home = _dirs(tmp_path)
-    result = run_loop(home, src, loop_id="loop-drop", runner=ScriptedRunner([5, 9]), client=GrokClient())
+    result = run_loop(home, src, loop_id="loop-drop", runner=ScriptedRunner([5, 9]), client=OpenAIClient())
     assert result.status == "model"
     assert result.runs == 1
     assert "обрыв ответа" in result.comments[-1]["text"]
@@ -498,7 +498,7 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
 
 
 def test_incomplete_read_stops_as_a_model_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XAI_API_KEY", "secret-token-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-token-value")
 
     class _Body:
         def read(self) -> bytes:
@@ -514,10 +514,10 @@ def test_incomplete_read_stops_as_a_model_refusal(tmp_path: Path, monkeypatch: p
         del request, timeout, context
         return _Body()
 
-    monkeypatch.setattr(urllib.request, "urlopen", broken)
+    monkeypatch.setattr("tksim.improve.client._urlopen", broken)
     src, home = _dirs(tmp_path)
     runner = ScriptedRunner([5, 9])
-    result = run_loop(home, src, loop_id="loop-cut", runner=runner, client=GrokClient())
+    result = run_loop(home, src, loop_id="loop-cut", runner=runner, client=OpenAIClient())
     assert result.status == "model"
     assert result.runs == 1
     assert runner.profits == [9]
@@ -676,12 +676,12 @@ def test_parameter_proposals_stay_comments(tmp_path: Path) -> None:
     assert load_store(result.directory / "settings" / "carrier_algorithms.json").companies[COMPANY].params.concession_step == 1.0
 
 
-def test_grok_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
+def test_openai_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(DailyAgentError, match="нет ключа"):
-        GrokClient().complete("привет", {"type": "json_schema"})
+        OpenAIClient().complete("привет", {"type": "json_schema"})
 
-    monkeypatch.setenv("XAI_API_KEY", "secret-token-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-token-value")
     seen: dict[str, Any] = {}
 
     def fail(request: urllib.request.Request, timeout: float = 0, context: object = None) -> object:
@@ -692,14 +692,40 @@ def test_grok_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.Mo
         seen["body"] = json.loads(body.decode("utf-8"))
         raise urllib.error.URLError("нет сети")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    monkeypatch.setattr("tksim.improve.client._urlopen", fail)
     with pytest.raises(DailyAgentError, match="ошибка API") as caught:
-        GrokClient().complete("привет", {"type": "json_schema", "json_schema": {}})
+        OpenAIClient().complete("привет", {"type": "json_schema", "json_schema": {}})
     assert "secret-token-value" not in str(caught.value)
     assert seen["url"] == API_URL
     assert seen["body"]["model"] == DEFAULT_MODEL
+    assert seen["body"]["max_completion_tokens"] == 4000
+    assert "max_tokens" not in seen["body"]
+    assert "temperature" not in seen["body"]
     assert "stream" not in seen["body"]
     assert seen["body"]["messages"][0]["content"].startswith("Отвечай только JSON")
+
+
+def test_openai_requests_use_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-token-value")
+    seen: dict[str, Any] = {}
+
+    class _Opener:
+        def open(self, request: urllib.request.Request, timeout: float | None = None) -> object:
+            del request, timeout
+            raise urllib.error.URLError("нет сети")
+
+    def build(*handlers: object) -> _Opener:
+        for handler in handlers:
+            proxies = getattr(handler, "proxies", None)
+            if isinstance(proxies, dict):
+                seen["proxies"] = dict(proxies)
+        return _Opener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", build)
+    with pytest.raises(DailyAgentError, match="ошибка API") as caught:
+        OpenAIClient().complete("привет", {"type": "json_schema", "json_schema": {}})
+    assert "secret-token-value" not in str(caught.value)
+    assert seen["proxies"] == {"http": API_PROXY, "https": API_PROXY}
 
 
 class _ClockBox:
@@ -823,7 +849,7 @@ class Boom:
     ) -> str:
         del prompt, response_format, system
         self.called = True
-        raise DailyAgentError("нет ключа XAI_API_KEY")
+        raise DailyAgentError("нет ключа OPENAI_API_KEY")
 
 
 def _answer(**overrides: float) -> str:
