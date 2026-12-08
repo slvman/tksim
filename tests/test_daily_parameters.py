@@ -69,7 +69,7 @@ SECRET = "СЕКРЕТ-ТК2-ЖУРНАЛ-77"
 OWN_TEXT = "своя ставка 1000"
 
 
-# Числа встроенной схемы: шестнадцать параметров ТК и девять чисел блоков.
+# Числа встроенной схемы: девятнадцать параметров ТК и девять чисел блоков.
 SCHEME_KEYS = [
     "home_direction_margin",
     "out_direction_margin",
@@ -85,8 +85,11 @@ SCHEME_KEYS = [
     "round_trip_margin_pct",
     "route_day_min",
     "route_day_wait_hours",
+    "route_day_tie_rub",
     "position_value_share_pct",
     "wait_day_cost",
+    "rival_edge_rub",
+    "reply_reserve_min",
     "instant__extra",
     "wait__min",
     "wait__max",
@@ -435,8 +438,11 @@ def test_only_tk1_is_retuned_and_the_prompt_has_no_foreign_fields(scenario: Scen
             "порог пары «в круг», %",
             "норма круга на машино-день, ₽",
             "срок снижения нормы круга за простой, ч",
+            "допуск сравнения кругов, ₽",
             "учёт ценности города выгрузки, %",
             "стоимость суток ожидания груза, ₽",
+            "порог ждать другой диалог, ₽",
+            "запас до конца дня, мин",
             "«Покрывает маржу + запас?»: запас к марже",
             "«Ожидание»: окно от, мин",
             "«Ожидание»: окно до, мин",

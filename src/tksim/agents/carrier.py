@@ -53,6 +53,7 @@ from tksim.money import rubles
 from tksim.sim.planner import TripPlan, idle_since, load_deadline, plan_trip
 from tksim.sim.types import LIVE_STATES, Board, Booking, Offer, _money, _reply_text
 from tksim.world.engine import Binding, TruckRuntime
+from tksim.world.movement import seconds_until_close
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
@@ -740,7 +741,8 @@ class CarrierAgent:
         """Блок «Ожидание». None — ждать нечего, решение идёт дальше по выходу; иначе проход остановлен."""
         if node.param("mode") == WAIT_RIVAL:
             return self._pause(flow, node)
-        self._join_window(flow, node)
+        if not self._join_window(flow, node):
+            return None
         return True
 
     def _finish(self, flow: _Flow, algorithm: Algorithm, node: Node) -> bool:
@@ -1015,6 +1017,31 @@ class CarrierAgent:
             for city in {self._free_city(truck) for truck in self.world._company_trucks(carrier_id)}
         ]
         return max(shifts, default=0)
+
+    def _route_rank(self, carrier_id: str, score: RouteScore) -> tuple[float, int]:
+        """Ключ маршрута с допуском схемы: ₽ на машино-день, внутри шага — меньше доля порожнего.
+
+        Шаг — ``route_day_tie_rub``. Ноль сравнивает результат точно. Процент от лучшего круга
+        здесь не используется: ключ считается по маршруту отдельно, до того как выбран сосед.
+        """
+        return score.rank(float(self.world._company(carrier_id).flow.params.route_day_tie_rub))
+
+    def _fit_wait_seconds(self, carrier_id: str, now: datetime, seconds: float) -> float:
+        """Укоротить открываемую паузу, чтобы после неё до конца дня остался запас схемы.
+
+        Запас 0 или пауза, которая и так кончается раньше, — длина прежняя. Днём запас паузу
+        не ускоряет. Порог ставки здесь не считается. Уже открытое окно этот метод не трогает:
+        его зовут только когда паузу ставят.
+        """
+        reserve = float(self.world._company(carrier_id).flow.params.reply_reserve_min)
+        if reserve <= 0 or seconds <= 0:
+            return seconds
+        scenario = self.world.engine.scenario
+        left = seconds_until_close(now, scenario.day_start, scenario.day_end)
+        room = left - reserve * 60
+        if room <= 0:
+            return 0.0
+        return min(seconds, float(room))
 
     def _day_min(self, carrier_id: str, truck: TruckRuntime) -> float:
         """Норма круга на машино-день для этой машины, ₽. Не больше нуля — нормы нет.
@@ -1382,7 +1409,9 @@ class CarrierAgent:
             # Ожидаемый результат рейса по средней ATI на машино-день: деньги, поправка на ценность
             # города и время с подгоном. Город лучше нынешнего поднимает оценку, но не обязателен.
             expected = self._route_score(carrier_id, [(plan, average, float(cost))], since=free_at)
-            found.append(((*expected.rank(), rate / average, partner.created_at, cargo_id), offer, rate))
+            found.append(
+                ((*self._route_rank(carrier_id, expected), rate / average, partner.created_at, cargo_id), offer, rate)
+            )
         found.sort(key=lambda item: item[0])
         now = self.world.engine.clock.now
         live = [binding for binding in truck.bindings if binding.end > now]
@@ -1618,8 +1647,12 @@ class CarrierAgent:
         reason = self._decide(carrier_id, flow.cargo, offer.rate_rub, avoid=self._promised_trucks(carrier_id))[0]
         return reason or "low_rate"
 
-    def _join_window(self, flow: _Flow, node: Node) -> None:
-        """Окно одно на ТК. Длину кидает блок, который его открыл; следующие опросы ждут в том же окне."""
+    def _join_window(self, flow: _Flow, node: Node) -> bool:
+        """Окно одно на ТК. Длину кидает блок, который его открыл; следующие опросы ждут в том же окне.
+
+        False — до конца дня не осталось запаса схемы, ждать нечего: решение идёт дальше сразу.
+        Уже открытое окно запас не укорачивает.
+        """
         offer = flow.offer
         carrier_id = offer.carrier_id
         policy = self.world._company(carrier_id).policy
@@ -1632,11 +1665,15 @@ class CarrierAgent:
                 policy.carrier_offer_window_min if low is None else float(cast(int, low)),
                 policy.carrier_offer_window_max if high is None else float(cast(int, high)),
             )
-            board = Board(until=self.world._later(now, minutes * 60))
+            span = self._fit_wait_seconds(carrier_id, now, minutes * 60)
+            if span <= 0:
+                return False
+            board = Board(until=self.world._later(now, span))
             self.world.boards[carrier_id] = board
             self.world._schedule(board.until, "collect", carrier_id)
         board.offer_ids.append(offer.offer_id)
         board.nodes[offer.offer_id] = node.node_id
+        return True
 
     def _pause(self, flow: _Flow, node: Node) -> bool | None:
         """ТК молчит, пока по каждой подходящей машине жив диалог выгоднее, но не дольше срока блока.
@@ -1657,7 +1694,18 @@ class CarrierAgent:
         policy = self.world._company(offer.carrier_id).policy
         limit = node.param("limit")
         minutes = policy.carrier_stall_max_min if limit is None else int(cast(int, limit))
-        seconds = self.world._deadline(minutes, policy.carrier_stall_floor_real_s)
+        seconds = self._fit_wait_seconds(
+            offer.carrier_id, now, float(self.world._deadline(minutes, policy.carrier_stall_floor_real_s))
+        )
+        if seconds <= 0:
+            # Запаса на паузу нет: соперником остаётся только уже подтверждённая перевозка.
+            flow.patient = False
+            if not self._rival_better(flow):
+                self._stop_stall(offer)
+                return None
+            offer.stall_until = now
+            self.world.stalled.add(offer.offer_id)
+            return False
         offer.stall_until = self.world._later(now, seconds)
         self.world.stalled.add(offer.offer_id)
         self.world._schedule(offer.stall_until, "stall", offer.offer_id)
@@ -1997,7 +2045,16 @@ class CarrierAgent:
                     "route": score,
                 }
                 found.append(
-                    ((*compared.rank(), int(rate2), truck.truck_id, partner.cargo_id, partner_first), body)
+                    (
+                        (
+                            *self._route_rank(carrier_id, compared),
+                            int(rate2),
+                            truck.truck_id,
+                            partner.cargo_id,
+                            partner_first,
+                        ),
+                        body,
+                    )
                 )
         return found
 
@@ -2084,7 +2141,16 @@ class CarrierAgent:
                 "route": score,
             }
             found.append(
-                ((*compared.rank(), int(rate2), truck.truck_id, partner.cargo_id, True), body)
+                (
+                    (
+                        *self._route_rank(carrier_id, compared),
+                        int(rate2),
+                        truck.truck_id,
+                        partner.cargo_id,
+                        True,
+                    ),
+                    body,
+                )
             )
         return found
 
@@ -2430,9 +2496,9 @@ class CarrierAgent:
                 if not score.clears(self._day_min(offer.carrier_id, truck)):
                     # Правила круга выполнены, но маршрут не даёт нормы на машино-день.
                     continue
-                # Лучший маршрут — больше на машино-день, при близком результате — меньше порожнего.
+                # Лучший маршрут — больше на машино-день, в пределах допуска схемы — меньше порожнего.
                 key = (
-                    *score.rank(),
+                    *self._route_rank(offer.carrier_id, score),
                     first.deadhead_km,
                     second.deadhead_km,
                     idle_since(self.world.engine, truck),
@@ -3453,9 +3519,9 @@ class CarrierAgent:
                     if planned is None:
                         continue
                     first, second, score = planned
-                    # Лучший маршрут — больше на машино-день, при близком результате — меньше порожнего.
+                    # Лучший маршрут — больше на машино-день, в пределах допуска схемы — меньше порожнего.
                     key = (
-                        *score.rank(),
+                        *self._route_rank(carrier_id, score),
                         first.deadhead_km,
                         second.deadhead_km,
                         idle_since(self.world.engine, truck),
@@ -3831,7 +3897,7 @@ class CarrierAgent:
                 found.append(
                     (
                         (
-                            *score.rank(),
+                            *self._route_rank(inquiry.carrier_id, score),
                             first.deadhead_km,
                             second.deadhead_km,
                             idle_since(self.world.engine, truck),
@@ -4222,12 +4288,14 @@ class CarrierAgent:
         """Другой живой диалог ТК по той же машине, ради которого здесь надо подождать или отказать.
 
         Для обоих предложений сравнивается максимум из соло и исполнимой пары
-        «в круг» с уже взятым рейсом / своим грузом. Соперник должен быть строго выгоднее.
-        Пауза — ``carrier_stall_max_min``.
+        «в круг» с уже взятым рейсом / своим грузом, в ₽ на машино-день. Соперник должен
+        быть выгоднее на порог схемы ``rival_edge_rub``; ноль — любой строгий выигрыш.
+        Пауза — ``carrier_stall_max_min``, к концу дня её режет запас схемы.
         """
         own_profit = self._rival_profit(offer, truck_id)
         if own_profit is not None:
             profit = own_profit
+        edge = max(0.0, float(self.world._company(offer.carrier_id).flow.params.rival_edge_rub))
         for other_id in list(self.world._engaged):
             other = self.world.offers.get(other_id)
             if other is None or other.state not in LIVE_STATES:
@@ -4242,7 +4310,7 @@ class CarrierAgent:
             if not patient:
                 continue
             rival_profit = self._rival_profit(other, truck_id)
-            if rival_profit is not None and rival_profit > profit + 1e-6:
+            if rival_profit is not None and rival_profit > profit + edge + 1e-6:
                 return other
         return None
 

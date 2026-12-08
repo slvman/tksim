@@ -256,6 +256,15 @@
                   <span class="unit-input"><input id="tune-route-day-wait-hours" name="tune-route-day-wait-hours" type="number" min="0" step="any" data-key="route_day_wait_hours" data-type="float" data-carrier data-unit="ч" required><i>ч</i></span>
                 </div>
               </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-route-day-tie-rub">Допуск сравнения кругов</label>
+                  <p class="field-hint">Сколько ₽ на машино-день ещё не различают два маршрута. В одном таком шаге маршруты равны по деньгам, и тогда берётся меньшая доля порожнего пробега. Это рубли на машино-день, не процент от лучшего круга. 0 — сравнивать результат точно. Встроенное значение 500 — прежний шаг.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-route-day-tie-rub" name="tune-route-day-tie-rub" type="number" min="0" step="any" data-key="route_day_tie_rub" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -469,6 +478,24 @@
                 <div class="field-control">
                   <span class="unit-input"><input id="stall" name="stall" type="number" min="0" step="1" data-key="carrier_stall_max_min" data-type="int" data-unit="мин" required><i>мин</i></span>
                   <span class="unit-input"><b>пол</b><input name="stall-floor" type="number" min="0" step="1" aria-label="Пол паузы ради выгодного, секунды" data-key="carrier_stall_floor_real_s" data-type="int" data-note="пол" data-unit="с" required><i>с</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-rival-edge-rub">Порог ждать другой диалог</label>
+                  <p class="field-hint">Уже предложенную сделку ТК откладывает, только если другой живой диалог по той же машине даёт больше на столько ₽ на машино-день. 0 — достаточно любого строгого преимущества. Это не запас минут и не порог ставки.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-rival-edge-rub" name="tune-rival-edge-rub" type="number" min="0" step="any" data-key="rival_edge_rub" data-type="float" data-carrier data-unit="₽" required><i>₽</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-reply-reserve-min">Запас до конца дня</label>
+                  <p class="field-hint">Если до конца рабочего дня меньше, чем открываемая пауза плюс этот запас, ТК укорачивает окно ожидания ставки и паузу ради другого диалога так, чтобы после ожидания запас ещё остался. Днём длина прежняя. Уже открытое окно не переписывается. 0 — не укорачивать. Порог ставки не меняется.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-reply-reserve-min" name="tune-reply-reserve-min" type="number" min="0" step="1" data-key="reply_reserve_min" data-type="int" data-carrier data-unit="мин" required><i>мин</i></span>
                 </div>
               </div>
             </div>

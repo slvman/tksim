@@ -631,6 +631,104 @@ def test_pause_length_comes_from_the_block(engine: WorldEngine) -> None:
     assert (b.stall_until - engine.clock.now).total_seconds() == 12 * 60
 
 
+def test_carrier_waits_only_when_the_rival_clears_the_edge(engine: WorldEngine) -> None:
+    """Порог — ₽ на машино-день. Меньший выигрыш сделку не откладывает."""
+    sim, _rich, _cheap, a, b = _two_ready(engine)
+    truck = a.truck_id
+    assert truck is not None
+    rich_day = sim.carrier._rival_profit(a, truck)
+    cheap_day = sim.carrier._rival_profit(b, truck)
+    assert rich_day is not None and cheap_day is not None and rich_day > cheap_day
+    gap = rich_day - cheap_day
+    document = default_document()
+    document["params"]["rival_edge_rub"] = gap / 2
+    _use(engine, "ТК1", document)
+    sim._carriers()
+    assert b.state == "proposed" and b.stall_until is not None
+    sim._stop_stall(b)
+    document["params"]["rival_edge_rub"] = gap
+    _use(engine, "ТК1", document)
+    assert sim._answer_proposal(b, patient=True)
+    assert b.state == "agreed" and b.stall_until is None and "b" not in sim.stalled
+
+
+def test_day_end_reserve_does_not_shorten_a_morning_pause(engine: WorldEngine) -> None:
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 25
+    _use(engine, "ТК1", document)
+    sim, _rich, _cheap, _a, b = _two_ready(engine)
+    sim._carriers()
+    assert (b.stall_until - engine.clock.now).total_seconds() == 40 * 60
+
+
+def test_day_end_reserve_shortens_the_rival_pause(engine: WorldEngine) -> None:
+    """До 18:00 сорок минут, запас 25: пауза 40 минут режется до 15. Утром она была бы целиком."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 25
+    _use(engine, "ТК1", document)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=20))
+    sim, _rich, _cheap, _a, b = _two_ready(engine)
+    sim._carriers()
+    assert b.stall_until is not None
+    assert (b.stall_until - engine.clock.now).total_seconds() == 15 * 60
+
+
+def test_no_reserve_left_confirms_without_waiting(engine: WorldEngine) -> None:
+    """Запаса на паузу нет, соперник ещё не подтверждён — ТК отвечает сразу."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 30
+    _use(engine, "ТК1", document)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=20))
+    sim, _rich, cheap, _a, b = _two_ready(engine)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=50))
+    sim._carriers()
+    assert b.state == "agreed" and b.stall_until is None
+    sim._forwarders()
+    assert sim.deals[cheap.cargo_id].truck_id == "ТК1-1"
+
+
+def test_day_end_reserve_shortens_a_new_window_and_not_the_rate(engine: WorldEngine) -> None:
+    """Окно режется при открытии. Ставка ниже порога вечером отказывает так же, как утром."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 25
+    _node(document, "wait")["params"] = {"mode": "window", "min": 30, "max": 30}
+    _use(engine, "ТК1", document)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=20))
+    sim, cargo, _morning, _instant = _threshold_case(engine)
+    threshold = sim._min_rate("ТК1", cargo)
+    assert threshold is not None
+    now = engine.clock.now
+    waiting = _send(sim, cargo, "o-pm", threshold)
+    assert waiting.state == "sent"
+    assert sim.boards["ТК1"].until == now + timedelta(minutes=15)
+    low = _cargo(engine.clock.now, cargo_id="C-LOW")
+    sim.add_cargo(low)
+    declined = _send(sim, low, "o-low", threshold - 1)
+    assert declined.state == "declined" and declined.reason == "low_rate"
+    assert declined.counter_rate_rub == threshold
+
+
+def test_no_time_for_the_window_answers_now_without_changing_the_threshold(engine: WorldEngine) -> None:
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 30
+    _node(document, "wait")["params"] = {"mode": "window", "min": 20, "max": 20}
+    _use(engine, "ТК1", document)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=35))
+    sim, cargo, _morning, _instant = _threshold_case(engine)
+    threshold = sim._min_rate("ТК1", cargo)
+    assert threshold is not None
+    ready = _send(sim, cargo, "o-now", threshold)
+    assert ready.state == "ready" and "ТК1" not in sim.boards
+    low = _cargo(engine.clock.now, cargo_id="C-LOW")
+    sim.add_cargo(low)
+    declined = _send(sim, low, "o-low", threshold - 1)
+    assert declined.state == "declined" and declined.reason == "low_rate"
+    assert declined.counter_rate_rub == threshold
+    document["params"]["reply_reserve_min"] = 1.5
+    with pytest.raises(AlgorithmError, match="Запас до конца дня"):
+        parse_algorithm(document)
+
+
 def test_what_follows_the_pause_is_set_by_the_scheme(engine: WorldEngine) -> None:
     """После ожидания решение идёт по выходу блока, а не возвращается ко входу."""
     document = default_document()

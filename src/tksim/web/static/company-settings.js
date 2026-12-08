@@ -180,6 +180,12 @@ function summarizeAnswer() {
     low != null && high != null && low > high ? "окно ожидания: «от» больше «до»" : null,
     low != null && high != null && low <= high ? ["окно ожидания ", range(low, high, "мин")] : null,
     stall != null ? ["пауза ради выгодного до ", `${stall} мин`] : null,
+    numberAt(form, "rival_edge_rub") > 0
+      ? ["ждать, если выгоднее на ", `${number(numberAt(form, "rival_edge_rub"))} ₽`]
+      : null,
+    numberAt(form, "reply_reserve_min") > 0
+      ? ["запас до конца дня ", `${number(numberAt(form, "reply_reserve_min"))} мин`]
+      : null,
   ]);
 }
 
