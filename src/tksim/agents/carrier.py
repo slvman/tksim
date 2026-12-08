@@ -888,19 +888,42 @@ class CarrierAgent:
         """Сколько новых грузов из города эта ТК может ждать себе в рабочий день. None — судить пока не по чему.
 
         ТК не знает, сколько грузов появляется на рынке и сколько машин у других ТК. Она знает
-        свой опыт: сколько сделок заключила за рабочий день с начала прогона — столько грузов
-        ей достаётся. На города этот темп раскладывается по публичной статистике направлений
-        (``WorldSim._city_share``). Пока своих сделок меньше ``WAIT_MIN_DEALS``, темп — случайное
-        число, и оценки нет.
+        свой опыт: сколько сделок заключила за рабочий день — столько грузов ей достаётся.
+        Окно схемы ``deal_pace_days`` берёт только последние рабочие дни; 0 — с начала прогона.
+        На города этот темп раскладывается по публичной статистике направлений
+        (``WorldSim._city_share``). Пока своих сделок в окне меньше ``WAIT_MIN_DEALS``, темп —
+        случайное число, и оценки нет.
+        """
+        pace = self._deal_pace(carrier_id)
+        if pace is None:
+            return None
+        deals, days = pace
+        if deals < WAIT_MIN_DEALS or days <= 0:
+            return None
+        return deals / days * self.world._city_share(city)
+
+    def _deal_pace(self, carrier_id: str) -> tuple[int, float] | None:
+        """Сколько своих сделок и за сколько рабочих дней брать темп потока.
+
+        Окно схемы не длиннее уже прожитого прогона. 0 — все сделки с начала прогона, как раньше:
+        их число лежит в ``WorldSim._carrier_deals``, тесты логики подставляют его напрямую.
+        Положительное окно считает сделки по их времени, не этот счётчик.
         """
         world = self.world
-        deals = world._carrier_deals.get(carrier_id, 0)
-        if deals < WAIT_MIN_DEALS:
+        elapsed = self._lead_days_since_start()
+        if elapsed <= 0:
             return None
-        days = self._lead_days_since_start()
-        if days <= 0:
-            return None
-        return deals / days * world._city_share(city)
+        window = float(world._company(carrier_id).flow.params.deal_pace_days)
+        if window <= 0:
+            return world._carrier_deals.get(carrier_id, 0), elapsed
+        span = min(window, elapsed)
+        since = world._earlier(world.engine.clock.now, span * world.engine.scenario.day_seconds)
+        deals = sum(
+            1
+            for deal in world.deals.values()
+            if deal.carrier_id == carrier_id and deal.created_at >= since
+        )
+        return deals, span
 
     def _lead_days_since_start(self) -> float:
         """Рабочие дни от начала прогона до нынешнего момента: за столько ТК копила свои сделки."""
@@ -1206,11 +1229,13 @@ class CarrierAgent:
             found.append(((partner.created_at, cargo_id), offer))
         found.sort(key=lambda item: item[0])
         # Лимит вопросов — на рейс, а не на один проход: повтор после занятого лимита диалогов его не обнуляет.
+        # Число схемы отдельно от «Вопросов за один поиск» у машины без следующего рейса.
         asked = sum(1 for key in self._return_asked if key[:2] == (carrier_id, cargo.cargo_id))
+        limit = int(self.world._company(carrier_id).flow.params.return_ask_limit)
         self._return_retry.discard((carrier_id, cargo.cargo_id))
         sent = 0
         for (_created, cargo_id), offer in found:
-            if asked + sent >= RETURN_ASK_LIMIT:
+            if asked + sent >= limit:
                 break
             round_id = f"return:{carrier_id}:{cargo.cargo_id}:{cargo_id}"
             if not self._send_return_ask(carrier_id, cargo, offer, round_id):
@@ -1292,6 +1317,7 @@ class CarrierAgent:
         ahead = float(cast(float, node.param("ahead"))) * 3600
         over = float(cast(float, node.param("over")))
         step = float(cast(float, node.param("step")))
+        empty_km = int(self.world._company(carrier_id).flow.params.search_empty_km)
         now = self.world.engine.clock.now
         promised = self._promised_trucks(carrier_id)
         sent = 0
@@ -1320,7 +1346,9 @@ class CarrierAgent:
             self._next_search[truck.truck_id] = due
             # Срок следующего поиска — событие прогона: иначе в тихие часы поиск ждал бы чужого события.
             self.world._schedule(due, "seek", truck.truck_id)
-            sent += self._ask_next(carrier_id, truck, limit=limit, over_pct=over, step_pct=step)
+            sent += self._ask_next(
+                carrier_id, truck, limit=limit, over_pct=over, step_pct=step, empty_km=empty_km
+            )
         return sent > 0
 
     def _awaits_work(self, truck: TruckRuntime, ahead_seconds: float) -> bool:
@@ -1352,7 +1380,14 @@ class CarrierAgent:
         return opens if opens > now else None
 
     def _ask_next(
-        self, carrier_id: str, truck: TruckRuntime, *, limit: int, over_pct: float, step_pct: float
+        self,
+        carrier_id: str,
+        truck: TruckRuntime,
+        *,
+        limit: int,
+        over_pct: float,
+        step_pct: float,
+        empty_km: int,
     ) -> int:
         """Спросить экспедиторов о запомненных грузах, которые эта машина может взять следом.
 
@@ -1360,7 +1395,9 @@ class CarrierAgent:
         берёт груз по ней. Не проходит — ТК называет свою (блок «Назвать свою ставку»): она
         посчитана здесь же и едет с вопросом.
 
-        Груз — из любого города: порожний подгон входит в ставку. Ставка — та, что проходит порог
+        Груз — из любого города, пока порожний подгон не дальше ``empty_km``: 0 — предела нет.
+        Подгон входит в ставку. Этот предел только у поиска, который начинает сама ТК: входящий
+        запрос экспедитора его не смотрит. Ставка — та, что проходит порог
         именно этой машины: себестоимость с её подгоном, её маржа и поправка на ценность города.
         Спрашивается груз, по которому эта ставка не выше средней ATI больше чем на ``over_pct``
         процентов и ниже той, что ТК по этому грузу уже называла, не меньше чем на ``step_pct``
@@ -1391,6 +1428,9 @@ class CarrierAgent:
                 continue
             plan = plan_trip(self.world.engine, truck, partner)
             if plan is None or self._blocks_own(carrier_id, plan):
+                continue
+            if empty_km > 0 and plan.deadhead_km > empty_km:
+                # Дальше предела своего поиска груз не спрашивается. Ровно предел ещё берётся.
                 continue
             cost = self.world._trip_cost(partner, carrier_id, plan.deadhead_km)
             if cost is None:

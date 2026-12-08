@@ -198,6 +198,17 @@ function summarizeRating() {
   ]);
 }
 
+function summarizeSearch() {
+  const asks = numberAt(form, "return_ask_limit");
+  const empty = numberAt(form, "search_empty_km");
+  const pace = numberAt(form, "deal_pace_days");
+  setSum("#sum-search", [
+    asks != null ? ["обратный груз — ", `${asks} вопр.`] : null,
+    empty != null && empty > 0 ? ["подгон своего поиска до ", `${empty} км`] : null,
+    pace != null && pace > 0 ? ["темп сделок за ", `${number(pace)} сут.`] : null,
+  ]);
+}
+
 function summarize() {
   summarizeCompany();
   summarizeFleet();
@@ -207,6 +218,7 @@ function summarize() {
   summarizeMargin();
   summarizePoll();
   summarizeAnswer();
+  summarizeSearch();
   summarizeRating();
 }
 
