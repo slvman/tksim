@@ -19,8 +19,10 @@
 раньше был зашит в коде. Обязателен только вход «Шаг переговоров по грузу»: схема без
 остального входа идёт от него по встроенной цепочке.
 
-Числа блоков по умолчанию пусты: блок берёт число из настроек компании. Общих параметров,
-как у ТК, у схемы экспедитора нет — маржа, пол и сроки живут в настройках компании.
+Числа блоков по умолчанию пусты: блок берёт число из настроек компании. Маржа, пол и сроки
+раунда живут в настройках компании. Четыре числа схемы — запас до конца дня, порог отказов
+«низкая ставка», размер первого опроса и порядок готовых ТК — общие для всех решений
+этого экспедитора.
 
 Здесь только модель: разбор, проверка и запись в JSON. Общие части (блок, связь, проверка
 цепочек) — в ``tksim.algorithm``. Файл с вариантами компаний — в ``tksim.web.algorithm``.
@@ -29,7 +31,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from tksim.algorithm import (
@@ -54,7 +56,19 @@ from tksim.algorithm import (
 # 2 — после «Груз ещё предлагается?» в цепочке вопроса ТК стоит «Запомнить ставку ТК»: ТК может
 #     назвать в вопросе свою ставку, и она становится её встречной в этих переговорах.
 #     Файл версии 1 получает блок при чтении.
-VERSION = 2
+# 3 — четыре числа схемы: запас до конца дня (только новые диалоги этого экспедитора),
+#     сколько разных ТК должны отказать «низкая ставка», сколько ТК спросить в первом опросе
+#     и чем сравнивать готовых. Блоки те же. Файл версии 1–2 без этих чисел получает
+#     встроенные значения: 0, 1, 0 и «ранняя подача» — прежнее поведение.
+VERSION = 3
+
+# Чем сравнивать несколько ТК, ответивших «Готов». Остальные два признака — запасные, в прежнем порядке.
+READY_ORDERS = (
+    ("eta", "ранняя подача"),
+    ("rating", "высокий рейтинг"),
+    ("rate", "низкая ставка"),
+)
+READY_ORDER_DEFAULT = "eta"
 
 CARGO = "cargo"
 ROUND = "round"
@@ -80,6 +94,58 @@ GROUPS = {
 
 # То же число, что ``tksim.agents.rules.CARRIER_ASK_OVER_PCT``: оттуда импорт замкнул бы сценарий на агентов.
 ASK_OVER_PCT = 10.0
+
+PARAM_SPECS: tuple[ParamSpec, ...] = (
+    ParamSpec(
+        "reply_reserve_min",
+        "Запас до конца дня",
+        "integer",
+        0,
+        unit="мин",
+        group="Новые диалоги",
+        hint="За сколько минут до конца рабочего дня этот экспедитор перестаёт открывать новые диалоги. "
+        "Уже открытый диалог идёт до системной тишины и конца дня. 0 — только общая тишина системы, "
+        "как раньше. Общую тишину для остальных компаний это число не меняет.",
+        name="запас до конца дня",
+    ),
+    ParamSpec(
+        "low_rate_carriers",
+        "Порог отказов «низкая ставка»",
+        "integer",
+        1,
+        unit="шт.",
+        group="Маржа",
+        hint="Сколько разных ТК в раунде должны отказать из-за низкой ставки, прежде чем снижать маржу. "
+        "Это число компаний, не рубли. 1 — достаточно одного такого отказа, как раньше.",
+        minimum=1,
+        name="порог отказов «низкая ставка»",
+    ),
+    ParamSpec(
+        "first_ask_limit",
+        "ТК в первом опросе",
+        "integer",
+        0,
+        unit="шт.",
+        group="Опрос",
+        hint="Сколько ТК сразу спросить в первом заходе, без своей ставки. Длина очереди в следующих "
+        "раундах — по-прежнему «ТК в очереди раунда» в настройках компании. 0 — первый опрос берёт "
+        "ту же длину, что очередь.",
+        name="ТК в первом опросе",
+    ),
+    ParamSpec(
+        "ready_order",
+        "Порядок готовых ТК",
+        "choice",
+        READY_ORDER_DEFAULT,
+        group="Сделка",
+        hint="Когда несколько ТК ответили «Готов», по чему выбирать первой. Остальные два признака "
+        "ломают равенство в прежнем порядке: ранняя подача, высокий рейтинг, низкая ставка. "
+        "Встроенный порядок — ранняя подача.",
+        choices=READY_ORDERS,
+        minimum=None,
+    ),
+)
+_PARAM_SPEC = {spec.key: spec for spec in PARAM_SPECS}
 
 # Поля настроек компании, из которых блок берёт пустое число.
 INHERITED = (
@@ -170,8 +236,9 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "fw_dialogs_open",
         "Диалоги ещё открыты?",
         "check",
-        "«Да», пока до конца рабочего дня больше минут, чем «тишина перед концом дня» в настройках системы. "
-        "«Нет» — новый диалог сегодня уже не открыть.",
+        "«Да», пока до конца рабочего дня больше минут, чем тишина системы и запас схемы этого "
+        "экспедитора. Запас 0 — только общая тишина. «Нет» — новый диалог сегодня уже не открыть. "
+        "Уже открытый диалог и чужие компании запас не трогает.",
         ports=_YES_NO,
         stages=(ROUND, STEP),
     ),
@@ -216,8 +283,9 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "fw_ask_prices",
         "Запросить ставки у ТК",
         "answer",
-        "Первый раунд: всем отобранным ТК сразу уходит описание груза и вопрос «какая ставка на перевозку?». "
-        "Своей ставки экспедитор не называет. Груз переходит в «поиск».",
+        "Первый раунд: отобранным ТК сразу уходит описание груза и вопрос «какая ставка на перевозку?». "
+        "Сколько их — число схемы «ТК в первом опросе»; 0 — столько же, сколько в очереди следующих "
+        "раундов. Своей ставки экспедитор не называет. Груз переходит в «поиск».",
         stages=(ROUND,),
         params=(_COLLECT,),
     ),
@@ -411,8 +479,10 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "fw_propose_deal",
         "Предложить сделку",
         "answer",
-        "Экспедитор предлагает сделку лучшей готовой ТК: раньше подача, выше рейтинг, дешевле ставка. "
-        "Машина ещё не бронируется: ждём «Подтверждаю перевозку». Срок ответа — число блока.",
+        "Экспедитор предлагает сделку лучшей готовой ТК. Чем сравнивать первой — число схемы "
+        "«Порядок готовых ТК»: ранняя подача, высокий рейтинг или низкая ставка. Остальные два "
+        "признака ломают равенство. Машина ещё не бронируется: ждём «Подтверждаю перевозку». "
+        "Срок ответа — число блока.",
         stages=(STEP,),
         params=(
             ParamSpec(
@@ -439,8 +509,8 @@ BLOCK_LIST: tuple[BlockType, ...] = (
         "fw_low_declined",
         "Отказ «низкая ставка» и маржа выше пола?",
         "check",
-        "«Да», если в раунде хотя бы одна ТК отказала из-за низкой ставки, а маржу экспедитора ещё есть "
-        "куда снижать.",
+        "«Да», если в раунде из-за низкой ставки отказало не меньше разных ТК, чем порог схемы, "
+        "а маржу экспедитора ещё есть куда снижать. Порог 1 — достаточно одного отказа.",
         ports=_YES_NO,
         stages=(STEP,),
     ),
@@ -616,13 +686,28 @@ REQUIRED_ENTRY = "fw_step"
 
 
 @dataclass(frozen=True, slots=True)
+class ForwarderParams:
+    """Числа экспедитора, общие для всех его решений. Значения по умолчанию — прежнее поведение."""
+
+    reply_reserve_min: int = 0
+    low_rate_carriers: int = 1
+    first_ask_limit: int = 0
+    ready_order: str = READY_ORDER_DEFAULT
+
+    def to_dict(self) -> dict[str, int | str]:
+        return {spec.key: getattr(self, spec.key) for spec in PARAM_SPECS}
+
+
+@dataclass(frozen=True, slots=True)
 class ForwarderAlgorithm(Scheme):
-    """Схема экспедитора: только блоки и связи. Общих параметров у неё нет."""
+    """Схема экспедитора: блоки, связи и четыре общих числа."""
+
+    params: ForwarderParams = field(default_factory=ForwarderParams)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": VERSION,
-            "params": {},
+            "params": self.params.to_dict(),
             "nodes": [node.to_dict() for node in self.nodes],
             "edges": [edge.to_dict() for edge in self.edges],
         }
@@ -636,14 +721,30 @@ def parse_algorithm(payload: Any) -> ForwarderAlgorithm:
     unknown = sorted(set(data) - {"version", "params", "nodes", "edges"})
     if unknown:
         raise AlgorithmError(f"Неизвестное поле: {unknown[0]}")
-    params = data.get("params", {})
-    if not isinstance(params, dict) or params:
-        raise AlgorithmError("У схемы экспедитора нет общих параметров: числа стоят в блоках")
+    params = _parse_params(data.get("params", {}))
     nodes = _parse_nodes(data.get("nodes"), BLOCKS)
     edges = _parse_edges(data.get("edges", []), {node.node_id: node for node in nodes})
-    algorithm = ForwarderAlgorithm(nodes=nodes, edges=edges)
+    algorithm = ForwarderAlgorithm(params=params, nodes=nodes, edges=edges)
     _check_flow(algorithm)
     return algorithm
+
+
+def _parse_params(raw: Any) -> ForwarderParams:
+    if not isinstance(raw, dict):
+        raise AlgorithmError("Параметры экспедитора: ожидается объект")
+    data = cast(dict[str, Any], raw)
+    unknown = sorted(set(data) - set(_PARAM_SPEC))
+    if unknown:
+        raise AlgorithmError(f"Параметры экспедитора: неизвестное поле «{unknown[0]}»")
+    values: dict[str, Any] = {}
+    for spec in PARAM_SPECS:
+        if spec.key not in data:
+            continue
+        value = _value(data[spec.key], spec, where="Параметры экспедитора")
+        if value is None:
+            raise AlgorithmError(f"Параметры экспедитора: «{spec.label}» — нужно значение")
+        values[spec.key] = value
+    return ForwarderParams(**values)
 
 
 def _check_flow(algorithm: ForwarderAlgorithm) -> None:
@@ -664,8 +765,9 @@ def upgrade_document(payload: Any) -> Any:
     """Схема из файла прежней версии получает блоки, которых в ней ещё не было.
 
     Версия 1 — после каждого «Груз ещё предлагается?» по выходу «да» встаёт «Запомнить ставку ТК»,
-    за ним — прежнее продолжение. Документ нынешней версии не меняется: если блока в нём нет,
-    его убрали намеренно.
+    за ним — прежнее продолжение. Версии 1–2 — в числа схемы записываются запас до конца дня,
+    порог отказов «низкая ставка», размер первого опроса и порядок готовых ТК, встроенные
+    значения. Документ нынешней версии не меняется: если блока в нём нет, его убрали намеренно.
     """
     if not isinstance(payload, dict):
         return payload
@@ -683,7 +785,53 @@ def upgrade_document(payload: Any) -> Any:
     all_edges = [dict(item) for item in edges]
     if version < 2:
         _splice_note_rate(all_nodes, all_edges)
-    return {**data, "version": VERSION, "nodes": all_nodes, "edges": all_edges}
+    params = _search_params(data.get("params"))
+    return {**data, "version": VERSION, "params": params, "nodes": all_nodes, "edges": all_edges}
+
+
+def _search_params(raw: Any) -> dict[str, Any]:
+    """Файл версии 1–2: четыре числа схемы записываются явно, встроенными значениями."""
+    params = dict(raw) if isinstance(raw, dict) else {}
+    if "reply_reserve_min" not in params:
+        params["reply_reserve_min"] = 0
+    if "low_rate_carriers" not in params:
+        params["low_rate_carriers"] = 1
+    if "first_ask_limit" not in params:
+        params["first_ask_limit"] = 0
+    if "ready_order" not in params:
+        params["ready_order"] = READY_ORDER_DEFAULT
+    return params
+
+
+def upgrade_notes(payload: Any) -> list[str]:
+    """Что чтение файла прежней версии меняет в стратегии экспедитора.
+
+    Встроенные значения четырёх чисел повторяют прежний ход, поэтому заметка только называет
+    ручки. Файл нынешней версии ничего не меняет.
+    """
+    if not isinstance(payload, dict):
+        return []
+    version = payload.get("version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version >= VERSION:
+        return []
+    raw = payload.get("params")
+    params = raw if isinstance(raw, dict) else {}
+    pieces: list[str] = []
+    if "reply_reserve_min" not in params:
+        pieces.append("«Запас до конца дня» 0 мин — только общая тишина системы")
+    if "low_rate_carriers" not in params:
+        pieces.append("«Порог отказов «низкая ставка»» 1 — достаточно одного отказа")
+    if "first_ask_limit" not in params:
+        pieces.append("«ТК в первом опросе» 0 — столько же, сколько в очереди дальше")
+    if "ready_order" not in params:
+        pieces.append("«Порядок готовых ТК» — ранняя подача, затем рейтинг и ставка")
+    if not pieces:
+        return []
+    return [
+        "Добавлены числа схемы экспедитора. Встроенные значения повторяют прежнее поведение: "
+        + "; ".join(pieces)
+        + "."
+    ]
 
 
 def _splice_note_rate(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> None:
@@ -881,7 +1029,7 @@ def default_document() -> dict[str, Any]:
     ]
     return {
         "version": VERSION,
-        "params": {},
+        "params": ForwarderParams().to_dict(),
         "nodes": nodes,
         "edges": [{"from": source, "port": port, "to": target} for source, port, target in links],
     }
@@ -891,12 +1039,18 @@ DEFAULT_ALGORITHM = parse_algorithm(default_document())
 
 
 def scheme_numbers(algorithm: ForwarderAlgorithm, inherited: Mapping[str, float]) -> tuple[Number, ...]:
-    """Числа блоков, до которых доходит решение. Пустое число уже заменено настройкой компании.
+    """Числа схемы: общие параметры, затем числа блоков, до которых доходит решение.
 
-    Общих параметров, как у ТК, у схемы нет: пол маржи, очередь ТК и фиксированные расходы
-    сюда не входят. Ключ числа — ``<id блока>__<параметр>``.
+    Пустое число блока уже заменено настройкой компании. Пол маржи, очередь ТК и фиксированные
+    расходы сюда не входят. Ключ числа блока — ``<id блока>__<параметр>``.
     """
     numbers: list[Number] = []
+    for spec in PARAM_SPECS:
+        if not spec.numeric:
+            continue
+        numbers.append(
+            _number(spec.key, spec.name or spec.label, float(getattr(algorithm.params, spec.key)), spec, None)
+        )
     live = reachable(algorithm)
     for node in algorithm.nodes:
         if node.node_id not in live:
@@ -939,10 +1093,15 @@ def with_numbers(
     unknown = sorted(set(values) - set(known))
     if unknown:
         raise AlgorithmError(f"В схеме нет числа «{unknown[0]}»")
+    params: dict[str, Any] = dict(algorithm.params.to_dict())
     nodes: dict[str, dict[str, ParamValue]] = {node.node_id: dict(node.params) for node in algorithm.nodes}
     for key, value in values.items():
         number = known[key]
-        node = cast(Node, algorithm.node(cast(str, number.node_id)))
+        if number.node_id is None:
+            spec = _PARAM_SPEC[key]
+            params[key] = _value(value, spec, where="Параметры экспедитора")
+            continue
+        node = cast(Node, algorithm.node(number.node_id))
         spec = next(item for item in node.block.params if item.key == number.param)
         checked = _value(value, spec, where=f"Блок «{node.label}»")
         current = nodes[node.node_id][spec.key]
@@ -951,6 +1110,7 @@ def with_numbers(
         nodes[node.node_id][spec.key] = checked
     changed = replace(
         algorithm,
+        params=ForwarderParams(**params),
         nodes=tuple(replace(node, params=tuple(nodes[node.node_id].items())) for node in algorithm.nodes),
     )
     _check_flow(changed)
@@ -961,7 +1121,7 @@ def catalog() -> dict[str, Any]:
     """Палитра для редактора: типы блоков, их выходы и числа, подписи групп и стадий."""
     return {
         "blocks": [block.to_dict() for block in BLOCK_LIST],
-        "params": [],
+        "params": [spec.to_dict() for spec in PARAM_SPECS],
         "stages": STAGE_RU,
         "tuning_keys": [],
         "groups": {key: {"one": one, "many": many} for key, (one, many) in GROUPS.items()},

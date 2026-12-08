@@ -29,11 +29,13 @@ from tksim.forwarder_algorithm import (
     catalog,
     default_document,
     parse_algorithm,
+    upgrade_document,
+    upgrade_notes,
 )
 from tksim.rates.provider import GapRateProvider
 from tksim.scenario import Policy, with_forwarder_algorithm
 from tksim.sim.runner import WorldSim
-from tksim.sim.types import Negotiation
+from tksim.sim.types import Negotiation, Offer
 from tksim.web.app import create_app
 from tksim.web.settings import SettingsError
 from tksim.world.engine import WorldEngine
@@ -91,7 +93,13 @@ def test_blocks_do_not_collide_with_the_carrier_scheme() -> None:
     assert inherited == set(INHERITED)
     assert inherited <= set(Policy.__dataclass_fields__)
     listed = catalog()
-    assert listed["params"] == [] and listed["required_entry"] == REQUIRED_ENTRY
+    assert [item["key"] for item in listed["params"]] == [
+        "reply_reserve_min",
+        "low_rate_carriers",
+        "first_ask_limit",
+        "ready_order",
+    ]
+    assert listed["required_entry"] == REQUIRED_ENTRY
     assert {block["group"] for block in listed["blocks"]} == set(listed["groups"])
 
 
@@ -129,7 +137,7 @@ def test_scheme_check_names_the_problem() -> None:
     with pytest.raises(AlgorithmError, match="Вход «ТК спросила «груз ещё в силе\\?»» должен быть один"):
         parse_algorithm(document)
 
-    with pytest.raises(AlgorithmError, match="нет общих параметров"):
+    with pytest.raises(AlgorithmError, match="неизвестное поле «margin_min»"):
         parse_algorithm({**default_document(), "params": {"margin_min": 1}})
 
     document = default_document()
@@ -411,3 +419,180 @@ def test_corrupt_forwarder_file_is_reported(tmp_path: Path) -> None:
     )
     with pytest.raises(SettingsError, match="есть только у экспедитора"):
         _app(tmp_path)
+
+
+def test_old_forwarder_file_gets_the_builtin_knobs() -> None:
+    """Файл версии 2 этих чисел не знал: при чтении они встают как прежний ход."""
+    old = default_document()
+    old["version"] = 2
+    old["params"] = {}
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    assert upgraded["params"]["reply_reserve_min"] == 0
+    assert upgraded["params"]["low_rate_carriers"] == 1
+    assert upgraded["params"]["first_ask_limit"] == 0
+    assert upgraded["params"]["ready_order"] == "eta"
+    assert parse_algorithm(upgraded) == DEFAULT_ALGORITHM
+    assert upgrade_document(upgraded) is upgraded
+    notes = upgrade_notes(old)
+    assert len(notes) == 1 and "прежнее поведение" in notes[0]
+    own = dict(old, params={"reply_reserve_min": 40, "low_rate_carriers": 2})
+    migrated = upgrade_document(own)
+    assert migrated["params"]["reply_reserve_min"] == 40
+    assert migrated["params"]["low_rate_carriers"] == 2
+    assert migrated["params"]["first_ask_limit"] == 0
+    own_notes = upgrade_notes(own)
+    assert len(own_notes) == 1 and "первом опросе" in own_notes[0]
+    assert "Запас до конца дня" not in own_notes[0]
+
+
+def test_reserve_stops_only_this_forwarders_new_dialogs(engine: WorldEngine) -> None:
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 40
+    _use(engine, document)
+    sim = _sim(engine)
+    morning = engine.clock.now
+    assert sim.forwarder._may_open("Эксп1") and sim.forwarder._may_open("Эксп2")
+    engine.advance_to(morning.replace(hour=17, minute=30))
+    # До конца дня 30 минут: системная тишина ещё не наступила, запас Эксп1 уже закрыл новые диалоги.
+    assert not sim.forwarder._may_open("Эксп1")
+    assert sim.forwarder._may_open("Эксп2")
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    sim._forwarders()
+    assert _types(sim) == []
+    assert sim.negotiations["C-EXT"].next_round_at == sim._next_morning(engine.clock.now)
+
+
+def test_reserve_still_answers_in_an_open_dialog(engine: WorldEngine) -> None:
+    """В 17:30 системная тишина ещё не наступила: ответ в открытом диалоге уходит, новый диалог нет."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 40
+    _use(engine, document)
+    sim = _sim(engine)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=cargo.cargo_id, title="ETK")
+    assert dialog is not None
+    sim.offers["q"] = Offer(
+        "q",
+        cargo.cargo_id,
+        "Эксп1",
+        "ТК1",
+        1,
+        0,
+        "quoted",
+        counter_rate_rub=15_000,
+        conversation_id=dialog.conversation_id,
+        ask_price=True,
+    )
+    negotiation = Negotiation("Эксп1", 20, price_asked=True, offered={"ТК1": "q"}, round=1)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=30))
+    assert sim._dialogs_allowed() and not sim.forwarder._may_open("Эксп1")
+    assert sim.forwarder._send_counters("Эксп1", cargo, negotiation) is True
+    assert negotiation.countered == {"ТК1"}
+    negotiation.queue = ["ТК2"]
+    negotiation.pending_rates["ТК2"] = 16_000
+    assert sim.forwarder._outreach_next("Эксп1", cargo, negotiation) is False
+    assert negotiation.queue == ["ТК2"]
+
+
+def test_reserve_skips_a_closed_head_and_answers_the_open_dialog(engine: WorldEngine) -> None:
+    """Закрытый диалог в голове очереди не откатывает ответ ТК, чей диалог ещё открыт."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 40
+    _use(engine, document)
+    sim = _sim(engine)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    closed = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК2", cargo_id=cargo.cargo_id, title="ETK")
+    opened = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=cargo.cargo_id, title="ETK")
+    assert closed is not None and opened is not None
+    sim.bus.close(closed.conversation_id)
+    sim.offers["closed"] = Offer(
+        "closed",
+        cargo.cargo_id,
+        "Эксп1",
+        "ТК2",
+        1,
+        0,
+        "quoted",
+        counter_rate_rub=15_000,
+        conversation_id=closed.conversation_id,
+        ask_price=True,
+    )
+    sim.offers["open"] = Offer(
+        "open",
+        cargo.cargo_id,
+        "Эксп1",
+        "ТК1",
+        1,
+        0,
+        "quoted",
+        counter_rate_rub=15_000,
+        conversation_id=opened.conversation_id,
+        ask_price=True,
+    )
+    negotiation = Negotiation(
+        "Эксп1", 20, price_asked=True, offered={"ТК2": "closed", "ТК1": "open"}, round=1
+    )
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=30))
+    assert sim._dialogs_allowed() and not sim.forwarder._may_open("Эксп1")
+    assert sim.forwarder._send_counters("Эксп1", cargo, negotiation) is True
+    assert negotiation.countered == {"ТК1"}
+    assert negotiation.queue == ["ТК2"]
+    assert negotiation.pending_rates["ТК2"] == 15_000
+    assert not sim.forwarder._dialog_open("Эксп1", "ТК2", cargo.cargo_id)
+
+
+def test_margin_cut_waits_for_several_low_rate_refusals(engine: WorldEngine) -> None:
+    document = default_document()
+    document["params"]["low_rate_carriers"] = 2
+    _use(engine, document)
+    sim = _sim(engine)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    one = Negotiation("Эксп1", 20, price_asked=True, offered={"ТК1": "only"})
+    sim.offers["only"] = _declined(sim, cargo, "only", "low_rate")
+    assert sim.forwarder._advance_negotiation("Эксп1", cargo, one) is True
+    assert not one.pending_cut and one.next_round_at is not None
+    two = Negotiation("Эксп1", 20, price_asked=True, offered={"ТК1": "a", "ТК2": "b"})
+    sim.offers["a"] = sim.offers["only"]
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК2", cargo_id=cargo.cargo_id, title="b")
+    assert dialog is not None
+    sim.offers["b"] = Offer(
+        "b", cargo.cargo_id, "Эксп1", "ТК2", 1, 8_000, "declined", reason="low_rate", conversation_id=dialog.conversation_id
+    )
+    assert sim.forwarder._advance_negotiation("Эксп1", cargo, two) is True
+    assert two.pending_cut
+
+
+def test_first_ask_limit_does_not_change_the_later_queue(engine: WorldEngine) -> None:
+    document = default_document()
+    document["params"]["first_ask_limit"] = 1
+    _use(engine, document)
+    sim = WorldSim(engine, GapRateProvider(), seed=3)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    sim._forwarders()
+    asks = [item for item in sim.bus.messages.values() if item.envelope and item.envelope.get("type") == "ask_price"]
+    assert len(asks) == 1
+    assert engine.scenario.find_company("Эксп1").policy.fanout_local == 5
+    assert len(sim.forwarder._targets("Эксп1", cargo)) == 3
+
+
+def test_ready_order_can_prefer_the_lower_rate(engine: WorldEngine) -> None:
+    sim = _sim(engine)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    now = engine.clock.now
+    early = Offer("early", cargo.cargo_id, "Эксп1", "ТК1", 1, 20_000, "ready", eta=now + timedelta(hours=2))
+    cheap = Offer("cheap", cargo.cargo_id, "Эксп1", "ТК2", 1, 9_000, "ready", eta=now + timedelta(hours=6))
+    sim.offers["early"] = early
+    sim.offers["cheap"] = cheap
+    negotiation = Negotiation("Эксп1", 20, offered={"ТК1": "early", "ТК2": "cheap"})
+    assert sim.forwarder._next_ready(negotiation) is early
+    document = default_document()
+    document["params"]["ready_order"] = "rate"
+    _use(engine, document)
+    assert sim.forwarder._next_ready(negotiation) is cheap

@@ -49,10 +49,13 @@ def test_home_is_separate_from_the_carrier_loop() -> None:
     assert default_loop_root() != carrier_loop_root()
 
 
-def test_builtin_scheme_has_fifteen_numbers() -> None:
+def test_builtin_scheme_has_its_numbers() -> None:
     company = load_scenario().find_company(COMPANY)
     numbers = values_map(company)
-    assert len(numbers) == 15
+    assert len(numbers) == 18
+    assert numbers["reply_reserve_min"] == 0
+    assert numbers["low_rate_carriers"] == 1
+    assert numbers["first_ask_limit"] == 0
     assert numbers["cargo_margin__desired"] == company.policy.margin_pct
     assert numbers["step_counter__over"] == 10
     outline = scheme_outline(company)

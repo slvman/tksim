@@ -165,7 +165,7 @@ def test_forwarder_scheme_remembers_the_rate_the_carrier_names() -> None:
     old["version"] = 1
     forwarder_scheme.parse_algorithm(dict(old))
     upgraded = forwarder_scheme.upgrade_document(old)
-    assert upgraded["version"] == forwarder_scheme.VERSION == 2
+    assert upgraded["version"] == forwarder_scheme.VERSION == 3
     assert len(upgraded["nodes"]) == len(old["nodes"]) + 1
     parsed = forwarder_scheme.parse_algorithm(upgraded)
     spliced = parsed.follow(parsed.node("asked_offered"), "yes")  # type: ignore[arg-type]
