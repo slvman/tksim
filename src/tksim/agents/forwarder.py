@@ -690,10 +690,15 @@ class ForwarderAgent:
         """
         if self._live_offers(negotiation):
             return False
-        if not self._may_open(forwarder_id):
+        if not self.world._dialogs_allowed():
             return False
         while negotiation.queue:
-            carrier_id = negotiation.queue.pop(0)
+            carrier_id = negotiation.queue[0]
+            # Запас режет только новый диалог. Ответ в уже открытом уходит, а закрытая паузой
+            # ТК остаётся в очереди до следующего окна.
+            if not self._dialog_open(forwarder_id, carrier_id, cargo.cargo_id) and not self._may_open(forwarder_id):
+                return False
+            negotiation.queue.pop(0)
             rate = negotiation.pending_rates.pop(
                 carrier_id,
                 float(offer_rate(cargo.price_rub or 0, negotiation.margin_pct)),
@@ -797,7 +802,7 @@ class ForwarderAgent:
             if self._same_rate_just_named(negotiation, carrier_id, ceiling, cargo.cargo_id):
                 continue
             batch.append((carrier_id, ceiling))
-        if not batch or not self._may_open(forwarder_id):
+        if not batch or not self.world._dialogs_allowed():
             return False
         if self._live_offers(negotiation):
             return False
@@ -1005,6 +1010,11 @@ class ForwarderAgent:
 
     def _dialog_title(self, cargo: Cargo) -> str:
         return f"ETK {cargo.cargo_id} {self.world._route(cargo.origin, cargo.dest)}"
+
+    def _dialog_open(self, forwarder_id: str, carrier_id: str, cargo_id: str) -> bool:
+        """Диалог с этой ТК по этому грузу уже открыт: в нём можно ответить и в запас до конца дня."""
+        existing = self.world.bus.find(forwarder_id, carrier_id, cargo_id)
+        return existing is not None and existing.open
 
     def _may_open(self, forwarder_id: str) -> bool:
         """Новый диалог этого экспедитора.

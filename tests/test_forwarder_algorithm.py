@@ -464,6 +464,39 @@ def test_reserve_stops_only_this_forwarders_new_dialogs(engine: WorldEngine) -> 
     assert sim.negotiations["C-EXT"].next_round_at == sim._next_morning(engine.clock.now)
 
 
+def test_reserve_still_answers_in_an_open_dialog(engine: WorldEngine) -> None:
+    """В 17:30 системная тишина ещё не наступила: ответ в открытом диалоге уходит, новый диалог нет."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 40
+    _use(engine, document)
+    sim = _sim(engine)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    dialog = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=cargo.cargo_id, title="ETK")
+    assert dialog is not None
+    sim.offers["q"] = Offer(
+        "q",
+        cargo.cargo_id,
+        "Эксп1",
+        "ТК1",
+        1,
+        0,
+        "quoted",
+        counter_rate_rub=15_000,
+        conversation_id=dialog.conversation_id,
+        ask_price=True,
+    )
+    negotiation = Negotiation("Эксп1", 20, price_asked=True, offered={"ТК1": "q"}, round=1)
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=30))
+    assert sim._dialogs_allowed() and not sim.forwarder._may_open("Эксп1")
+    assert sim.forwarder._send_counters("Эксп1", cargo, negotiation) is True
+    assert negotiation.countered == {"ТК1"}
+    negotiation.queue = ["ТК2"]
+    negotiation.pending_rates["ТК2"] = 16_000
+    assert sim.forwarder._outreach_next("Эксп1", cargo, negotiation) is False
+    assert negotiation.queue == ["ТК2"]
+
+
 def test_margin_cut_waits_for_several_low_rate_refusals(engine: WorldEngine) -> None:
     document = default_document()
     document["params"]["low_rate_carriers"] = 2
