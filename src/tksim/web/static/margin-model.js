@@ -175,9 +175,12 @@
         if (floorRubPerDay <= 0) return true;
         return resultRub + 1e-6 >= floorRubPerDay * days;
       },
-      /* Ключ выбора: больше на машино-день шагами по 500 ₽, затем меньше доля порожнего шагами по 5 пунктов. */
-      rank() {
-        return [-Math.floor(dayRub / ROUTE_DAY_STEP), roundHalfEven(emptyShare / ROUTE_EMPTY_STEP)];
+      /* Ключ выбора: больше на машино-день шагами dayStep ₽ (встроенные 500 — допуск схемы),
+         затем меньше доля порожнего шагами по 5 пунктов. Шаг не больше нуля — результат точно. */
+      rank(dayStep = ROUTE_DAY_STEP) {
+        const empty = roundHalfEven(emptyShare / ROUTE_EMPTY_STEP);
+        if (dayStep <= 0) return [-dayRub, empty];
+        return [-Math.floor(dayRub / dayStep), empty];
       },
     };
   }

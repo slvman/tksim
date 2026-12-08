@@ -78,6 +78,9 @@ def test_company_form_covers_carrier_fields_and_marks_carrier_only_inputs(tmp_pa
                 "round_trip_margin_pct",
                 "route_day_min",
                 "route_day_wait_hours",
+                "route_day_tie_rub",
+                "rival_edge_rub",
+                "reply_reserve_min",
                 "concession_step",
                 # Остальные «Параметры ТК» схемы: на странице компании те же числа.
                 "out_direction_margin",

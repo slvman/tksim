@@ -25,6 +25,7 @@ from tksim.agents.rules import ROUTE_DAY_STEP, RouteScore, minimum_combined_rate
 from tksim.algorithm import (
     DEFAULT_ALGORITHM,
     ROUTE_DAY_MIN_DEFAULT,
+    ROUTE_DAY_TIE_DEFAULT,
     ROUTE_DAY_WAIT_DEFAULT,
     VERSION,
     AlgorithmError,
@@ -100,8 +101,8 @@ def test_route_score_counts_money_position_and_time() -> None:
 
 
 def test_route_rank_prefers_more_per_day_then_less_empty() -> None:
-    def rank(day_rub: float, empty_km: int) -> tuple[int, int]:
-        return RouteScore(day_rub * 2, 0, 2, empty_km, 1_000 - empty_km).rank()
+    def rank(day_rub: float, empty_km: int, step: float = ROUTE_DAY_STEP) -> tuple[float, int]:
+        return RouteScore(day_rub * 2, 0, 2, empty_km, 1_000 - empty_km).rank(step)
 
     assert ROUTE_DAY_STEP == 500
     # Основной критерий — результат на машино-день.
@@ -113,6 +114,11 @@ def test_route_rank_prefers_more_per_day_then_less_empty() -> None:
     assert rank(5_100, 260) == rank(5_400, 257)
     # Убыточный маршрут стоит после безубыточного.
     assert rank(0, 900) < rank(-100, 0)
+    # Шаг — допуск в ₽/машино-день. Уже 100 ₽ различают то, что шаг 500 считает равным.
+    assert rank(5_100, 100, 100) > rank(5_400, 400, 100)
+    # Ноль — результат точно: рубль важнее доли порожнего.
+    assert rank(5_100, 0, 0) > rank(5_101, 900, 0)
+    assert rank(5_100, 100, 0) < rank(5_100, 400, 0)
 
 
 def test_minimum_day_rate_is_the_lowest_rate_that_meets_the_norm() -> None:
@@ -204,6 +210,62 @@ def test_file_saved_before_the_norm_gets_it_and_says_so() -> None:
     assert any("«Норма круга на машино-день»" in note for note in upgrade_notes(bare))
     # Файл нынешней версии молчит.
     assert upgrade_notes(default_document()) == [] and upgrade_notes(upgraded) == []
+
+
+def test_tie_step_is_the_company_ruble_band(engine: WorldEngine) -> None:
+    """Допуск — число схемы в ₽/машино-день. Ноль сравнивает результат точно."""
+    assert DEFAULT_ALGORITHM.params.route_day_tie_rub == ROUTE_DAY_TIE_DEFAULT == ROUTE_DAY_STEP == 500
+    sim = _world(engine)
+    tight = RouteScore(10_000, 0, 1, 100, 900)
+    richer = RouteScore(10_400, 0, 1, 400, 600)
+    # 400 ₽ внутри шага 500: меньше порожнего важнее.
+    assert sim.carrier._route_rank("ТК1", tight) < sim.carrier._route_rank("ТК1", richer)
+    document = default_document()
+    document["params"]["route_day_tie_rub"] = 0
+    _use(engine, "ТК1", document)
+    assert sim.carrier._route_rank("ТК1", richer) < sim.carrier._route_rank("ТК1", tight)
+    document["params"]["route_day_tie_rub"] = -1
+    with pytest.raises(AlgorithmError, match="Допуск сравнения кругов"):
+        parse_algorithm(document)
+
+
+def test_file_saved_before_the_decision_knobs_keeps_the_old_behavior() -> None:
+    """Файл версии 14 этих чисел не знал: при чтении они встают как прежний ход."""
+    old = default_document()
+    old["version"] = 14
+    for key in ("route_day_tie_rub", "rival_edge_rub", "reply_reserve_min"):
+        del old["params"][key]
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    assert upgraded["params"]["route_day_tie_rub"] == ROUTE_DAY_TIE_DEFAULT == ROUTE_DAY_STEP
+    assert upgraded["params"]["rival_edge_rub"] == 0
+    assert upgraded["params"]["reply_reserve_min"] == 0
+    assert upgraded["nodes"] == old["nodes"] and upgraded["edges"] == old["edges"]
+    assert parse_algorithm(upgraded) == DEFAULT_ALGORITHM
+    assert upgrade_document(upgraded) is upgraded
+    notes = upgrade_notes(old)
+    assert len(notes) == 1
+    assert "прежнее поведение" in notes[0] and "порог ставки" in notes[0]
+    assert "«Допуск сравнения кругов» 500 ₽" in notes[0]
+    assert "«Порог ждать другой диалог» 0 ₽" in notes[0]
+    assert "«Запас до конца дня» 0 мин" in notes[0]
+    assert old["version"] == 14 and "route_day_tie_rub" not in old["params"]
+    # Свои числа старого файла остаются. Заметка — только о том, чего в файле не было.
+    own = dict(old, params=dict(old["params"], route_day_tie_rub=0, rival_edge_rub=250))
+    migrated = upgrade_document(own)
+    assert migrated["params"]["route_day_tie_rub"] == 0
+    assert migrated["params"]["rival_edge_rub"] == 250
+    assert migrated["params"]["reply_reserve_min"] == 0
+    own_notes = upgrade_notes(own)
+    assert len(own_notes) == 1 and "«Запас до конца дня»" in own_notes[0]
+    assert "Допуск сравнения кругов" not in own_notes[0]
+    assert "Порог ждать другой диалог" not in own_notes[0]
+    # Повторное чтение и файл нынешней версии ничего не дописывают.
+    assert upgrade_document(migrated) is migrated
+    current = default_document()
+    del current["params"]["reply_reserve_min"]
+    assert upgrade_document(current) is current and upgrade_notes(current) == []
+    assert parse_algorithm(current).params.reply_reserve_min == 0
 
 
 def test_without_the_norm_the_round_rate_follows_the_margin_rule(engine: WorldEngine) -> None:

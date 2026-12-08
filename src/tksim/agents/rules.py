@@ -528,8 +528,9 @@ def expected_rate_factor(deals: int, ratio_sum: float, *, prior_deals: float = R
     return (prior_deals + ratio_sum) / (prior_deals + deals)
 
 
-# Шаг сравнения маршрутов по результату на машино-день. В пределах одного шага маршруты равны,
-# и выбирает доля порожнего пробега.
+# Встроенный шаг сравнения маршрутов по результату на машино-день, ₽. В пределах одного шага
+# маршруты равны, и выбирает доля порожнего пробега. У компании шаг — число схемы
+# ``route_day_tie_rub``; эта константа — его встроенное значение и шаг вызова без компании.
 ROUTE_DAY_STEP = 500
 # Шаг сравнения по доле порожнего пробега: разница меньше пяти пунктов маршруты не различает.
 ROUTE_EMPTY_STEP = 0.05
@@ -574,10 +575,19 @@ class RouteScore:
             return True
         return self.result_rub + 1e-6 >= floor_rub_per_day * self.days
 
-    def rank(self) -> tuple[int, int]:
-        """Ключ выбора: больше на машино-день (шагами ``ROUTE_DAY_STEP``), затем меньше доля порожнего
-        (шагами ``ROUTE_EMPTY_STEP``). Маршруты, равные по обоим шагам, различает уже вызывающий."""
-        return (-math.floor(self.day_rub / ROUTE_DAY_STEP), round(self.empty_share / ROUTE_EMPTY_STEP))
+    def rank(self, day_step: float = ROUTE_DAY_STEP) -> tuple[float, int]:
+        """Ключ выбора: больше на машино-день (шагами ``day_step`` ₽), затем меньше доля порожнего
+        (шагами ``ROUTE_EMPTY_STEP``).
+
+        Шаг — допуск в рублях на машино-день, не процент от лучшего маршрута: ключ считается
+        по каждому маршруту отдельно. В одном шаге маршруты равны по деньгам. Шаг не больше
+        нуля — результат сравнивается точно, доля порожнего только при равенстве рублей.
+        Маршруты, равные по обоим шагам, различает уже вызывающий.
+        """
+        empty = round(self.empty_share / ROUTE_EMPTY_STEP)
+        if day_step <= 0:
+            return (-self.day_rub, empty)
+        return (float(-math.floor(self.day_rub / day_step)), empty)
 
 
 def minimum_day_rate(cost: float, other_result: float, days: float, floor_rub_per_day: float) -> int:
