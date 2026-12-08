@@ -28,19 +28,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from tksim.algorithm import (
     AlgorithmError,
     BlockType,
     Node,
+    Number,
     ParamSpec,
     ParamValue,
     Scheme,
+    _number,
     _parse_edges,
     _parse_nodes,
+    _value,
     _walk,
+    reachable,
     register_blocks,
 )
 
@@ -883,6 +888,73 @@ def default_document() -> dict[str, Any]:
 
 
 DEFAULT_ALGORITHM = parse_algorithm(default_document())
+
+
+def scheme_numbers(algorithm: ForwarderAlgorithm, inherited: Mapping[str, float]) -> tuple[Number, ...]:
+    """Числа блоков, до которых доходит решение. Пустое число уже заменено настройкой компании.
+
+    Общих параметров, как у ТК, у схемы нет: пол маржи, очередь ТК и фиксированные расходы
+    сюда не входят. Ключ числа — ``<id блока>__<параметр>``.
+    """
+    numbers: list[Number] = []
+    live = reachable(algorithm)
+    for node in algorithm.nodes:
+        if node.node_id not in live:
+            continue
+        for spec in node.block.params:
+            if not spec.numeric:
+                continue
+            if spec.when is not None and node.param(spec.when[0]) != spec.when[1]:
+                continue
+            raw = node.param(spec.key)
+            if raw is None:
+                if spec.inherit is None:
+                    continue
+                value = float(inherited[spec.inherit])
+            else:
+                value = float(cast(float, raw))
+            numbers.append(
+                _number(
+                    f"{node.node_id}__{spec.key}",
+                    f"«{node.label}»: {spec.name or spec.label}",
+                    value,
+                    spec,
+                    node,
+                )
+            )
+    return tuple(numbers)
+
+
+def with_numbers(
+    algorithm: ForwarderAlgorithm,
+    values: Mapping[str, float],
+    inherited: Mapping[str, float],
+) -> ForwarderAlgorithm:
+    """Та же схема с новыми числами блоков. Блоки и связи не меняются.
+
+    Пустое число остаётся пустым, пока новое значение совпадает с настройкой компании:
+    блок и дальше идёт за ней. Число вне границ — ``AlgorithmError``, схема не меняется.
+    """
+    known = {number.key: number for number in scheme_numbers(algorithm, inherited)}
+    unknown = sorted(set(values) - set(known))
+    if unknown:
+        raise AlgorithmError(f"В схеме нет числа «{unknown[0]}»")
+    nodes: dict[str, dict[str, ParamValue]] = {node.node_id: dict(node.params) for node in algorithm.nodes}
+    for key, value in values.items():
+        number = known[key]
+        node = cast(Node, algorithm.node(cast(str, number.node_id)))
+        spec = next(item for item in node.block.params if item.key == number.param)
+        checked = _value(value, spec, where=f"Блок «{node.label}»")
+        current = nodes[node.node_id][spec.key]
+        if current is None and spec.inherit is not None and checked == inherited[spec.inherit]:
+            continue
+        nodes[node.node_id][spec.key] = checked
+    changed = replace(
+        algorithm,
+        nodes=tuple(replace(node, params=tuple(nodes[node.node_id].items())) for node in algorithm.nodes),
+    )
+    _check_flow(changed)
+    return changed
 
 
 def catalog() -> dict[str, Any]:

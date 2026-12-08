@@ -104,17 +104,24 @@ def run_result_comment(
     deals: int,
     loaded_km: int,
     empty_km: int,
+    company: str = "ТК1",
+    profit_label: str = "Прибыль",
+    mileage: bool = True,
 ) -> dict[str, Any]:
+    if mileage:
+        activity = (
+            f"Сделок — {grouped(deals)}. "
+            f"Гружёный пробег — {grouped(loaded_km)} км, порожний — {grouped(empty_km)} км."
+        )
+    else:
+        activity = f"Сделок — {grouped(deals)}."
     text = paragraphs(
         f"Прогон {run}, зерно {seed}. С {when(sim_start)} по {when(sim_end)}.",
         (
-            f"Прибыль ТК1 — {rub(profit_rub)}. "
+            f"{profit_label} {company} — {rub(profit_rub)}. "
             f"Выручка — {rub(revenue_rub)}, расход — {rub(cost_rub)}."
         ),
-        (
-            f"Сделок — {grouped(deals)}. "
-            f"Гружёный пробег — {grouped(loaded_km)} км, порожний — {grouped(empty_km)} км."
-        ),
+        activity,
     )
     return {
         "at": now_msk(),
@@ -139,6 +146,8 @@ def effect_comment(
     before_profit: int,
     after_profit: int,
     streak: int,
+    company: str = "ТК1",
+    profit_label: str = "Прибыль",
 ) -> dict[str, Any]:
     delta = after_profit - before_profit
     improved = delta > 0
@@ -147,7 +156,7 @@ def effect_comment(
     text = paragraphs(
         "Эффект прошлой правки.",
         (
-            f"Прибыль ТК1 была {rub(before_profit)}, стала {rub(after_profit)}. "
+            f"{profit_label} {company} была {rub(before_profit)}, стала {rub(after_profit)}. "
             f"Разница {rub(delta, signed=True)}."
         ),
         verdict,
@@ -174,16 +183,17 @@ def settings_comment(
     labels: Mapping[str, str],
     reasoning: str,
     applied: bool,
+    company: str = "ТК1",
 ) -> dict[str, Any]:
     note = _as_prose(json_free(reasoning))
     if applied:
         rows = change_rows(before, after, labels)
         summary = transitions(before, after, labels)
-        text = paragraphs("Новая правка схемы ТК1.", _change_block(rows), note)
+        text = paragraphs(f"Новая правка схемы {company}.", _change_block(rows), note)
     else:
         rows = []
         summary = "числа прежние"
-        text = paragraphs("Правка схемы ТК1 не применена. Числа не менялись.", note)
+        text = paragraphs(f"Правка схемы {company} не применена. Числа не менялись.", note)
     return {
         "at": now_msk(),
         "kind": "settings_change",
@@ -201,11 +211,18 @@ def stop_comment(*, text: str, run: int | None) -> dict[str, Any]:
     return {"at": now_msk(), "kind": "stop", "run": run, "text": shown or text.strip()}
 
 
-def proposal_comment(*, run: int, proposals: list[dict[str, str]], reasoning: str, applied: bool) -> dict[str, Any]:
+def proposal_comment(
+    *,
+    run: int,
+    proposals: list[dict[str, str]],
+    reasoning: str,
+    applied: bool,
+    company: str = "ТК1",
+) -> dict[str, Any]:
     """Список идей. В схему не записывается."""
     note = _as_prose(json_free(reasoning))
     if not applied:
-        text = paragraphs("Предложения параметров ТК1 не получены. В схему ничего не добавлено.", note)
+        text = paragraphs(f"Предложения параметров {company} не получены. В схему ничего не добавлено.", note)
         rows: list[dict[str, str]] = []
     elif not proposals:
         text = paragraphs("Предложений новых параметров нет. В схему ничего не добавлено.", note)
@@ -213,7 +230,7 @@ def proposal_comment(*, run: int, proposals: list[dict[str, str]], reasoning: st
     else:
         lines = [_proposal_line(item) for item in proposals]
         text = paragraphs(
-            "Предложения параметров ТК1 не применены. В схему ничего не добавлено.",
+            f"Предложения параметров {company} не применены. В схему ничего не добавлено.",
             "\n".join(lines),
             note,
         )
