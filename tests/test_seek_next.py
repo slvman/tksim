@@ -441,6 +441,27 @@ def test_rate_far_above_the_market_is_not_offered(engine: WorldEngine) -> None:
     assert len(_next_asks(sim)) >= 1 and _next_asks(sim)[0]["cargo_id"] == "C-BACK"
 
 
+def test_empty_haul_limit_cuts_only_the_carriers_own_search(engine: WorldEngine) -> None:
+    """Предел километров — только свой поиск. Входящий запрос экспедитора дальнюю подачу не теряет."""
+    document = default_document()
+    document["params"]["search_empty_km"] = 100
+    document["params"]["position_value_share_pct"] = 0.0
+    sim = _world(engine, document)
+    # Запрос экспедитора при машине в Москве: подгон 830 км, ставка всё равно названа.
+    _quoted_from_afar(sim)
+    # Свой поиск ту же дальнюю подачу не спрашивает, хотя названная ставка уже не держит повтор.
+    sim.carrier._rate_just_heard.clear()
+    sim.carrier._named[("ТК1", "C-BACK")] = 10**9
+    sim.carrier._next_search.clear()
+    assert not sim.carrier._seek_next("ТК1")
+    assert _next_asks(sim) == []
+    # Машина уже в городе погрузки: подгона нет, предел вопрос не держит.
+    _move(sim, "ТК1-1", "kzn")
+    sim.carrier._next_search.clear()
+    assert sim.carrier._seek_next("ТК1")
+    assert [ask["cargo_id"] for ask in _next_asks(sim)] == ["C-BACK"]
+
+
 def test_scheme_without_the_entry_does_not_search(engine: WorldEngine) -> None:
     sim = _world(engine, _without_idle(default_document()))
     _quoted_from_afar(sim)

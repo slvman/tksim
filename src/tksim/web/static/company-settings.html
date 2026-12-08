@@ -501,6 +501,44 @@
             </div>
           </section>
 
+          <section class="set-card" id="sec-search" data-for="carrier">
+            <header class="set-card-head">
+              <div class="set-card-title">
+                <h2>Поиск</h2>
+                <p class="set-card-sum" id="sum-search"></p>
+              </div>
+            </header>
+            <div class="set-card-body">
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-return-ask-limit">Вопросов об обратном грузе</label>
+                  <p class="field-hint">Сколько экспедиторов ТК спросит после назначения рейса в город с невыгодным выездом. Это не лимит поиска продолжения для машины без следующего рейса. 0 — не спрашивать. Встроенное значение 3.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-return-ask-limit" name="tune-return-ask-limit" type="number" min="0" step="1" data-key="return_ask_limit" data-type="int" data-carrier data-unit="шт." required><i>шт.</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-search-empty-km">Предел порожнего подгона своего поиска</label>
+                  <p class="field-hint">Дальше стольких километров ТК не спрашивает груз, когда следующий рейс ищет сама. Ровно предел ещё спрашивается. 0 — предела нет. Входящий запрос экспедитора этот предел не режет.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-search-empty-km" name="tune-search-empty-km" type="number" min="0" step="1" data-key="search_empty_km" data-type="int" data-carrier data-unit="км" required><i>км</i></span>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-text">
+                  <label class="field-label" for="tune-deal-pace-days">Окно темпа своих сделок</label>
+                  <p class="field-hint">За сколько рабочих дней своих сделок прогнозировать очередь машин после выгрузки. Короткое окно быстрее ловит перемену, длинное сглаживает паузу. 0 — темп с начала прогона.</p>
+                </div>
+                <div class="field-control">
+                  <span class="unit-input"><input id="tune-deal-pace-days" name="tune-deal-pace-days" type="number" min="0" step="any" data-key="deal_pace_days" data-type="float" data-carrier data-unit="сут." required><i>сут.</i></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section class="set-card" id="sec-rating">
             <header class="set-card-head">
               <div class="set-card-title">

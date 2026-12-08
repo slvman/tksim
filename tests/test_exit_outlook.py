@@ -705,6 +705,21 @@ def test_search_asks_about_cargo_from_the_unloading_city_oldest_first(engine: Wo
     assert RETURN_ASK_LIMIT == 3
     assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == RETURN_ASK_LIMIT
     assert [ask["cargo_id"] for ask in _seeks(sim)] == ["C-K1", "C-K3", "C-K2"]
+
+
+def test_return_ask_limit_is_separate_from_the_idle_search(engine: WorldEngine) -> None:
+    """Лимит обратных вопросов — число схемы. Поиск продолжения для простоя его не меняет."""
+    document = default_document()
+    document["params"]["return_ask_limit"] = 1
+    sim = _world(engine, document)
+    trip, plan = _booked_to_kazan(sim)
+    now = engine.clock.now
+    for index, minutes in enumerate((30, 10)):
+        _remember(sim, _from_kazan(now - timedelta(minutes=minutes), f"C-K{index}"))
+    assert sim.carrier._ask_return_cargo("ТК1", trip, plan) == 1
+    assert [ask["cargo_id"] for ask in _seeks(sim)] == ["C-K0"]
+    seek = sim._company("ТК1").flow.node("idle_seek")
+    assert seek is not None and seek.param("limit") == 3
     truck = engine.trucks[plan.truck_id]
     assert plan_trip(engine, truck, sim.cargos["C-K1"]).deadhead_km == 0  # type: ignore[union-attr]
 

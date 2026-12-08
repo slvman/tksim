@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from test_carrier_algorithm import _use
 from test_exit_outlook import _back, _flat, _lane, _own_cargo, _provider
-from tksim.agents.carrier import WAIT_MIN_DEALS, RememberedOffer
+from tksim.agents.carrier import RETURN_ASK_LIMIT, WAIT_MIN_DEALS, RememberedOffer
 from tksim.agents.rules import (
     WAIT_PATIENCE_DAYS,
     expected_wait_days,
@@ -32,6 +32,7 @@ from tksim.agents.rules import (
 )
 from tksim.algorithm import (
     DEFAULT_ALGORITHM,
+    RETURN_ASK_DEFAULT,
     VERSION,
     WAIT_DAY_COST_DEFAULT,
     AlgorithmError,
@@ -183,6 +184,76 @@ def test_carrier_judges_the_cargo_flow_by_its_own_deals(engine: WorldEngine) -> 
     assert flow("ТК1", "msk") is not None
     # У другой ТК свой опыт.
     assert flow("ТК2", "msk") is None
+
+
+def test_deal_pace_window_counts_only_recent_deals(engine: WorldEngine) -> None:
+    """Окно в рабочие дни берёт недавние сделки. Ноль — темп с начала прогона."""
+    from tksim.sim.types import Deal
+
+    sim = _world(engine)
+    start = engine.clock.start
+    now = engine.clock.now
+    assert (now - start).days == DAYS
+    # Счётчик с начала прогона — 40 сделок. В окне одного дня лежат только десять свежих.
+    sim._carrier_deals["ТК1"] = DEALS
+
+    def deal(cargo_id: str, when: datetime) -> None:
+        sim.deals[cargo_id] = Deal(
+            deal_id=cargo_id,
+            cargo_id=cargo_id,
+            kind="carriage",
+            customer_id="Эксп1",
+            carrier_id="ТК1",
+            truck_id="ТК1-1",
+            offer_id=None,
+            customer_price_rub=10_000,
+            carrier_rate_rub=10_000,
+            vat_basis="without_vat",
+            created_at=when,
+        )
+
+    for index in range(10):
+        deal(f"C-NEW-{index}", now - timedelta(hours=index))
+    for index in range(30):
+        deal(f"C-OLD-{index}", start + timedelta(hours=1))
+    document = default_document()
+    document["params"].update(position_value_share_pct=100.0, wait_day_cost=DAY_COST, deal_pace_days=1)
+    _use(engine, "ТК1", document, keep=("wait_day_cost",))
+    share = sim._city_share("msk")
+    assert sim.carrier._cargo_flow("ТК1", "msk") == pytest.approx(10 / 1 * share)
+    # Ноль снова считает все сделки с начала прогона, не штампы.
+    document["params"]["deal_pace_days"] = 0
+    _use(engine, "ТК1", document, keep=("wait_day_cost",))
+    assert sim.carrier._cargo_flow("ТК1", "msk") == pytest.approx(DEALS / DAYS * share)
+
+
+def test_file_saved_before_the_search_knobs_keeps_the_old_behavior() -> None:
+    """Файл версии 15 этих чисел не знал: при чтении они встают как прежний поиск."""
+    old = default_document()
+    old["version"] = 15
+    for key in ("return_ask_limit", "search_empty_km", "deal_pace_days"):
+        del old["params"][key]
+    upgraded = upgrade_document(old)
+    assert upgraded["version"] == VERSION
+    assert upgraded["params"]["return_ask_limit"] == RETURN_ASK_DEFAULT == RETURN_ASK_LIMIT == 3
+    assert upgraded["params"]["search_empty_km"] == 0
+    assert upgraded["params"]["deal_pace_days"] == 0
+    assert upgraded["nodes"] == old["nodes"] and upgraded["edges"] == old["edges"]
+    assert parse_algorithm(upgraded) == DEFAULT_ALGORITHM
+    assert upgrade_document(upgraded) is upgraded
+    notes = upgrade_notes(old)
+    assert len(notes) == 1
+    assert "прежнее поведение" in notes[0]
+    assert "«Вопросов об обратном грузе» 3" in notes[0]
+    assert "0 км" in notes[0] and "0 суток" in notes[0]
+    own = dict(old, params=dict(old["params"], return_ask_limit=1, search_empty_km=400))
+    migrated = upgrade_document(own)
+    assert migrated["params"]["return_ask_limit"] == 1
+    assert migrated["params"]["search_empty_km"] == 400
+    assert migrated["params"]["deal_pace_days"] == 0
+    own_notes = upgrade_notes(own)
+    assert len(own_notes) == 1 and "Окно темпа своих сделок" in own_notes[0]
+    assert "Вопросов об обратном грузе" not in own_notes[0]
 
 
 # --- Очередь своих машин ---
