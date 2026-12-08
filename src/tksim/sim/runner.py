@@ -638,7 +638,7 @@ class WorldSim:
     def _offer_text(self, conversation_id: str, cargo: Cargo, envelope: dict[str, Any]) -> str:
         return self.forwarder._offer_text(conversation_id, cargo, envelope)
 
-    def _deal_rank(self, offer: Offer) -> tuple[datetime, float, float, str]:
+    def _deal_rank(self, offer: Offer) -> tuple[object, ...]:
         return self.forwarder._deal_rank(offer)
 
     def _next_ready(self, negotiation: Negotiation) -> Offer | None:
@@ -656,8 +656,8 @@ class WorldSim:
     def _reply(self, offer: Offer, kind: str, fields: dict[str, Any], *, text: str | None = None) -> None:
         return self.carrier._reply(offer, kind, fields, text=text)
 
-    def _targets(self, forwarder_id: str, cargo: Cargo) -> list[str]:
-        return self.forwarder._targets(forwarder_id, cargo)
+    def _targets(self, forwarder_id: str, cargo: Cargo, *, limit: int | None = None) -> list[str]:
+        return self.forwarder._targets(forwarder_id, cargo, limit=limit)
 
     def _ranked_plans(self, carrier_id: str, cargo: Cargo) -> list[TripPlan]:
         return self.carrier._ranked_plans(carrier_id, cargo)

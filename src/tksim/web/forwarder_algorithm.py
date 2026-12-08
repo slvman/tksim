@@ -21,6 +21,7 @@ from tksim.forwarder_algorithm import (
     catalog,
     parse_algorithm,
     upgrade_document,
+    upgrade_notes,
 )
 from tksim.scenario import Company, Scenario, with_forwarder_algorithm
 from tksim.web.algorithm import revision
@@ -33,6 +34,7 @@ SIDE = "forwarder"
 class ForwarderStore:
     default: ForwarderAlgorithm | None = None
     companies: dict[str, ForwarderAlgorithm] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def effective(self, company_id: str) -> ForwarderAlgorithm:
         own = self.companies.get(company_id)
@@ -70,8 +72,10 @@ def load_store(path: Path) -> ForwarderStore:
     store = ForwarderStore()
     try:
         if data.get("default") is not None:
+            store.notes += [f"Схема экспедитора «по умолчанию»: {note}" for note in upgrade_notes(data["default"])]
             store.default = parse_algorithm(upgrade_document(data["default"]))
         for company_id, payload in companies.items():
+            store.notes += [f"Схема {company_id}: {note}" for note in upgrade_notes(payload)]
             store.companies[str(company_id)] = parse_algorithm(upgrade_document(payload))
     except AlgorithmError as exc:
         raise SettingsError(f"Файл алгоритмов экспедиторов повреждён: {exc}") from exc

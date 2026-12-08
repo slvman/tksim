@@ -41,6 +41,7 @@ from tksim.rates.quote import LADDER_TONNAGE_T
 from tksim.sim.planner import TripPlan, load_deadline
 from tksim.sim.types import LIVE_STATES, Negotiation, Offer, _money
 from tksim.world.clock import MSK
+from tksim.world.movement import seconds_until_close
 
 if TYPE_CHECKING:
     from tksim.sim.runner import WorldSim
@@ -469,7 +470,7 @@ class ForwarderAgent:
         kind = node.type
         now = self.world.engine.clock.now
         if kind == "fw_dialogs_open":
-            return self.world._dialogs_allowed()
+            return self._may_open(flow.forwarder_id)
         if kind == "fw_booked":
             return self._booked(flow)
         if kind == "fw_cargo_open":
@@ -532,13 +533,15 @@ class ForwarderAgent:
             return bool(negotiation.queue)
         if kind == "fw_low_declined":
             floor = self.world._company(forwarder_id).policy.margin_floor_pct
-            declined = any(
-                offer_id in self.world.offers
-                and self.world.offers[offer_id].state == "declined"
-                and self.world.offers[offer_id].reason == "low_rate"
+            need = int(self.world._company(forwarder_id).forwarder_flow.params.low_rate_carriers)
+            declined = {
+                offer.carrier_id
                 for offer_id in negotiation.offered.values()
-            )
-            return declined and negotiation.margin_pct > floor
+                if (offer := self.world.offers.get(offer_id)) is not None
+                and offer.state == "declined"
+                and offer.reason == "low_rate"
+            }
+            return len(declined) >= need and negotiation.margin_pct > floor
         raise ValueError(f"unknown check block: {kind}")
 
     def _act(self, flow: _Step, node: Node) -> None:
@@ -687,7 +690,7 @@ class ForwarderAgent:
         """
         if self._live_offers(negotiation):
             return False
-        if not self.world._dialogs_allowed():
+        if not self._may_open(forwarder_id):
             return False
         while negotiation.queue:
             carrier_id = negotiation.queue.pop(0)
@@ -794,7 +797,7 @@ class ForwarderAgent:
             if self._same_rate_just_named(negotiation, carrier_id, ceiling, cargo.cargo_id):
                 continue
             batch.append((carrier_id, ceiling))
-        if not batch or not self.world._dialogs_allowed():
+        if not batch or not self._may_open(forwarder_id):
             return False
         if self._live_offers(negotiation):
             return False
@@ -927,6 +930,14 @@ class ForwarderAgent:
         negotiation.pending_basis = {}
         negotiation.collect_until = self._collect_until(flow.forwarder_id, None)
 
+    def _first_ask_cap(self, flow: _Step) -> int | None:
+        """Сколько ТК взять в первый опрос. None — та же длина, что у очереди следующих раундов."""
+        _cargo, negotiation = self._talks(flow)
+        if negotiation.price_asked:
+            return None
+        limit = int(self.world._company(flow.forwarder_id).forwarder_flow.params.first_ask_limit)
+        return limit if limit > 0 else None
+
     def _round_targets(self, flow: _Step) -> list[str]:
         """ТК этого раунда. Отбор сдвигает очередь ротации, поэтому делается один раз за проход.
 
@@ -938,10 +949,16 @@ class ForwarderAgent:
             cargo, _negotiation = self._talks(flow)
             _counters, priced_out = self._round_facts(flow)
             late = self._late_carriers(flow.forwarder_id, cargo.cargo_id)
+            cap = self._first_ask_cap(flow)
+            # Подмена ``WorldSim._targets`` в тестах принимает только экспедитора и груз.
+            # Свой размер первого опроса считает сам агент, очередь дальше идёт через подмену.
+            picked = (
+                self._targets(flow.forwarder_id, cargo, limit=cap)
+                if cap is not None
+                else self.world._targets(flow.forwarder_id, cargo)
+            )
             flow.targets = [
-                carrier_id
-                for carrier_id in self.world._targets(flow.forwarder_id, cargo)
-                if carrier_id not in priced_out and carrier_id not in late
+                carrier_id for carrier_id in picked if carrier_id not in priced_out and carrier_id not in late
             ]
         return flow.targets
 
@@ -989,7 +1006,25 @@ class ForwarderAgent:
     def _dialog_title(self, cargo: Cargo) -> str:
         return f"ETK {cargo.cargo_id} {self.world._route(cargo.origin, cargo.dest)}"
 
+    def _may_open(self, forwarder_id: str) -> bool:
+        """Новый диалог этого экспедитора.
+
+        Системная тишина общая. Запас схемы добавляет свои минуты до конца дня и чужих компаний
+        не касается. 0 — только системная тишина. Уже открытый диалог этим методом не закрывается.
+        """
+        if not self.world._dialogs_allowed():
+            return False
+        reserve = int(self.world._company(forwarder_id).forwarder_flow.params.reply_reserve_min)
+        if reserve <= 0:
+            return True
+        scenario = self.world.engine.scenario
+        left = seconds_until_close(self.world.engine.clock.now, scenario.day_start, scenario.day_end)
+        return left > reserve * 60
+
     def _start_dialog(self, forwarder_id: str, carrier_id: str, cargo: Cargo) -> str | None:
+        existing = self.world.bus.find(forwarder_id, carrier_id, cargo.cargo_id)
+        if (existing is None or not existing.open) and not self._may_open(forwarder_id):
+            return None
         conversation = self.world.bus.start(
             forwarder_id=forwarder_id,
             carrier_id=carrier_id,
@@ -1138,14 +1173,21 @@ class ForwarderAgent:
                 return f"Новая ставка {rate} ₽ (было {_money(previous['rate_rub'])} ₽)."
         return f"Груз {cargo.cargo_id} {self.world._route(cargo.origin, cargo.dest)}, ставка {rate} ₽."
 
-    def _deal_rank(self, offer: Offer) -> tuple[datetime, float, float, str]:
-        """Порядок готовых ТК: раньше подача, выше рейтинг (_score), дешевле ставка (встречная обычно дороже), код ТК."""
-        return (
-            offer.eta or self.world.engine.clock.now,
-            -self.world._score(offer.forwarder_id, offer.carrier_id),
-            offer.rate_rub,
-            offer.carrier_id,
-        )
+    def _deal_rank(self, offer: Offer) -> tuple[object, ...]:
+        """Порядок готовых ТК. Первым идёт признак схемы, остальные два — в прежнем порядке.
+
+        Встроенный порядок: раньше подача, выше рейтинг, дешевле ставка, затем код ТК.
+        """
+        order = self.world._company(offer.forwarder_id).forwarder_flow.params.ready_order
+        eta = offer.eta or self.world.engine.clock.now
+        rating = -self.world._score(offer.forwarder_id, offer.carrier_id)
+        rate = offer.rate_rub
+        tail = offer.carrier_id
+        if order == "rating":
+            return (rating, eta, rate, tail)
+        if order == "rate":
+            return (rate, eta, rating, tail)
+        return (eta, rating, rate, tail)
 
     def _next_ready(self, negotiation: Negotiation) -> Offer | None:
         ready = [
@@ -1263,7 +1305,7 @@ class ForwarderAgent:
             self.world.bus.ack(message.message_id)
         return True
 
-    def _targets(self, forwarder_id: str, cargo: Cargo) -> list[str]:
+    def _targets(self, forwarder_id: str, cargo: Cargo, *, limit: int | None = None) -> list[str]:
         system = self.world.engine.scenario.policy
         own = self.world._company(forwarder_id).policy
         carriers = [company.company_id for company in self.world._carriers_companies()]
@@ -1280,7 +1322,8 @@ class ForwarderAgent:
         self.world.rotation += 1
         ordered = carriers[start:] + carriers[:start]
         slots = system.open_dialogs_max - self.world.bus.open_count(forwarder_id)
-        limit = own.fanout_local
+        if limit is None:
+            limit = own.fanout_local
         # Без груза отказ не к чему привязать: отбор только по рейтингу и свободным диалогам.
         late: set[str] = set()
         if cargo is not None:

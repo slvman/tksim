@@ -289,7 +289,10 @@
 
     for (const spec of state.data.catalog.params) {
       const problem = numberProblem(doc.params[spec.key], spec);
-      if (problem) fail(`Параметры ТК: «${spec.label}» — ${problem}`);
+      if (problem) {
+        const who = isForwarder() ? "Параметры экспедитора" : "Параметры ТК";
+        fail(`${who}: «${spec.label}» — ${problem}`);
+      }
     }
     if (
       typeof doc.params.margin_min === "number" &&
@@ -713,9 +716,22 @@
       if ((href === FORWARDER_TEXT.nav) === forwarder) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    // Общих параметров у схемы экспедитора нет: её числа стоят в блоках.
     const hasParams = state.data.catalog.params.length > 0;
-    $("#algo-params-toggle").hidden = !hasParams;
+    const paramsTitle = forwarder ? "Параметры экспедитора" : "Параметры ТК";
+    const toggle = $("#algo-params-toggle");
+    toggle.hidden = !hasParams;
+    toggle.textContent = paramsTitle;
+    toggle.title = forwarder
+      ? "Показать или скрыть общие числа этого экспедитора"
+      : "Показать или скрыть общие числа этой ТК";
+    const paramsHead = document.querySelector("#algo-params-panel h2");
+    if (paramsHead) paramsHead.textContent = paramsTitle;
+    const paramsNote = document.querySelector("#algo-params-panel .algo-note");
+    if (paramsNote) {
+      paramsNote.textContent = forwarder
+        ? "Общие числа этого экспедитора: новые диалоги, отказы «низкая ставка», первый опрос и выбор готовой ТК."
+        : "Общие числа этой ТК. Маржу машины используют все её решения: ответ на запрос ставки и на ставку, свой груз и общий лот.";
+    }
     if (!hasParams && state.paramsOpen) {
       state.paramsOpen = false;
       layoutInspector();
@@ -1068,6 +1084,22 @@
       if (spec.group !== group) {
         group = spec.group;
         holder.append(el("p", "algo-group-label", group));
+      }
+      if (spec.kind === "choice") {
+        const field = el("div", "algo-field");
+        const caption = el("label", "", spec.label);
+        const select = el("select");
+        select.id = `algo-param-${spec.key}`;
+        caption.htmlFor = select.id;
+        for (const choice of spec.choices) select.append(new Option(choice.label, choice.value));
+        select.value = state.doc.params[spec.key];
+        select.addEventListener("change", () =>
+          mutate(() => (state.doc.params[spec.key] = select.value), { inspector: false, params: false }),
+        );
+        field.append(caption, select);
+        if (spec.hint) field.append(el("p", "algo-hint", spec.hint));
+        holder.append(field);
+        continue;
       }
       if (spec.kind === "flag") {
         const field = el("div", "algo-field");

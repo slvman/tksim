@@ -229,6 +229,8 @@ class LiveSession:
         # пока схему не сохранили уже в нынешней версии.
         for note in load_store(self.algorithm_path).notes:
             self._append("clock", [], note, {"scheme_upgrade": True})
+        for note in forwarder_schemes.load_store(self.forwarder_algorithm_path).notes:
+            self._append("clock", [], note, {"scheme_upgrade": True})
         # Сохранённые настройки компании, которые расходятся со встроенным поведением, — туда же.
         for note in overlay_notes(self.company_settings_path):
             self._append("clock", [], note, {"scheme_upgrade": True})
