@@ -692,12 +692,14 @@ class ForwarderAgent:
             return False
         if not self.world._dialogs_allowed():
             return False
+        # Новый диалог в запасе не открываем, но и не глушим пакет: такая ТК ждёт следующего окна,
+        # а ответ ищем дальше, у кого диалог уже открыт.
+        deferred: list[str] = []
         while negotiation.queue:
             carrier_id = negotiation.queue[0]
-            # Запас режет только новый диалог. Ответ в уже открытом уходит, а закрытая паузой
-            # ТК остаётся в очереди до следующего окна.
             if not self._dialog_open(forwarder_id, carrier_id, cargo.cargo_id) and not self._may_open(forwarder_id):
-                return False
+                deferred.append(negotiation.queue.pop(0))
+                continue
             negotiation.queue.pop(0)
             rate = negotiation.pending_rates.pop(
                 carrier_id,
@@ -720,7 +722,9 @@ class ForwarderAgent:
                 negotiation.countered.add(carrier_id)
                 negotiation.awaiting_counter.discard(carrier_id)
             negotiation.collect_until = self._collect_until(forwarder_id, collect_min)
+            negotiation.queue[:0] = deferred
             return True
+        negotiation.queue[:0] = deferred
         return False
 
     def _collect_until(self, forwarder_id: str, collect_min: int | None) -> datetime:

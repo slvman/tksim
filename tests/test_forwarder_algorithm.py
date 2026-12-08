@@ -497,6 +497,54 @@ def test_reserve_still_answers_in_an_open_dialog(engine: WorldEngine) -> None:
     assert negotiation.queue == ["ТК2"]
 
 
+def test_reserve_skips_a_closed_head_and_answers_the_open_dialog(engine: WorldEngine) -> None:
+    """Закрытый диалог в голове очереди не откатывает ответ ТК, чей диалог ещё открыт."""
+    document = default_document()
+    document["params"]["reply_reserve_min"] = 40
+    _use(engine, document)
+    sim = _sim(engine)
+    cargo = _cargo(engine.clock.now, price_rub=20_000)
+    sim.add_cargo(cargo)
+    closed = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК2", cargo_id=cargo.cargo_id, title="ETK")
+    opened = sim.bus.start(forwarder_id="Эксп1", carrier_id="ТК1", cargo_id=cargo.cargo_id, title="ETK")
+    assert closed is not None and opened is not None
+    sim.bus.close(closed.conversation_id)
+    sim.offers["closed"] = Offer(
+        "closed",
+        cargo.cargo_id,
+        "Эксп1",
+        "ТК2",
+        1,
+        0,
+        "quoted",
+        counter_rate_rub=15_000,
+        conversation_id=closed.conversation_id,
+        ask_price=True,
+    )
+    sim.offers["open"] = Offer(
+        "open",
+        cargo.cargo_id,
+        "Эксп1",
+        "ТК1",
+        1,
+        0,
+        "quoted",
+        counter_rate_rub=15_000,
+        conversation_id=opened.conversation_id,
+        ask_price=True,
+    )
+    negotiation = Negotiation(
+        "Эксп1", 20, price_asked=True, offered={"ТК2": "closed", "ТК1": "open"}, round=1
+    )
+    engine.advance_to(engine.clock.start.replace(hour=17, minute=30))
+    assert sim._dialogs_allowed() and not sim.forwarder._may_open("Эксп1")
+    assert sim.forwarder._send_counters("Эксп1", cargo, negotiation) is True
+    assert negotiation.countered == {"ТК1"}
+    assert negotiation.queue == ["ТК2"]
+    assert negotiation.pending_rates["ТК2"] == 15_000
+    assert not sim.forwarder._dialog_open("Эксп1", "ТК2", cargo.cargo_id)
+
+
 def test_margin_cut_waits_for_several_low_rate_refusals(engine: WorldEngine) -> None:
     document = default_document()
     document["params"]["low_rate_carriers"] = 2
