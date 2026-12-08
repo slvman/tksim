@@ -163,12 +163,16 @@ def restrict_to_company(
     other_companies: Collection[str],
     visible_cargo_ids: Collection[str],
     visible_truck_ids: Collection[str],
+    side: str = "carrier",
 ) -> None:
     """Оставить в архиве цикла только то, что видела одна компания.
 
     Чужие проводки, чужие машины, события без её участия и скрытые грузы удаляются.
-    Из настроек остаются система, её числа и её схема. Схемы экспедиторов не остаются.
+    Из настроек остаются система, её числа и её схема. ``side="carrier"`` оставляет
+    схему ТК и удаляет схемы экспедиторов. ``side="forwarder"`` — наоборот.
     """
+    if side not in {"carrier", "forwarder"}:
+        raise ValueError(f"неизвестная сторона схемы: {side}")
     log_path = directory / LOG_NAME
     if log_path.is_file():
         _restrict_log(
@@ -178,7 +182,7 @@ def restrict_to_company(
             cargos=set(visible_cargo_ids),
             trucks=set(visible_truck_ids),
         )
-    _restrict_settings(directory, company_id)
+    _restrict_settings(directory, company_id, side)
     manifest_path = directory / "manifest.json"
     if not manifest_path.is_file():
         return
@@ -294,25 +298,29 @@ def _object(raw: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _restrict_settings(directory: Path, company_id: str) -> None:
-    (directory / "forwarder_algorithms.json").unlink(missing_ok=True)
+def _restrict_settings(directory: Path, company_id: str, side: str) -> None:
+    drop = "carrier_algorithms.json" if side == "forwarder" else "forwarder_algorithms.json"
+    keep = "forwarder_algorithms.json" if side == "forwarder" else "carrier_algorithms.json"
+    (directory / drop).unlink(missing_ok=True)
     companies_path = directory / "company_settings.json"
     if companies_path.is_file():
         payload = _read_object(companies_path)
         if payload is not None:
             own = payload.get(company_id)
             _write_json(companies_path, {} if own is None else {company_id: own})
-    schemes_path = directory / "carrier_algorithms.json"
-    if schemes_path.is_file():
-        payload = _read_object(schemes_path)
-        if payload is not None:
-            companies = payload.get("companies")
-            own = companies.get(company_id) if isinstance(companies, dict) else None
-            kept: dict[str, Any] = {} if own is None else {company_id: own}
-            _write_json(
-                schemes_path,
-                {"default": payload.get("default"), "companies": kept},
-            )
+    _restrict_scheme(directory / keep, company_id)
+
+
+def _restrict_scheme(path: Path, company_id: str) -> None:
+    if not path.is_file():
+        return
+    payload = _read_object(path)
+    if payload is None:
+        return
+    companies = payload.get("companies")
+    own = companies.get(company_id) if isinstance(companies, dict) else None
+    kept: dict[str, Any] = {} if own is None else {company_id: own}
+    _write_json(path, {"default": payload.get("default"), "companies": kept})
 
 
 def _read_object(path: Path) -> dict[str, Any] | None:
