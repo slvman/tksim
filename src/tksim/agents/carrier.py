@@ -261,6 +261,12 @@ class CarrierAgent:
         # Рабочие дни от нынешнего момента до момента приезда: момент часов и таблица для него.
         self._lead_now: datetime | None = None
         self._lead_cache: dict[datetime, float] = {}
+        # Повтор проверки маржи пары: слот машины, грузы, ставки и порог. Сценарий или таблица
+        # ценности города сменились — память этой ТК сбрасывается. Ссылки на сценарий и таблицу
+        # держатся, чтобы новый объект не совпал по адресу со старым.
+        self._margin_cache: dict[str, dict[tuple[object, ...], bool]] = {}
+        self._margin_held: dict[str, tuple[object, object]] = {}
+        self._margin_memo = True
         self._next_seq = 0
 
     def _own_and_shared(self) -> bool:
@@ -2697,6 +2703,27 @@ class CarrierAgent:
             lift_pct=lift,
         )
 
+    def _margin_read(self, carrier_id: str, key: tuple[object, ...]) -> bool | None:
+        """Запомненный ответ проверки маржи. None — считать заново.
+
+        Память живёт, пока сценарий и таблица ценности этой ТК те же. Часы сами по себе
+        ответ не меняют: город, где машина свободна, уже входит в ключ.
+        """
+        table, _values = self.world._position_table(carrier_id)
+        scenario = self.world.engine.scenario
+        held = self._margin_held.get(carrier_id)
+        if held is None or held[0] is not scenario or held[1] is not table:
+            self._margin_held[carrier_id] = (scenario, table)
+            self._margin_cache[carrier_id] = {}
+            return None
+        cache = self._margin_cache[carrier_id]
+        if key not in cache:
+            return None
+        return cache[key]
+
+    def _margin_write(self, carrier_id: str, key: tuple[object, ...], value: bool) -> None:
+        self._margin_cache[carrier_id][key] = value
+
     def _either_order_allowed(
         self,
         carrier_id: str,
@@ -2724,8 +2751,30 @@ class CarrierAgent:
         здесь берётся наибольшая среди машин ТК, чтобы не отсечь пару, которая с ней проходит.
         Поправка на скопление машин до плана неизвестна: у каждого плеча берётся наибольшая
         возможная прибавка за выезд из города, где оно начинается.
+
+        Повтор с тем же набором городов стоянки, концами грузов, ставками и порогом
+        отдаёт тот же ответ. ``_margin_memo = False`` считает заново.
         """
-        return self._travel_pair_allowed(
+        key: tuple[object, ...] | None = None
+        if self._margin_memo:
+            cities = tuple(
+                sorted({self._free_city(truck) for truck in self.world._company_trucks(carrier_id)})
+            )
+            key = (
+                "either",
+                cities,
+                new_cargo.dest,
+                partner.dest,
+                new_rate,
+                new_cost,
+                partner_rate,
+                partner_cost,
+                threshold,
+            )
+            cached = self._margin_read(carrier_id, key)
+            if cached is not None:
+                return cached
+        allowed = self._travel_pair_allowed(
             new_rate,
             new_cost,
             partner_rate,
@@ -2748,6 +2797,9 @@ class CarrierAgent:
             partner_shift=self._shift(carrier_id, partner.dest, new_cargo.dest)
             + self._wait_gain_limit(carrier_id, partner.dest),
         )
+        if key is not None:
+            self._margin_write(carrier_id, key, allowed)
+        return allowed
 
     def _round_pair(
         self,
@@ -3617,8 +3669,30 @@ class CarrierAgent:
         Километры совпадают с планом. Срок снятия груза здесь не проверяется. Поправка на скопление
         машин до плана неизвестна: пока она включена, у каждого плеча берётся наибольшая возможная
         прибавка за выезд из его города, а прибавка прибыли второго плеча не проверяется — точный
-        расчёт делает ``_plan_memory_pair``.
+        расчёт делает ``_plan_memory_pair``. Повтор с тем же городом освобождения, грузами,
+        ставками и порогом отдаёт тот же ответ.
         """
+        start = self._free_city(truck)
+        key: tuple[object, ...] | None = None
+        if self._margin_memo:
+            key = (
+                "money",
+                start,
+                new_cargo.origin,
+                new_cargo.dest,
+                memory_cargo.origin,
+                memory_cargo.dest,
+                new_rate,
+                memory_rate,
+                memory_first,
+                loaded_new,
+                loaded_partner,
+                threshold,
+                lift,
+            )
+            cached = self._margin_read(carrier_id, key)
+            if cached is not None:
+                return cached
         first_origin = memory_cargo.origin if memory_first else new_cargo.origin
         first_dest = memory_cargo.dest if memory_first else new_cargo.dest
         second_origin = new_cargo.origin if memory_first else memory_cargo.origin
@@ -3627,21 +3701,24 @@ class CarrierAgent:
         second_loaded = loaded_new if memory_first else loaded_partner
         first_rate = memory_rate if memory_first else new_rate
         second_rate = new_rate if memory_first else memory_rate
-        start = self._free_city(truck)
         first_empty = self.world._empty_cost(carrier_id, self._deadhead_km(start, first_origin))
         second_empty = self.world._empty_cost(carrier_id, self._deadhead_km(first_dest, second_origin))
         if first_empty is None or second_empty is None:
-            return False
-        first_gain = self._wait_gain_limit(carrier_id, start)
-        second_gain = self._wait_gain_limit(carrier_id, first_dest)
-        return round_pair_allowed(
-            first_rate + self._shift(carrier_id, start, first_dest) + first_gain,
-            second_rate + self._shift(carrier_id, first_dest, second_dest) + second_gain,
-            first_loaded + first_empty,
-            second_loaded + second_empty,
-            threshold_pct=threshold,
-            lift_pct=0 if first_gain or second_gain else lift,
-        )
+            allowed = False
+        else:
+            first_gain = self._wait_gain_limit(carrier_id, start)
+            second_gain = self._wait_gain_limit(carrier_id, first_dest)
+            allowed = round_pair_allowed(
+                first_rate + self._shift(carrier_id, start, first_dest) + first_gain,
+                second_rate + self._shift(carrier_id, first_dest, second_dest) + second_gain,
+                first_loaded + first_empty,
+                second_loaded + second_empty,
+                threshold_pct=threshold,
+                lift_pct=0 if first_gain or second_gain else lift,
+            )
+        if key is not None:
+            self._margin_write(carrier_id, key, allowed)
+        return allowed
 
     def _deadhead_km(self, origin: str, dest: str) -> int:
         if origin == dest:
