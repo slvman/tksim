@@ -81,6 +81,10 @@ class _LadderProgress:
     base_step: int = 0
 
 
+# Нет наблюдённых сделок: доля ставки ещё не уточнялась. Тот же объект, чтобы не собирать кортеж на каждом вызове.
+_NO_RATE_SEEN: tuple[int, float] = (0, 0.0)
+
+
 class WorldSim:
     def __init__(
         self,
@@ -144,6 +148,12 @@ class WorldSim:
         # Рядом с таблицей пересчёта лежат готовые оценки: города без своей средней ATI из них убраны.
         # Последнее число ключа — доля средней ATI, которую ТК ждёт получить за рейс.
         self._position_cache: dict[tuple[str, float, float, float], tuple[PositionTable, dict[str, int]]] = {}
+        # ТК → (сценарий, наблюдённые сделки, ключ таблицы или None, если ₽/км нет).
+        # Пока сценарий и сделки те же, ₽/км и доля ставки не менялись: компанию и _rate_factor не читаем.
+        self._position_hot: dict[
+            str, tuple[Scenario, tuple[int, float], tuple[str, float, float, float] | None]
+        ] = {}
+        self._position_memo = True
         # ТК → (число сделок, сумма отношений «ставка ТК / средняя ATI направления»): по ним ТК
         # уточняет, какую долю средней она на самом деле получает.
         self._rate_seen: dict[str, tuple[int, float]] = {}
@@ -1169,31 +1179,48 @@ class WorldSim:
         Таблица держит число каждого города, в том числе города без своей средней ATI: в оценке
         соседей оно участвует. Второй элемент — то, что видит ТК в решениях: города без своей
         оценки убраны. У компании без ₽/км и таблица, и оценки пустые.
+
+        Пока сценарий (₽/км и флаг доли ставки) и наблюдённые сделки не менялись, ответ уже
+        посчитан: компанию и ``_rate_factor`` этот путь не читает. Сброс ``_position_cache``
+        заставляет пересчитать таблицу заново.
         """
+        scenario = self.engine.scenario
+        seen = self._rate_seen.get(carrier_id, _NO_RATE_SEEN)
+        if self._position_memo:
+            hot = self._position_hot.get(carrier_id)
+            if hot is not None and hot[0] is scenario and hot[1] == seen:
+                key = hot[2]
+                if key is None:
+                    return PositionTable({}, frozenset()), {}
+                cached = self._position_cache.get(key)
+                if cached is not None:
+                    return cached
         company = self._company(carrier_id)
         per_km = company.cost_rub_per_km
         empty_per_km = company.empty_cost_rub_per_km
         if per_km is None or empty_per_km is None:
+            if self._position_memo:
+                self._position_hot[carrier_id] = (scenario, seen, None)
             return PositionTable({}, frozenset()), {}
         factor = self._rate_factor(carrier_id)
         key = (carrier_id, float(per_km), float(empty_per_km), factor)
         cached = self._position_cache.get(key)
-        if cached is not None:
-            return cached
-        scenario = self.engine.scenario
-        lanes = {
-            (origin, dest): PositionLane(
-                weight=float(weight),
-                rate=None if average is None else average * factor,
-                loaded_cost=float(rubles(per_km * scenario.lane(origin, dest).km)),
-                empty_cost=float(rubles(empty_per_km * scenario.lane(origin, dest).km)),
-            )
-            for (origin, dest), (weight, average) in self._lanes().items()
-        }
-        table = position_table([city.sim_code for city in scenario.cities], lanes)
-        found = (table, {city: value for city, value in table.values.items() if city in table.rated})
-        self._position_cache[key] = found
-        return found
+        if cached is None:
+            lanes = {
+                (origin, dest): PositionLane(
+                    weight=float(weight),
+                    rate=None if average is None else average * factor,
+                    loaded_cost=float(rubles(per_km * scenario.lane(origin, dest).km)),
+                    empty_cost=float(rubles(empty_per_km * scenario.lane(origin, dest).km)),
+                )
+                for (origin, dest), (weight, average) in self._lanes().items()
+            }
+            table = position_table([city.sim_code for city in scenario.cities], lanes)
+            cached = (table, {city: value for city, value in table.values.items() if city in table.rated})
+            self._position_cache[key] = cached
+        if self._position_memo:
+            self._position_hot[carrier_id] = (scenario, seen, key)
+        return cached
 
     def _position_tables(self, carrier_id: str) -> tuple[dict[str, int], dict[str, int]]:
         """Ценность каждого города для этой ТК и его «запасной ход» — уехать порожняком сразу."""

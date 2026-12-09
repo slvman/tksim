@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import weakref
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -31,6 +32,13 @@ class TripPlan:
     unload_end: datetime
 
 
+# План при тех же часах, сценарии и слоте машины. Часы или сценарий сменились — словарь сбрасывается.
+# Сценарий держим ссылкой: новый объект не должен совпасть по адресу со старым.
+type _TripKey = tuple[object, ...]
+type _TripCache = dict[_TripKey, TripPlan | None]
+_PLAN_CACHE: weakref.WeakKeyDictionary[WorldEngine, tuple[datetime, object, _TripCache]] = weakref.WeakKeyDictionary()
+
+
 def load_deadline(engine: WorldEngine, cargo: Cargo) -> datetime:
     """До какого момента груз ещё можно погрузить: срок снятия от появления."""
     scenario = engine.scenario
@@ -43,7 +51,44 @@ def load_deadline(engine: WorldEngine, cargo: Cargo) -> datetime:
 
 
 def plan_trip(engine: WorldEngine, truck: TruckRuntime, cargo: Cargo) -> TripPlan | None:
+    """Рейс машины под груз. Повтор с тем же слотом, часами и сценарием отдаёт тот же план.
+
+    Слот — город и момент, с которых машина свободна. Временная бронь второго плеча меняет слот,
+    поэтому план пары не подменяется планом одного рейса. ``engine._memo_trips = False`` считает заново.
+    """
     slot = _free_slot(engine, truck)
+    if not getattr(engine, "_memo_trips", True):
+        return _plan_from_slot(engine, truck, cargo, slot)
+    cache = _trip_cache(engine)
+    key = _trip_key(truck, cargo, slot)
+    if key in cache:
+        return cache[key]
+    plan = _plan_from_slot(engine, truck, cargo, slot)
+    cache[key] = plan
+    return plan
+
+
+def _trip_cache(engine: WorldEngine) -> _TripCache:
+    now = engine.clock.now
+    scenario = engine.scenario
+    stored = _PLAN_CACHE.get(engine)
+    if stored is None or stored[0] != now or stored[1] is not scenario:
+        cache: _TripCache = {}
+        _PLAN_CACHE[engine] = (now, scenario, cache)
+        return cache
+    return stored[2]
+
+
+def _trip_key(
+    truck: TruckRuntime, cargo: Cargo, slot: tuple[str, datetime] | None
+) -> _TripKey:
+    free: tuple[object, ...] = () if slot is None else slot
+    return (truck.truck_id, free, cargo.cargo_id, cargo.origin, cargo.dest, cargo.created_at)
+
+
+def _plan_from_slot(
+    engine: WorldEngine, truck: TruckRuntime, cargo: Cargo, slot: tuple[str, datetime] | None
+) -> TripPlan | None:
     if slot is None:
         return None
     location, free_at = slot
