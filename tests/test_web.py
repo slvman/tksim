@@ -1185,15 +1185,22 @@ def test_booking_states_in_company_counts_journal_and_cargo_card(tmp_path):
         assert dialog["last_type"] == "scheduled"
         messages = client.get(f"/api/dialogs/{dialog['id']}").json()["messages"]
         texts = [m["text"] for m in messages]
-        assert texts[0].startswith("Груз C-WEB ") and "какая ставка" in texts[0]
+        assert texts[0].startswith("Груз C-WEB ") and "Какая ставка" in texts[0]
+        assert "моя ставка" in texts[0]
         assert "погрузка до " in texts[0]
         assert all("card_date" in row and "card_time" in row for row in messages)
         assert messages[0]["card_time"] and len(messages[0]["card_time"]) == 5
         assert texts[1].startswith("Готов от ")
         assert texts[2].startswith("Моя ставка ")
         assert texts[3].startswith("Готов, машина ТК1-")
+        deal_rate = f"{_money(card['deal']['rate_rub'])} ₽"
+        proposal = (
+            "Предлагаю заключить сделку."
+            if any(deal_rate in text for text in texts[:4])
+            else f"Предлагаю заключить сделку по ставке {deal_rate}."
+        )
         assert texts[4:] == [
-            f"Предлагаю заключить сделку по ставке {_money(card['deal']['rate_rub'])} ₽.",
+            proposal,
             "Подтверждаю перевозку.",
             f"Рейс назначен, сделка {card['deal']['id']}.",
         ]

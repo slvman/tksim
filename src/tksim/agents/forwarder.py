@@ -3,7 +3,9 @@
 Сообщения уходят только от имени экспедитора. Отказ от имени ТК публикует CarrierAgent.
 Ответы ТК читаются с общей записи предложения: отдельный конверт изменил бы порядок рассылки.
 
-Первый раунд — запрос цены (`ask_price`) без ставки экспедитора (может уйти нескольким ТК).
+Первый раунд — запрос цены (`ask_price`): экспедитор сразу называет свою ставку
+(цена × (1 − маржа переговоров), маржа уже с надбавкой за разброс) и может спросить
+нескольких ТК. В том же диалоге эту сумму он больше не повторяет.
 Дальше опрос со ставкой последовательный: одновременно живёт не больше одного offer
 (sent/ready/proposed/agreed). Следующая ТК из очереди получает ставку только после отказа,
 таймаута окна сбора или снятия. Так экспедитор реже снимает уже принятые предложения
@@ -32,7 +34,7 @@ from tksim.agents.rules import (
     starting_margin_pct,
 )
 from tksim.algorithm import Node
-from tksim.bus.envelope import render
+from tksim.bus.envelope import PREFIX, render
 from tksim.cargo.generator import stream_rng
 from tksim.cargo.model import Cargo
 from tksim.forwarder_algorithm import ASKED, CARGO, CONFIRM, DEFAULT_ALGORITHM, ROUND, STEP
@@ -49,6 +51,27 @@ if TYPE_CHECKING:
 
 def _proposal_text(rate_rub: float) -> str:
     return f"Предлагаю заключить сделку по ставке {_money(rate_rub)} ₽."
+
+
+def _visible_text(text: str) -> str:
+    """Текст сообщения без служебной строки конверта."""
+    return "\n".join(line for line in text.splitlines() if not line.startswith(PREFIX))
+
+
+def _amount_written(text: str, amount: int) -> bool:
+    """Сумма написана целиком, а не как хвост более длинного числа.
+
+    ``11 200 ₽`` входит в ``111 200 ₽`` как подстрока. Перед суммой не должно быть цифры.
+    """
+    token = f"{_money(amount)} ₽"
+    start = 0
+    while True:
+        index = text.find(token, start)
+        if index < 0:
+            return False
+        if index == 0 or not text[index - 1].isdigit():
+            return True
+        start = index + 1
 
 
 @dataclass
@@ -332,7 +355,12 @@ class ForwarderAgent:
         }
         if named is not None:
             fields["rate_rub"] = named
-            text = f"Да, груз {cargo_id} в силе, ставка {_money(named)} ₽."
+            # Сумма уже была в этом диалоге — в ответе её не повторяем. В конверте она остаётся:
+            # ТК записывает ставку плеча по числу, не по тексту.
+            if self._rate_spoken(offer.conversation_id or "", flow.forwarder_id, int(named)):
+                text = f"Да, груз {cargo_id} в силе."
+            else:
+                text = f"Да, груз {cargo_id} в силе, ставка {_money(named)} ₽."
         elif valid:
             text = f"Да, груз {cargo_id} в силе, ставка ещё не названа."
         else:
@@ -985,7 +1013,7 @@ class ForwarderAgent:
         return targets
 
     def _ask_prices(self, flow: _Step, collect_min: int) -> None:
-        """Первый раунд: запрос цены у всех ТК раунда, без ставки экспедитора."""
+        """Первый раунд: запрос цены у всех ТК раунда. В запросе — ставка экспедитора."""
         cargo, negotiation = self._talks(flow)
         targets = self._searching(flow)
         if not targets:
@@ -1063,8 +1091,23 @@ class ForwarderAgent:
             and offer.reason == "late"
         }
 
+    def _opening_rate(self, cargo: Cargo, negotiation: Negotiation) -> int | None:
+        """Ставка первого запроса: цена × (1 − маржа переговоров).
+
+        Маржа уже назначена блоком «Назначить стартовую маржу»: желаемая и надбавка за разброс.
+        Цены нет — называть нечего, ноль вместо ставки не пишется.
+        """
+        if not cargo.price_rub:
+            return None
+        return offer_rate(cargo.price_rub, negotiation.margin_pct)
+
     def _send_ask_price(self, forwarder_id: str, carrier_id: str, cargo: Cargo, negotiation: Negotiation) -> None:
-        """Первое сообщение диалога: описание груза и запрос ставки ТК, без ставки экспедитора."""
+        """Первое сообщение диалога: описание груза, ставка экспедитора и вопрос ТК.
+
+        Ставка — та, что экспедитор уже посчитал для этих переговоров. В этом диалоге
+        он её больше не повторяет. Запись запроса ставку в ``rate_rub`` не кладёт:
+        ТК отвечает своей ценой, как на запрос без числа в карточке.
+        """
         if carrier_id in self._late_carriers(forwarder_id, cargo.cargo_id):
             return
         self.world._offer_seq += 1
@@ -1072,7 +1115,8 @@ class ForwarderAgent:
         conversation_id = self._start_dialog(forwarder_id, carrier_id, cargo)
         if conversation_id is None:
             return
-        envelope = {
+        rate = self._opening_rate(cargo, negotiation)
+        envelope: dict[str, Any] = {
             "run": self.world.engine.run_id,
             "type": "ask_price",
             "offer_id": offer_id,
@@ -1086,7 +1130,16 @@ class ForwarderAgent:
         route = self.world._route(cargo.origin, cargo.dest)
         # Те же «даты погрузки», что в шапке карточки груза: окна нет — «погрузка до» срока снятия.
         load = f"погрузка до {load_deadline(self.world.engine, cargo).astimezone(MSK):%d.%m}"
-        text = render(f"Груз {cargo.cargo_id} {route}, {load}, какая ставка на перевозку?", envelope)
+        if rate is None:
+            spoken = f"Груз {cargo.cargo_id} {route}, {load}, какая ставка на перевозку?"
+        else:
+            envelope["rate_rub"] = rate
+            envelope.update(self._offer_rate_parts(cargo, negotiation, rate, "margin"))
+            spoken = (
+                f"Груз {cargo.cargo_id} {route}, {load}, моя ставка {_money(rate)} ₽. "
+                "Какая ставка на перевозку?"
+            )
+        text = render(spoken, envelope)
         self.world._post_message(
             conversation_id=conversation_id,
             sender=forwarder_id,
@@ -1173,18 +1226,37 @@ class ForwarderAgent:
     def _previous_offer(self, conversation_id: str) -> dict[str, Any] | None:
         return self._previous_rate_message(conversation_id)
 
+    def _rate_spoken(self, conversation_id: str, speaker: str, amount: int) -> bool:
+        """Эту сумму экспедитор уже написал в этом диалоге. Повтор в тексте не нужен.
+
+        Совпадение — целая сумма: ``11 200`` не считается повтором ``111 200``.
+        """
+        for message in self.world.bus.messages_in(conversation_id):
+            if message.sender == speaker and _amount_written(_visible_text(message.text), amount):
+                return True
+        return False
+
     def _offer_text(self, conversation_id: str, cargo: Cargo, envelope: dict[str, Any]) -> str:
-        """После запроса цены или прошлого опроса со ставкой — только изменение ставки; иначе груз целиком."""
-        rate = _money(envelope["rate_rub"])
+        """После запроса цены или прошлого опроса — только новая сумма; уже названную не повторяет."""
+        rate_value = int(envelope["rate_rub"])
+        rate = _money(rate_value)
+        speaker = str(envelope.get("forwarder_id") or "")
+        if self._rate_spoken(conversation_id, speaker, rate_value):
+            return "Ставка уже названа."
         previous = self._previous_rate_message(conversation_id)
         if previous is not None:
             static = ("from", "to", "weight_t")
             if all(previous.get(key) == envelope.get(key) for key in static):
                 if previous.get("type") == "ask_price" or "rate_rub" not in previous:
                     return f"Моя ставка {rate} ₽."
-                if previous.get("rate_rub") == envelope["rate_rub"]:
+                previous_rate = previous.get("rate_rub")
+                if isinstance(previous_rate, bool) or not isinstance(previous_rate, (int, float)):
+                    return f"Моя ставка {rate} ₽."
+                if int(previous_rate) == rate_value:
                     return f"Ставка прежняя: {rate} ₽."
-                return f"Новая ставка {rate} ₽ (было {_money(previous['rate_rub'])} ₽)."
+                if self._rate_spoken(conversation_id, speaker, int(previous_rate)):
+                    return f"Новая ставка {rate} ₽."
+                return f"Новая ставка {rate} ₽ (было {_money(float(previous_rate))} ₽)."
         return f"Груз {cargo.cargo_id} {self.world._route(cargo.origin, cargo.dest)}, ставка {rate} ₽."
 
     def _deal_rank(self, offer: Offer) -> tuple[object, ...]:
@@ -1231,11 +1303,15 @@ class ForwarderAgent:
         minutes = policy.forwarder_deal_wait_min if wait_min is None else wait_min
         seconds = self.world._deadline(minutes, policy.forwarder_deal_wait_floor_real_s)
         negotiation.deal_wait_until = self.world._later(self.world.engine.clock.now, seconds)
+        deal_rate = int(offer.rate_rub)
+        proposal = _proposal_text(deal_rate)
+        if offer.conversation_id and self._rate_spoken(offer.conversation_id, forwarder_id, deal_rate):
+            proposal = "Предлагаю заключить сделку."
         self._post_forwarder(
             offer,
             "propose_deal",
-            {"cargo_id": offer.cargo_id, "rate_rub": int(offer.rate_rub), "truck_id": offer.truck_id},
-            _proposal_text(offer.rate_rub),
+            {"cargo_id": offer.cargo_id, "rate_rub": deal_rate, "truck_id": offer.truck_id},
+            proposal,
         )
 
     def post_deal_confirm(self, offer: Offer, *, truck_id: str | None, eta_pickup: str) -> bool:

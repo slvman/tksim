@@ -14,7 +14,6 @@ OFFER_FIELDS = {
     "run", "type", "offer_id", "cargo_id", "forwarder_id", "from", "to",
     "weight_t", "rate_rub", "round",
 }
-ASK_FIELDS = OFFER_FIELDS - {"rate_rub"}
 
 
 def _run(scenario: Scenario, tmp_path) -> WorldSim:
@@ -48,26 +47,34 @@ def test_follow_up_offers_carry_only_the_change(scenario: Scenario, tmp_path) ->
         dest = sim.engine.scenario.city(first.envelope["to"]).name
         head = _human(first.text)
         assert cargo_id in head and f"{origin} → {dest}" in head
+        opening = _money(first.envelope["rate_rub"])
+        assert f"{opening} ₽" in head and head.count(f"{opening} ₽") == 1
+        assert OFFER_FIELDS <= set(first.envelope)
         if first.envelope["type"] == "ask_price":
-            assert "какая ставка" in head
+            assert "Какая ставка на перевозку?" in head
             assert "погрузка до " in head
-            assert ASK_FIELDS <= set(first.envelope)
-            assert "rate_rub" not in first.envelope
-        else:
-            assert f"{_money(first.envelope['rate_rub'])} ₽" in head
-            assert OFFER_FIELDS <= set(first.envelope)
+            assert "моя ставка" in head
 
+        spoken = {int(first.envelope["rate_rub"])}
         previous = first
         for message in later:
             text = _human(message.text)
             assert message.envelope["type"] == "offer"
             assert cargo_id not in text
             assert origin not in text and dest not in text
-            assert f"{_money(message.envelope['rate_rub'])} ₽" in text
-            if previous.envelope.get("type") == "ask_price" or "rate_rub" not in previous.envelope:
-                assert text.startswith("Моя ставка ")
-            elif message.envelope["rate_rub"] != previous.envelope["rate_rub"]:
-                assert f"было {_money(previous.envelope['rate_rub'])} ₽" in text
+            amount = int(message.envelope["rate_rub"])
+            token = f"{_money(amount)} ₽"
+            if amount in spoken:
+                assert token not in text
+                assert text == "Ставка уже названа."
+            else:
+                assert token in text
+                if previous.envelope.get("type") == "ask_price" or "rate_rub" not in previous.envelope:
+                    assert text.startswith("Моя ставка ")
+                elif amount != int(previous.envelope["rate_rub"]):
+                    assert text.startswith("Новая ставка ")
+                    assert "было" not in text
+                spoken.add(amount)
             assert OFFER_FIELDS <= set(message.envelope)
             previous = message
 
@@ -99,8 +106,23 @@ def test_booking_dialog_texts(scenario: Scenario, tmp_path) -> None:
         envelope = message.envelope
         assert _human(message.text).startswith(f"Готов, машина {envelope['truck_id']}, подача ")
         assert {"truck_id", "eta_pickup", "rate_rub"} <= set(envelope)
-    for message in by_type["propose_deal"]:
-        assert _human(message.text) == f"Предлагаю заключить сделку по ставке {_money(message.envelope['rate_rub'])} ₽."
+        for message in by_type["propose_deal"]:
+            rate_token = f"{_money(message.envelope['rate_rub'])} ₽"
+            text = _human(message.text)
+            conversation = sim.bus.conversations[message.conversation_id]
+            earlier = [
+                _human(item.text)
+                for item in sim.bus.messages.values()
+                if item.conversation_id == message.conversation_id
+                and item.sender == message.sender
+                and item.seq < message.seq
+            ]
+            # Ставку в тексте не повторяет экспедитор. Предложение ТК в круге ставку называет.
+            if message.sender == conversation.forwarder_id and any(rate_token in item for item in earlier):
+                assert text == "Предлагаю заключить сделку."
+                assert rate_token not in text
+            else:
+                assert text == f"Предлагаю заключить сделку по ставке {rate_token}."
     for message in by_type["deal_confirm"]:
         assert _human(message.text).startswith("Подтверждаю перевозку")
     for message in by_type["scheduled"]:
