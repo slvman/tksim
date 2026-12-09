@@ -194,7 +194,7 @@ def test_freed_truck_takes_the_cargo_at_the_forwarder_rate(engine: WorldEngine) 
     # Свою ставку ТК не называет: ставка экспедитора 13 000 × (1 − 15 %) выше её 10 700 ₽.
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(11_050)} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(11_050)} ₽."),
         ("deal_confirm", "Подтверждаю перевозку."),
         ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),
@@ -216,7 +216,7 @@ def test_freed_truck_names_its_own_rate_when_the_forwarder_rate_is_short(engine:
     assert _named(sim) == [NEAR_RATE]
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(10_500)} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
         ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(NEAR_RATE)} ₽."),
         # Ставка уже названа в ответе «в силе»: «Моя ставка» с тем же числом не уходит.
@@ -304,7 +304,7 @@ def test_rate_above_the_forwarder_ceiling_waits_for_the_price(engine: WorldEngin
     # «Готов везти» — не новый вопрос. Ставку 9 350 ₽ экспедитор уже назвал, второй раз она не уходит.
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
     ]
     assert sim.deals == {}
@@ -332,11 +332,10 @@ def test_own_rate_without_a_new_question_does_not_repeat_the_named_rate(engine: 
     _quoted_from_afar(sim, price=11_000)
     _move(sim, "ТК1-1", "kzn")
     sim._settle()
-    rate = _money(9_350)
     dialog = _dialog(sim, "C-BACK")
     assert dialog[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {rate} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("round_ask", f"Готов везти груз C-BACK за {_money(NEAR_RATE)} ₽."),
     ]
     assert not any(kind == "offer" for kind, _text in dialog)
@@ -351,7 +350,8 @@ def test_own_rate_without_a_new_question_does_not_repeat_the_named_rate(engine: 
     assert conversation is not None and not conversation.open
     assert sim.carrier._pending == {} and sim.negotiations["C-BACK"].counters["ТК1"] == NEAR_RATE
 
-    # Новый вопрос без ставки — не повтор «Готов везти»: ту же сумму экспедитор называет снова.
+    # Новый вопрос без ставки — не повтор «Готов везти». Сумма в этом диалоге уже была:
+    # текст её не повторяет, в конверте число остаётся.
     offer = sim.offers[sim.carrier.memory["ТК1"]["C-BACK"].offer_id]
     reopened = sim.carrier._reopen(offer)
     assert reopened is not None
@@ -370,7 +370,9 @@ def test_own_rate_without_a_new_question_does_not_repeat_the_named_rate(engine: 
         },
     )
     assert sim._forwarder_inbox("Эксп1")
-    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {rate} ₽.")
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", "Да, груз C-BACK в силе.")
+    last = list(sim.bus.messages.values())[-1]
+    assert last.envelope is not None and last.envelope["rate_rub"] == 9_350
 
 
 def test_rate_just_learned_is_not_asked_again_for_another_truck(engine: WorldEngine) -> None:
@@ -555,7 +557,7 @@ def test_cargo_any_forwarder_rate_suits_is_still_asked(engine: WorldEngine) -> N
     assert len(asks) == 1 and "rate_rub" not in asks[0]
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(10_500)} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(10_500)} ₽."),
         ("deal_confirm", "Подтверждаю перевозку."),
         ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),

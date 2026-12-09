@@ -296,7 +296,11 @@ def _cargo_messages(sim: WorldSim, cargo_id: str) -> list[dict[str, Any]]:
         text = _human(message.text)
         short = text
         if kind == "ask_price" and message.conversation_id not in offered:
-            short = "Запрос цены."
+            named = envelope.get("rate_rub")
+            if isinstance(named, bool) or not isinstance(named, (int, float)):
+                short = "Запрос цены."
+            else:
+                short = f"Запрос цены, моя ставка {_money(float(named))} ₽."
             offered.add(message.conversation_id)
         elif kind == "offer" and message.conversation_id not in offered:
             short = f"Ставка {_money(envelope['rate_rub'])} ₽."
@@ -390,9 +394,13 @@ def _attach_reply(ask: dict[str, Any], reply_row: dict[str, Any]) -> None:
     ask["reply_id"] = reply_row["id"]
     asked["reply"] = reply
     asked["reply_kind"] = reply_row["detail"]["kind"]
-    # Разбивка ставки ответа («откуда ставка») — в окне события склеенной строки; поля запроса не перетираются.
+    # Разбивка ставки ответа («откуда ставка») — в окне события склеенной строки.
+    # У опроса со ставкой поля запроса не перетираются. У запроса цены в конверте уже лежит
+    # ставка экспедитора: разбивка ответа ТК — про его ставку, она встаёт вместо объявленной.
     for key, value in reply_row["detail"].items():
-        if key in _RATE_DETAIL_KEYS and key not in asked:
+        if key not in _RATE_DETAIL_KEYS:
+            continue
+        if key not in asked or asked["kind"] == "ask_price":
             asked[key] = value
     if reply_row["sim_at"] != ask["sim_at"]:
         asked["reply_at"] = reply_row["sim_at"]

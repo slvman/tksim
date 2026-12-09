@@ -551,7 +551,7 @@ def test_trip_into_a_losing_city_finds_the_return_cargo_at_once(engine: WorldEng
     # Экспедитор называет ставку на этот момент. Она держит круг со взятым рейсом: сделку предлагает ТК.
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Ищу обратный груз после выгрузки в Казани. Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(BACK_RATE)} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(BACK_RATE)} ₽."),
         ("deal_confirm", "Подтверждаю перевозку."),
         ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),
@@ -602,7 +602,7 @@ def test_forwarder_trip_into_a_losing_city_starts_the_same_search(engine: WorldE
     asks = _seeks(sim)
     assert len(asks) == 1 and asks[0]["cargo_id"] == "C-BACK" and asks[0]["with_cargo_id"] == "C-EXT"
     # Ставка по-прежнему ниже себестоимости обратного плеча: сделки нет, правила круга не меняются.
-    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽.")
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", "Да, груз C-BACK в силе.")
     assert sim.carrier._pending == {}
 
 
@@ -738,7 +738,7 @@ def test_rate_below_the_round_rules_leaves_the_return_cargo(engine: WorldEngine)
     conversation = sim.bus.find("Эксп1", "ТК1", "C-BACK")
     assert conversation is not None and conversation.open
     _answer(sim)
-    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽.")
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", "Да, груз C-BACK в силе.")
     assert set(sim.deals) == {"C-OWN"} and not conversation.open
     assert sim.carrier._pending == {} and sim.carrier._return_dialogs == {}
 
@@ -766,7 +766,7 @@ def test_answer_chain_of_the_scheme_decides_whether_the_return_cargo_is_taken(en
     _own_cargo(sim)
     sim._settle()
     assert len(_seeks(sim)) == 1
-    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(BACK_RATE)} ₽.")
+    assert _dialog(sim, "C-BACK")[-1] == ("round_answer", "Да, груз C-BACK в силе.")
     assert set(sim.deals) == {"C-OWN"}
 
 
@@ -954,7 +954,7 @@ def test_shift_pays_for_a_return_cargo_below_its_cost(engine: WorldEngine) -> No
     assert len(_seeks(sim)) == 1
     assert _dialog(sim, "C-BACK")[2:] == [
         ("round_ask", "Ищу обратный груз после выгрузки в Казани. Груз C-BACK ещё в силе? Какая ставка?"),
-        ("round_answer", f"Да, груз C-BACK в силе, ставка {_money(9_350)} ₽."),
+        ("round_answer", "Да, груз C-BACK в силе."),
         ("propose_deal", f"Предлагаю заключить сделку по ставке {_money(9_350)} ₽."),
         ("deal_confirm", "Подтверждаю перевозку."),
         ("scheduled", f"Рейс назначен, сделка {sim.deals['C-BACK'].deal_id}."),

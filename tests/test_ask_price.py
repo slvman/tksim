@@ -1,4 +1,4 @@
-"""Первое сообщение диалога — запрос цены у ТК, без ставки экспедитора."""
+"""Первое сообщение диалога — запрос цены у ТК, сразу со ставкой экспедитора."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from tksim.cargo.ladder import Ladder
 from tksim.rates.provider import GapRateProvider
 from tksim.sim.planner import load_deadline, plan_trip
 from tksim.sim.runner import WorldSim
+from tksim.sim.types import _money
 from tksim.world.clock import MSK
 from tksim.world.engine import WorldEngine
 
@@ -56,9 +57,14 @@ def test_ask_price_then_accept_carrier_quote_and_close_deal(engine: WorldEngine)
     ask = sim.offers["O-C-ASK-1-1"]
     assert ask.ask_price and ask.state == "released" and ask.rate_rub == 0
     assert ask.counter_rate_rub == 11_200
+    rate = offer_rate(12_500, sim.negotiations[cargo.cargo_id].margin_pct)
     load = f"погрузка до {load_deadline(engine, cargo).astimezone(MSK):%d.%m}"
     assert _dialog(sim, ask.conversation_id)[:2] == [
-        ("ask_price", None, f"Груз C-ASK Москва → Казань, {load}, какая ставка на перевозку?"),
+        (
+            "ask_price",
+            rate,
+            f"Груз C-ASK Москва → Казань, {load}, моя ставка {_money(rate)} ₽. Какая ставка на перевозку?",
+        ),
         ("quote", 11_200, "Готов от 11\u00a0200 ₽."),
     ]
 
@@ -76,6 +82,45 @@ def test_ask_price_then_accept_carrier_quote_and_close_deal(engine: WorldEngine)
     assert deal.kind == "carriage" and deal.carrier_rate_rub == 11_200
     assert offered.state == "confirmed"
     assert sim.negotiations[cargo.cargo_id].margin_pct == 15
+    engine.audit()
+
+
+def test_opening_rate_is_named_once_in_the_same_dialog(engine: WorldEngine) -> None:
+    """Ставка из маржи переговоров звучит в первом запросе и в этом диалоге больше не повторяется.
+
+    Сумма — ``offer_rate`` от маржи, которую назначил блок стартовой маржи (желаемая и надбавка
+    за разброс). Повтор той же суммы отдельным опросом в текст не входит.
+    """
+    price = 12_500.0
+    sim, cargo = _sim(engine, price=price)
+    start = engine.clock.now
+    sim._settle()
+    negotiation = sim.negotiations[cargo.cargo_id]
+    rate = offer_rate(price, negotiation.margin_pct)
+    token = f"{_money(rate)} ₽"
+    ask = sim.offers["O-C-ASK-1-1"]
+    first = next(
+        message
+        for message in sim.bus.messages.values()
+        if message.conversation_id == ask.conversation_id and message.envelope.get("type") == "ask_price"
+    )
+    assert first.envelope["rate_rub"] == rate
+    assert first.envelope["rate_basis"] == "margin"
+    assert first.envelope["margin_pct"] == negotiation.margin_pct
+    visible = _human(first.text)
+    assert visible.count(token) == 1
+    assert visible.endswith("Какая ставка на перевозку?")
+
+    sim.forwarder._send_offer("Эксп1", ask.carrier_id, cargo, negotiation, float(rate))
+    sim.run_until(start + timedelta(minutes=29))
+    forwarder = [
+        _human(message.text)
+        for message in sim.bus.messages.values()
+        if message.conversation_id == ask.conversation_id and message.sender == "Эксп1"
+    ]
+    assert len(forwarder) > 1
+    assert sum(text.count(token) for text in forwarder) == 1
+    assert "Ставка уже названа." in forwarder
     engine.audit()
 
 

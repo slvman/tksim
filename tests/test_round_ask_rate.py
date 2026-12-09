@@ -137,10 +137,11 @@ def test_abandoned_refresh_releases_waiting_offers(engine: WorldEngine, unavaila
 
 
 def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldEngine) -> None:
-    """Ставка ТК слишком выше потолка: диалог закрыт без своей цены. На вопрос ТК цена называется.
+    """Ставка ТК слишком выше потолка: отдельного опроса нет. На вопрос ТК ставка есть в конверте.
 
-    Сумма — ставка раунда: цена × (1 − маржа переговоров). Цена груза выросла — второй
-    ответ называет ставку по новой цене. Переговоры экспедитора этот ответ не двигает.
+    Сумма — ставка раунда: цена × (1 − маржа переговоров). В первом запросе она уже названа,
+    поэтому текст ответа её не повторяет. Цена груза выросла — второй ответ называет новую
+    сумму. Переговоры экспедитора этот ответ не двигает.
     """
     sim, ask = _price_asked(engine, _back(engine.clock.now, 15_000.0))
     negotiation = sim.negotiations["C-BACK"]
@@ -157,7 +158,7 @@ def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldE
     rate = offer_rate(15_000, negotiation.margin_pct)
     assert rate == 12_750 and rate < ceiling
     assert answer["valid"] is True and answer["rate_rub"] == rate
-    assert _answer_texts(sim) == [f"Да, груз C-BACK в силе, ставка {_money(rate)} ₽."]
+    assert _answer_texts(sim) == ["Да, груз C-BACK в силе."]
     assert ask.rate_rub == rate and ask.ask_price and ask.state == "quoted"
     assert negotiation.offered == {"ТК1": ask.offer_id} and negotiation.queue == []
 
@@ -167,6 +168,7 @@ def test_price_request_names_the_round_rate_when_the_carrier_asks(engine: WorldE
     current = offer_rate(17_000, negotiation.margin_pct)
     assert again["valid"] is True and again["rate_rub"] == current > rate
     assert ask.rate_rub == current
+    assert _answer_texts(sim)[-1] == f"Да, груз C-BACK в силе, ставка {_money(current)} ₽."
     sent = [item.envelope["type"] for item in sim.bus.messages.values() if item.envelope]
     assert sent == ["ask_price", "quote", "round_ask", "round_answer", "round_ask", "round_answer"]
 
@@ -175,7 +177,8 @@ def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine
     """Ставка ТК укладывается в потолок: экспедитор платит ровно её, и в ответе та же сумма.
 
     Вопрос не из поиска продолжения и не про обратный груз: ТК по ответу сделку не открывает.
-    Ставка раунда ниже, поэтому следом идёт «Моя ставка» по сумме этой ТК — это принятие встречной.
+    Ставка раунда ниже, поэтому следом уходит принятие встречной. Сумму ответ уже назвал,
+    и текст опроса её не повторяет.
     """
     sim, ask = _price_asked(engine, _back(engine.clock.now, 21_000.0))
     negotiation = sim.negotiations["C-BACK"]
@@ -191,7 +194,7 @@ def test_price_request_names_the_carriers_own_quote_when_it_is_acceptable(engine
     last = list(sim.bus.messages_in(ask.conversation_id or ""))[-1]
     assert last.envelope is not None and last.envelope["type"] == "offer"
     assert last.envelope["rate_rub"] == 18_720 and last.envelope["offer_id"] != ask.offer_id
-    assert _human(last.text) == f"Моя ставка {_money(18_720)} ₽."
+    assert _human(last.text) == "Ставка уже названа."
 
 
 def test_rate_poll_does_not_block_accepting_quote_when_first_leg_expires(engine: WorldEngine) -> None:
