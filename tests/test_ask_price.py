@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from test_phase1_sim import _cargo
+from tksim.agents.forwarder import _amount_written
 from tksim.agents.rules import minimum_combined_rate, minimum_rate, offer_rate
 from tksim.bus.envelope import PREFIX
 from tksim.cargo.ladder import Ladder
@@ -121,6 +122,27 @@ def test_opening_rate_is_named_once_in_the_same_dialog(engine: WorldEngine) -> N
     assert len(forwarder) > 1
     assert sum(text.count(token) for text in forwarder) == 1
     assert "Ставка уже названа." in forwarder
+    engine.audit()
+
+
+def test_shorter_amount_inside_a_longer_one_is_still_named(engine: WorldEngine) -> None:
+    """11 200 ₽ не считается повтором 111 200 ₽: сравнивается сумма целиком."""
+    spoken = f"моя ставка {_money(111_200)} ₽. И отдельно {_money(11_200)} ₽."
+    assert _amount_written(spoken, 111_200)
+    assert _amount_written(spoken, 11_200)
+    assert not _amount_written(f"моя ставка {_money(111_200)} ₽.", 11_200)
+    assert not _amount_written(f"моя ставка {_money(111_200)} ₽.", 1_200)
+
+    price = 130_823.0
+    sim, cargo = _sim(engine, price=price)
+    sim._settle()
+    negotiation = sim.negotiations[cargo.cargo_id]
+    assert offer_rate(price, negotiation.margin_pct) == 111_200
+    ask = sim.offers["O-C-ASK-1-1"]
+    sim.forwarder._send_offer("Эксп1", ask.carrier_id, cargo, negotiation, 1_200)
+    last = [row for row in _dialog(sim, ask.conversation_id) if row[0] == "offer"][-1]
+    assert last[1] == 1_200
+    assert last[2] == f"Новая ставка {_money(1_200)} ₽."
     engine.audit()
 
 

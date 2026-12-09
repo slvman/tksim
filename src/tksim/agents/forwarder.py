@@ -58,6 +58,22 @@ def _visible_text(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.startswith(PREFIX))
 
 
+def _amount_written(text: str, amount: int) -> bool:
+    """Сумма написана целиком, а не как хвост более длинного числа.
+
+    ``11 200 ₽`` входит в ``111 200 ₽`` как подстрока. Перед суммой не должно быть цифры.
+    """
+    token = f"{_money(amount)} ₽"
+    start = 0
+    while True:
+        index = text.find(token, start)
+        if index < 0:
+            return False
+        if index == 0 or not text[index - 1].isdigit():
+            return True
+        start = index + 1
+
+
 @dataclass
 class _Step:
     """Один проход схемы экспедитора: от входа до блока без выхода."""
@@ -1211,10 +1227,12 @@ class ForwarderAgent:
         return self._previous_rate_message(conversation_id)
 
     def _rate_spoken(self, conversation_id: str, speaker: str, amount: int) -> bool:
-        """Эту сумму экспедитор уже написал в этом диалоге. Повтор в тексте не нужен."""
-        token = f"{_money(amount)} ₽"
+        """Эту сумму экспедитор уже написал в этом диалоге. Повтор в тексте не нужен.
+
+        Совпадение — целая сумма: ``11 200`` не считается повтором ``111 200``.
+        """
         for message in self.world.bus.messages_in(conversation_id):
-            if message.sender == speaker and token in _visible_text(message.text):
+            if message.sender == speaker and _amount_written(_visible_text(message.text), amount):
                 return True
         return False
 
