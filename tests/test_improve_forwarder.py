@@ -200,17 +200,21 @@ def test_unchanged_numbers_do_not_create_an_own_scheme(tmp_path: Path) -> None:
 def test_invalid_number_stops_without_a_write(tmp_path: Path) -> None:
     src, home = _dirs(tmp_path)
     _seed(src)
+    bad = _answer(**{"cargo_margin__desired": -1})
     result = run_loop(
         home,
         src,
         loop_id="loop-bad",
-        runner=ScriptedRunner([5, 9]),
-        client=ScriptedClient([_answer(**{"cargo_margin__desired": -1})]),
+        runner=ScriptedRunner([5, 5, 5, 5]),
+        client=ScriptedClient([bad, bad, bad]),
     )
-    assert result.status == "model"
-    assert result.runs == 1
-    assert "неверное значение" in result.comments[-1]["text"]
-    assert "{" not in result.comments[-1]["text"]
+    assert result.status == "patience"
+    assert result.runs == 4
+    assert result.streak == 3
+    refused = next(item for item in result.comments if str(item.get("reasoning", "")).startswith("неверное значение"))
+    assert "{" not in refused["text"]
+    assert result.comments[-1]["kind"] == "stop"
+    assert "не выросла" in result.comments[-1]["text"]
     stored = load_store(result.directory / "settings" / "forwarder_algorithms.json")
     assert COMPANY not in stored.companies
 
@@ -235,10 +239,15 @@ def test_model_refusal_leaves_the_scheme(tmp_path: Path) -> None:
     src, home = _dirs(tmp_path)
     _seed(src)
     client = Boom()
-    result = run_loop(home, src, loop_id="loop-key", runner=ScriptedRunner([5]), client=client)
-    assert result.status == "model"
+    result = run_loop(home, src, loop_id="loop-key", runner=ScriptedRunner([5, 5, 5, 5]), client=client)
+    assert result.status == "patience"
+    assert result.runs == 4
+    assert result.streak == 3
     assert client.called is True
-    assert "не менялись" in result.comments[-1]["text"]
+    refused = [item for item in result.comments if item["kind"] == "settings_change"]
+    assert len(refused) == 3
+    assert "не менялись" in refused[0]["text"]
+    assert "не выросла" in result.comments[-1]["text"]
     stored = load_store(result.directory / "settings" / "forwarder_algorithms.json")
     assert COMPANY not in stored.companies
 

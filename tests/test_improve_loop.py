@@ -216,19 +216,23 @@ def test_growth_resets_the_streak(tmp_path: Path) -> None:
 def test_model_failure_does_not_invent_settings(tmp_path: Path) -> None:
     src, home = _dirs(tmp_path)
     before = load_scenario().find_company(COMPANY).cost_rub_per_km
-    runner = ScriptedRunner([5, 999])
+    runner = ScriptedRunner([5, 5, 5, 5])
     client = Boom()
     result = run_loop(home, src, patience=3, loop_id="loop-fail", runner=runner, client=client)
-    assert result.status == "model"
-    assert result.runs == 1
-    assert runner.profits == [999]
+    assert result.status == "patience"
+    assert result.runs == 4
+    assert result.streak == 3
+    assert runner.profits == []
     assert client.called is True
     assert not (result.directory / "settings" / "carrier_algorithms.json").exists()
     assert scenario_with_settings(result.directory / "settings").find_company(COMPANY).cost_rub_per_km == before
     refused = [item for item in result.comments if item["kind"] == "settings_change"]
+    assert len(refused) == 3
     assert refused[0]["applied"] is False
+    assert "не менялись" in refused[0]["text"]
+    assert "нет ключа" in refused[0]["reasoning"]
     assert result.comments[-1]["kind"] == "stop"
-    assert "не менялись" in result.comments[-1]["text"]
+    assert "не выросла" in result.comments[-1]["text"]
 
 
 def test_cost_field_in_the_answer_is_rejected(tmp_path: Path) -> None:
@@ -236,18 +240,21 @@ def test_cost_field_in_the_answer_is_rejected(tmp_path: Path) -> None:
     before = load_scenario().find_company(COMPANY).cost_rub_per_km
     payload = json.loads(_answer())
     payload["cost_rub_per_km"] = 1
-    runner = ScriptedRunner([5])
+    bad = json.dumps(payload)
+    runner = ScriptedRunner([5, 5, 5, 5])
     result = run_loop(
         home,
         src,
         loop_id="loop-cost",
         runner=runner,
-        client=ScriptedClient([json.dumps(payload)]),
+        client=ScriptedClient([bad, bad, bad]),
     )
-    assert result.status == "model"
-    assert result.runs == 1
+    assert result.status == "patience"
+    assert result.runs == 4
+    assert result.streak == 3
     assert scenario_with_settings(result.directory / "settings").find_company(COMPANY).cost_rub_per_km == before
     assert not (result.directory / "settings" / "carrier_algorithms.json").exists()
+    assert any(item.get("reasoning") == "неверная форма ответа" for item in result.comments)
 
 
 def test_prompt_shows_tk1_only_and_forbids_invented_rates(tmp_path: Path) -> None:
@@ -394,12 +401,13 @@ def test_remote_disconnect_is_a_model_refusal(tmp_path: Path, monkeypatch: pytes
 
     monkeypatch.setattr("tksim.improve.client._urlopen", broken)
     src, home = _dirs(tmp_path)
-    result = run_loop(home, src, loop_id="loop-drop", runner=ScriptedRunner([5, 9]), client=OpenAIClient())
-    assert result.status == "model"
-    assert result.runs == 1
-    assert "обрыв ответа" in result.comments[-1]["text"]
+    result = run_loop(home, src, loop_id="loop-drop", runner=ScriptedRunner([5, 5, 5, 5]), client=OpenAIClient())
+    assert result.status == "patience"
+    assert result.runs == 4
+    assert result.streak == 3
+    assert any(item.get("reasoning") == "обрыв ответа" for item in result.comments)
     state = json.loads((result.directory / "loop.json").read_text(encoding="utf-8"))
-    assert state["status"] == "model"
+    assert state["status"] == "patience"
 
 
 def test_day_end_horizon_settles_without_morning(tmp_path: Path) -> None:
@@ -490,10 +498,10 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     assert (
         run_cli(
             ["--home", str(other), "--settings", str(src), "--patience", "3"],
-            runner=ScriptedRunner([4]),
+            runner=ScriptedRunner([4, 4, 4, 4]),
             client=Boom(),
         )
-        == 2
+        == 0
     )
 
 
@@ -516,16 +524,18 @@ def test_incomplete_read_stops_as_a_model_refusal(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr("tksim.improve.client._urlopen", broken)
     src, home = _dirs(tmp_path)
-    runner = ScriptedRunner([5, 9])
+    runner = ScriptedRunner([5, 5, 5, 5])
     result = run_loop(home, src, loop_id="loop-cut", runner=runner, client=OpenAIClient())
-    assert result.status == "model"
-    assert result.runs == 1
-    assert runner.profits == [9]
+    assert result.status == "patience"
+    assert result.runs == 4
+    assert result.streak == 3
+    assert runner.profits == []
     assert result.comments[-1]["kind"] == "stop"
-    assert "обрыв ответа" in result.comments[-1]["text"]
-    assert "secret-token-value" not in result.comments[-1]["text"]
+    assert "не выросла" in result.comments[-1]["text"]
+    assert any(item.get("reasoning") == "обрыв ответа" for item in result.comments)
+    assert "secret-token-value" not in json.dumps(result.comments, ensure_ascii=False)
     state = json.loads((result.directory / "loop.json").read_text(encoding="utf-8"))
-    assert state["status"] == "model"
+    assert state["status"] == "patience"
     assert any(item["kind"] == "settings_change" and item["applied"] is False for item in result.comments)
 
 
@@ -685,7 +695,9 @@ def test_openai_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.
     seen: dict[str, Any] = {}
 
     def fail(request: urllib.request.Request, timeout: float = 0, context: object = None) -> object:
-        del timeout, context
+        del context
+        seen["calls"] = int(seen.get("calls", 0)) + 1
+        seen["timeout"] = timeout
         seen["url"] = request.full_url
         body = request.data
         assert isinstance(body, bytes)
@@ -698,11 +710,64 @@ def test_openai_client_uses_the_top_model_and_hides_the_key(monkeypatch: pytest.
     assert "secret-token-value" not in str(caught.value)
     assert seen["url"] == API_URL
     assert seen["body"]["model"] == DEFAULT_MODEL
+    assert seen["calls"] == 1
+    assert seen["timeout"] == 600
     assert seen["body"]["max_completion_tokens"] == 4000
     assert "max_tokens" not in seen["body"]
     assert "temperature" not in seen["body"]
     assert "stream" not in seen["body"]
     assert seen["body"]["messages"][0]["content"].startswith("Отвечай только JSON")
+
+
+class _Chat:
+    def __init__(self, content: str) -> None:
+        self._raw = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _Chat:
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+def test_socket_timeout_is_retried_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-token-value")
+    calls = {"n": 0}
+
+    def flaky(request: urllib.request.Request, timeout: float = 0, context: object = None) -> _Chat:
+        del request, context
+        calls["n"] += 1
+        assert timeout == 600
+        if calls["n"] == 1:
+            raise TimeoutError("timed out")
+        return _Chat('{"ok": 1}')
+
+    monkeypatch.setattr("tksim.improve.client._urlopen", flaky)
+    assert OpenAIClient().complete("привет", {"type": "json_schema"}) == '{"ok": 1}'
+    assert calls["n"] == 2
+
+
+def test_socket_timeout_stops_after_one_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-token-value")
+    calls = {"n": 0}
+
+    def stalled(request: urllib.request.Request, timeout: float = 0, context: object = None) -> object:
+        del request, timeout, context
+        calls["n"] += 1
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr("tksim.improve.client._urlopen", stalled)
+    with pytest.raises(DailyAgentError, match="^таймаут$") as caught:
+        OpenAIClient().complete("привет", {"type": "json_schema"})
+    assert calls["n"] == 2
+    assert "secret-token-value" not in str(caught.value)
+    calls["n"] = 0
+    with pytest.raises(DailyAgentError, match="^таймаут$"):
+        OpenAIClient(retries=0).complete("привет", {"type": "json_schema"})
+    assert calls["n"] == 1
 
 
 def test_openai_requests_use_the_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
