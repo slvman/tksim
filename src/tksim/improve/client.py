@@ -19,7 +19,8 @@ API_KEY_ENV = "OPENAI_API_KEY"
 DEFAULT_MODEL = "gpt-6.2-astra"
 # Прямой api.openai.com с этой сети получает 403 unsupported_country_region_territory.
 API_PROXY = "http://proxy-one.ati.st:3128"
-DEFAULT_TIMEOUT_S = 180.0
+# gpt-6.2-astra часто молчит дольше 180 с: сокет закрывался до первого байта ответа.
+DEFAULT_TIMEOUT_S = 600.0
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_RETRIES = 1
 SYSTEM_PROMPT = (
@@ -37,6 +38,7 @@ class OpenAIClient:
 
     ``temperature`` не отправляется: модель принимает только значение по умолчанию.
     Бюджет ответа — ``max_completion_tokens``: имя ``max_tokens`` она отклоняет.
+    Таймаут сокета повторяется так же, как HTTP 429 и 5xx.
     """
 
     def __init__(
@@ -93,7 +95,10 @@ class OpenAIClient:
             except UnicodeDecodeError as exc:
                 raise DailyAgentError("обрыв ответа") from exc
             except TimeoutError as exc:
-                raise DailyAgentError("таймаут") from exc
+                last = DailyAgentError("таймаут")
+                if attempt + 1 < attempts:
+                    continue
+                raise last from exc
             except urllib.error.HTTPError as exc:
                 try:
                     exc.read()
@@ -105,7 +110,10 @@ class OpenAIClient:
                 raise last from exc
             except urllib.error.URLError as exc:
                 if isinstance(exc.reason, TimeoutError):
-                    raise DailyAgentError("таймаут") from exc
+                    last = DailyAgentError("таймаут")
+                    if attempt + 1 < attempts:
+                        continue
+                    raise last from exc
                 reason = str(exc.reason)
                 if "CERTIFICATE_VERIFY_FAILED" in reason:
                     raise DailyAgentError("ошибка SSL") from exc

@@ -1,7 +1,8 @@
 """Цикл: прогон, архив, комментарии, правка схемы Эксп1, следующий прогон.
 
 Стоп — признанная прибыль Эксп1 не выросла ``patience`` прогонов подряд. Рост — строго
-больше предыдущего прогона. Нет ответа модели — стоп сразу, числа схемы не подставляются.
+больше предыдущего прогона. Нет правки модели — числа не подставляются, прибыль прогона
+запоминается, и следующий непроросший прогон увеличивает ту же серию.
 Каталог цикла — ``improve-forwarder/``, не ``improve/`` цикла ТК1.
 """
 
@@ -313,14 +314,52 @@ def run_loop(
         try:
             raw = client.complete(prompt, response_format(company_numbers(company)), system=SCHEME_SYSTEM)
         except DailyAgentError as exc:
-            status = "model"
-            _refuse(journal, archive_dir, comments, emit, index, numbers, labels, str(exc))
-            break
+            _hold_profit(
+                journal,
+                archive_dir,
+                comments,
+                emit,
+                index,
+                numbers,
+                labels,
+                str(exc),
+                directory,
+                loop_id=loop_name,
+                seed=seed,
+                months=months,
+                patience=patience,
+                streak=streak,
+                best_run=best_run,
+                best_profit=best_profit,
+                runs=runs,
+            )
+            previous_profit = profit
+            previous_numbers = numbers
+            continue
         parsed = parse_patch(_json_text(raw), company)
         if isinstance(parsed, str):
-            status = "model"
-            _refuse(journal, archive_dir, comments, emit, index, numbers, labels, parsed)
-            break
+            _hold_profit(
+                journal,
+                archive_dir,
+                comments,
+                emit,
+                index,
+                numbers,
+                labels,
+                parsed,
+                directory,
+                loop_id=loop_name,
+                seed=seed,
+                months=months,
+                patience=patience,
+                streak=streak,
+                best_run=best_run,
+                best_profit=best_profit,
+                runs=runs,
+            )
+            previous_profit = profit
+            previous_numbers = numbers
+            continue
         _keep(
             journal,
             archive_dir,
@@ -423,7 +462,7 @@ def _ask_proposals(
     )
 
 
-def _refuse(
+def _hold_profit(
     journal: Path,
     archive: Path,
     comments: list[dict[str, Any]],
@@ -432,7 +471,18 @@ def _refuse(
     numbers: dict[str, float],
     labels: dict[str, str],
     reason: str,
+    directory: Path,
+    *,
+    loop_id: str,
+    seed: int,
+    months: int,
+    patience: int,
+    streak: int,
+    best_run: int,
+    best_profit: int,
+    runs: list[dict[str, Any]],
 ) -> None:
+    """Правки нет. Прибыль прогона остаётся базой: следующий непроросший месяц растит серию."""
     _keep(
         journal,
         archive,
@@ -448,15 +498,17 @@ def _refuse(
         ),
         emit,
     )
-    _keep(
-        journal,
-        archive,
-        comments,
-        stop_comment(
-            run=run,
-            text=f"Стоп: модель не предложила правку ({reason}). Числа не менялись.",
-        ),
-        emit,
+    _write_state(
+        directory,
+        loop_id=loop_id,
+        seed=seed,
+        months=months,
+        patience=patience,
+        status="running",
+        streak=streak,
+        best_run=best_run,
+        best_profit=best_profit,
+        runs=runs,
     )
 
 
